@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "verified_date": "2026-11-23",
+  "builder_platform": "linux/amd64",
+  "base_image": "docker.io/library/debian:13-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392",
+  "snapshot": "20261123T000000Z",
+  "rust_version": "1.96.1",
+  "assets": [
+    {
+      "url": "https://static.rust-lang.org/dist/rust-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "d29ccb1559a177c4e72291f6e5f629de7fe8885e7521ca47802627544b121e95",
+      "directory": "rust-1.96.1-x86_64-unknown-linux-gnu",
+      "kind": "rust"
+    },
+    {
+      "url": "https://static.rust-lang.org/dist/rust-std-1.96.1-x86_64-unknown-linux-musl.tar.xz",
+      "sha256": "94192fe7e10f11e8595f2a29ebda182da0f786797fe908f44fbf80213cd845ac",
+      "directory": "rust-std-1.96.1-x86_64-unknown-linux-musl",
+      "kind": "rust"
+    },
+    {
+      "url": "https://static.rust-lang.org/dist/rust-std-1.96.1-aarch64-unknown-linux-musl.tar.xz",
+      "sha256": "47de864655e5c7b0843787828b52d24fa0aedf253cfa7ce9b02e7c812b53bf83",
+      "directory": "rust-std-1.96.1-aarch64-unknown-linux-musl",
+      "kind": "rust"
+    },
+    {
+      "url": "https://static.rust-lang.org/dist/rust-std-1.96.1-aarch64-unknown-linux-gnu.tar.xz",
+      "sha256": "24bd362ff484421cae8be8c4d326fde143a086782e59e21fc7f353a5d04cd630",
+      "directory": "rust-std-1.96.1-aarch64-unknown-linux-gnu",
+      "kind": "rust"
+    },
+    {
+      "url": "https://static.rust-lang.org/dist/rust-std-1.96.1-x86_64-pc-windows-gnullvm.tar.xz",
+      "sha256": "baa0c229776faab61634e8c5a6903946da4b8bdaf58a9f6e166810292f83187e",
+      "directory": "rust-std-1.96.1-x86_64-pc-windows-gnullvm",
+      "kind": "rust"
+    },
+    {
+      "url": "https://toolchains.bootlin.com/downloads/releases/toolchains/x86-64/tarballs/x86-64--musl--stable-2024.05-1.tar.xz",
+      "sha256": "f3cf417d28e7df95bdab632ff837de66ac03145bd0e1dd78cc89aadfa6e31526",
+      "directory": "x86-64--musl--stable-2024.05-1",
+      "kind": "toolchain"
+    },
+    {
+      "url": "https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--musl--stable-2024.05-1.tar.xz",
+      "sha256": "f847da1195325525f3f07eef045ef40c6b48464a37e0f7fea77360dfe0bc1aa1",
+      "directory": "aarch64--musl--stable-2024.05-1",
+      "kind": "toolchain"
+    },
+    {
+      "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64.tar.xz",
+      "sha256": "5f9c6ed95b2d4bdb2869a488c5fd5857fbdabcf288a0aa3eb1da43f6a08d8ab4",
+      "directory": "llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64",
+      "kind": "toolchain"
+    }
+  ]
+}

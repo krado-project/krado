@@ -1,0 +1,1025 @@
+krado patch 0001 (D45, D47; rewritten for D191 step 2, the table is now Poseidon1): quintic
+recursion over a D=1 width-24 permutation table and the hiding/batch-PoW pieces it needs.
+
+- `Poseidon1Config::KOALA_BEAR_D1_W24` (rate 12, capacity 12, 12-element digests) with the
+  Poseidon authors' reference instance for KoalaBear, t = 24 (`x^3`, R_F = 8, R_P = 23, Grain
+  round constants = `KOALABEAR_POSEIDON1_RC_24`, Grain Cauchy MDS matrix;
+  `p3_poseidon1_circuit_air::KoalaBearD1Width24`); its circuit AIR (bus 1 / bus 5), prover
+  wiring, `CircuitBuilder::enable_poseidon1_perm_base_width_24`,
+  `add_poseidon1_perm_for_challenger_base_vec` and a width-generic D=1 Poseidon1 duplex in the
+  in-circuit challenger. The compact D=1 preprocessed layout of `poseidon-circuit-cols` covers
+  the width-24 / rate-12 shape. (The first version of this patch added the same table for
+  Poseidon2; D191 replaced it.)
+- Hiding-MMCS salt claiming on D=1 tables, periodic columns in `declares_interactions`,
+  batch-phase PoW in the in-circuit FRI verifiers, `CommonDataTargets::preprocessed_commitment`.
+
+diff --git a/circuit-prover/src/batch_stark_prover.rs b/circuit-prover/src/batch_stark_prover.rs
+index 7e614ab..e5c2093 100644
+--- a/circuit-prover/src/batch_stark_prover.rs
++++ b/circuit-prover/src/batch_stark_prover.rs
+@@ -1133,6 +1133,7 @@ fn supported_poseidon1(config: Poseidon1Config) -> bool {
+         Poseidon1Config::BABY_BEAR_D4_W16,
+         Poseidon1Config::BABY_BEAR_D4_W24,
+         Poseidon1Config::KOALA_BEAR_D1_W16,
++        Poseidon1Config::KOALA_BEAR_D1_W24,
+         Poseidon1Config::KOALA_BEAR_D4_W16,
+         Poseidon1Config::KOALA_BEAR_D4_W24,
+         Poseidon1Config::GOLDILOCKS_D2_W8,
+diff --git a/circuit-prover/src/batch_stark_prover/poseidon1.rs b/circuit-prover/src/batch_stark_prover/poseidon1.rs
+index dfacc13..23f03c9 100644
+--- a/circuit-prover/src/batch_stark_prover/poseidon1.rs
++++ b/circuit-prover/src/batch_stark_prover/poseidon1.rs
+@@ -48,7 +48,9 @@ pub enum Poseidon1AirWrapperInner {
+     BabyBearD4Width16(Box<Poseidon1CircuitAirBabyBearD4Width16>),
+     BabyBearD4Width24(Box<Poseidon1CircuitAirBabyBearD4Width24>),
+     KoalaBearD1Width16Bus1(Box<Poseidon1CircuitAirKoalaBearD1Width16>),
++    KoalaBearD1Width24Bus1(Box<Poseidon1CircuitAirKoalaBearD1Width24>),
+     KoalaBearD1Width16Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width16WitnessBus5>),
++    KoalaBearD1Width24Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5>),
+     KoalaBearD4Width16(Box<Poseidon1CircuitAirKoalaBearD4Width16>),
+     KoalaBearD4Width24(Box<Poseidon1CircuitAirKoalaBearD4Width24>),
+     GoldilocksD2Width8(Box<Poseidon1CircuitAirGoldilocksD2Width8>),
+@@ -65,6 +67,7 @@ mod width_tests {
+             Poseidon1Config::BABY_BEAR_D4_W16,
+             Poseidon1Config::BABY_BEAR_D4_W24,
+             Poseidon1Config::KOALA_BEAR_D1_W16,
++            Poseidon1Config::KOALA_BEAR_D1_W24,
+             Poseidon1Config::KOALA_BEAR_D4_W16,
+             Poseidon1Config::KOALA_BEAR_D4_W24,
+             Poseidon1Config::GOLDILOCKS_D2_W8,
+@@ -87,6 +90,7 @@ mod width_tests {
+         for (config, modulus_is_baby_bear) in [
+             (Poseidon1Config::BABY_BEAR_D1_W16, true),
+             (Poseidon1Config::KOALA_BEAR_D1_W16, false),
++            (Poseidon1Config::KOALA_BEAR_D1_W24, false),
+         ] {
+             let expected =
+                 Poseidon1Prover::new(config, ConstraintProfile::Standard).main_width_from_config();
+@@ -137,9 +141,15 @@ impl Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width16Bus1(air) => {
+                 Self::KoalaBearD1Width16Bus1(Box::new((*air).with_challenger_role(challenger)))
+             }
++            Self::KoalaBearD1Width24Bus1(air) => {
++                Self::KoalaBearD1Width24Bus1(Box::new((*air).with_challenger_role(challenger)))
++            }
+             Self::KoalaBearD1Width16Bus5(air) => {
+                 Self::KoalaBearD1Width16Bus5(Box::new((*air).with_challenger_role(challenger)))
+             }
++            Self::KoalaBearD1Width24Bus5(air) => {
++                Self::KoalaBearD1Width24Bus5(Box::new((*air).with_challenger_role(challenger)))
++            }
+             Self::KoalaBearD4Width16(air) => {
+                 Self::KoalaBearD4Width16(Box::new((*air).with_challenger_role(challenger)))
+             }
+@@ -159,7 +169,9 @@ impl Poseidon1AirWrapperInner {
+             Self::BabyBearD4Width16(air) => air.width(),
+             Self::BabyBearD4Width24(air) => air.width(),
+             Self::KoalaBearD1Width16Bus1(air) => air.width(),
++            Self::KoalaBearD1Width24Bus1(air) => air.width(),
+             Self::KoalaBearD1Width16Bus5(air) => air.width(),
++            Self::KoalaBearD1Width24Bus5(air) => air.width(),
+             Self::KoalaBearD4Width16(air) => air.width(),
+             Self::KoalaBearD4Width24(air) => air.width(),
+             Self::GoldilocksD2Width8(air) => air.width(),
+@@ -179,9 +191,15 @@ impl Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width16Bus1(air) => {
+                 BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
+             }
++            Self::KoalaBearD1Width24Bus1(air) => {
++                BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
++            }
+             Self::KoalaBearD1Width16Bus5(air) => {
+                 BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
+             }
++            Self::KoalaBearD1Width24Bus5(air) => {
++                BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
++            }
+             Self::KoalaBearD4Width16(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
+             Self::KoalaBearD4Width24(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
+             Self::GoldilocksD2Width8(air) => {
+@@ -199,7 +217,9 @@ impl Clone for Poseidon1AirWrapperInner {
+             Self::BabyBearD4Width16(air) => Self::BabyBearD4Width16(air.clone()),
+             Self::BabyBearD4Width24(air) => Self::BabyBearD4Width24(air.clone()),
+             Self::KoalaBearD1Width16Bus1(air) => Self::KoalaBearD1Width16Bus1(air.clone()),
++            Self::KoalaBearD1Width24Bus1(air) => Self::KoalaBearD1Width24Bus1(air.clone()),
+             Self::KoalaBearD1Width16Bus5(air) => Self::KoalaBearD1Width16Bus5(air.clone()),
++            Self::KoalaBearD1Width24Bus5(air) => Self::KoalaBearD1Width24Bus5(air.clone()),
+             Self::KoalaBearD4Width16(air) => Self::KoalaBearD4Width16(air.clone()),
+             Self::KoalaBearD4Width24(air) => Self::KoalaBearD4Width24(air.clone()),
+             Self::GoldilocksD2Width8(air) => Self::GoldilocksD2Width8(air.clone()),
+@@ -302,6 +322,15 @@ macro_rules! eval_folder_inner {
+                     $kb_ty, 1;
+                     air.as_ref(), b, l, n, p);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(air) => unsafe {
++                let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
++                let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
++                let n: &[<$kb_ty as AirBuilder>::Var] = transmute($next);
++                let p: &[<$kb_ty as AirBuilder>::Var] = transmute($prep);
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $kb_ty, 1;
++                    air.as_ref(), b, l, n, p);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD1Width16Bus5(air) => unsafe {
+                 let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
+                 let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
+@@ -311,6 +340,15 @@ macro_rules! eval_folder_inner {
+                     $kb_ty, 5;
+                     air.as_ref(), b, l, n, p);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(air) => unsafe {
++                let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
++                let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
++                let n: &[<$kb_ty as AirBuilder>::Var] = transmute($next);
++                let p: &[<$kb_ty as AirBuilder>::Var] = transmute($prep);
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $kb_ty, 5;
++                    air.as_ref(), b, l, n, p);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
+                 let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
+                 let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
+@@ -388,6 +426,14 @@ macro_rules! eval_symbolic_inner {
+                     Air::eval(air.as_ref(), b);
+                 }
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(air) => {
++                assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
++                unsafe {
++                    let b: &mut InteractionSymbolicBuilder<KoalaBear> =
++                        core::mem::transmute($builder);
++                    Air::eval(air.as_ref(), b);
++                }
++            }
+             Poseidon1AirWrapperInner::KoalaBearD1Width16Bus5(air) => {
+                 assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
+                 unsafe {
+@@ -396,6 +442,14 @@ macro_rules! eval_symbolic_inner {
+                     Air::eval(air.as_ref(), b);
+                 }
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(air) => {
++                assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
++                unsafe {
++                    let b: &mut InteractionSymbolicBuilder<KoalaBear> =
++                        core::mem::transmute($builder);
++                    Air::eval(air.as_ref(), b);
++                }
++            }
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => {
+                 assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
+                 unsafe {
+@@ -453,11 +507,21 @@ macro_rules! eval_verifier_inner {
+                     $ab, 1;
+                     air.as_ref(), $builder, $local, $next, $prep);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(air) => unsafe {
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $ab, 1;
++                    air.as_ref(), $builder, $local, $next, $prep);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD1Width16Bus5(air) => unsafe {
+                 call_eval_variant!(KoalaBearD1Width16, KoalaBearConfig, KoalaBear,
+                     $ab, 5;
+                     air.as_ref(), $builder, $local, $next, $prep);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(air) => unsafe {
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $ab, 5;
++                    air.as_ref(), $builder, $local, $next, $prep);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
+                 call_eval_variant!(KoalaBearD4Width16, KoalaBearConfig, KoalaBear,
+                     $ab,
+@@ -508,11 +572,21 @@ macro_rules! preprocessed_trace_inner {
+                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+                 Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(air) => {
++                assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
++                let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
++                Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
++            }
+             Poseidon1AirWrapperInner::KoalaBearD1Width16Bus5(air) => {
+                 assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
+                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+                 Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(air) => {
++                assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
++                let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
++                Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
++            }
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => {
+                 assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
+                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+@@ -837,6 +911,9 @@ impl Poseidon1Prover {
+             Poseidon1Config::KOALA_BEAR_D1_W16 => Poseidon1AirWrapperInner::KoalaBearD1Width16Bus1(
+                 Box::new(KoalaBearD1Width16::default_air()),
+             ),
++            Poseidon1Config::KOALA_BEAR_D1_W24 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(
++                Box::new(KoalaBearD1Width24::default_air()),
++            ),
+             Poseidon1Config::KOALA_BEAR_D4_W16 => Poseidon1AirWrapperInner::KoalaBearD4Width16(
+                 Box::new(KoalaBearD4Width16::default_air()),
+             ),
+@@ -908,6 +985,21 @@ impl Poseidon1Prover {
+                     _ => unreachable!(),
+                 }
+             }
++            Poseidon1Config::KOALA_BEAR_D1_W24 => {
++                assert!(F::from_u64(KOALA_BEAR_MODULUS) == F::ZERO);
++                let prep = unsafe { transmute::<Vec<F>, Vec<KoalaBear>>(preprocessed) };
++                match poseidon_d1_witness_bus_dim(circuit_extension_degree)? {
++                    1 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(Box::new(
++                        KoalaBearD1Width24::default_air_with_preprocessed(prep, min_height),
++                    )),
++                    5 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(Box::new(
++                        KoalaBearD1Width24::default_air_with_preprocessed_witness_bus5(
++                            prep, min_height,
++                        ),
++                    )),
++                    _ => unreachable!(),
++                }
++            }
+             Poseidon1Config::KOALA_BEAR_D4_W16 => {
+                 assert!(F::from_u64(KOALA_BEAR_MODULUS) == F::ZERO);
+                 Poseidon1AirWrapperInner::KoalaBearD4Width16(Box::new(
+@@ -975,6 +1067,9 @@ impl Poseidon1Prover {
+             Poseidon1Config::KOALA_BEAR_D1_W16 => {
+                 Poseidon1CircuitAirKoalaBearD1Width16::preprocessed_width()
+             }
++            Poseidon1Config::KOALA_BEAR_D1_W24 => {
++                Poseidon1CircuitAirKoalaBearD1Width24::preprocessed_width()
++            }
+             Poseidon1Config::KOALA_BEAR_D4_W16 => {
+                 Poseidon1CircuitAirKoalaBearD4Width16::preprocessed_width()
+             }
+@@ -996,6 +1091,9 @@ impl Poseidon1Prover {
+             Poseidon1Config::KOALA_BEAR_D1_W16 => {
+                 Poseidon1CircuitAirKoalaBearD1Width16::main_width()
+             }
++            Poseidon1Config::KOALA_BEAR_D1_W24 => {
++                Poseidon1CircuitAirKoalaBearD1Width24::main_width()
++            }
+             Poseidon1Config::KOALA_BEAR_D4_W16 => {
+                 Poseidon1CircuitAirKoalaBearD4Width16::main_width()
+             }
+@@ -1219,6 +1317,55 @@ impl Poseidon1Prover {
+                     matrix,
+                 )
+             }
++            Poseidon1Config::KOALA_BEAR_D1_W24 => {
++                let (full_constants, partial_constants) = KoalaBearD1Width24::round_constants();
++                let wbus = poseidon_d1_witness_bus_dim(witness_ctl_scale)?;
++                let preprocessed = extract_preprocessed_from_operations::<24, 12, KoalaBear, Val<SC>>(
++                    &t.operations,
++                    witness_ctl_scale,
++                    1,
++                    cfg.is_challenger(),
++                );
++                let (inner, matrix_f) = match wbus {
++                    1 => {
++                        let air = KoalaBearD1Width24::default_air_with_preprocessed(
++                            preprocessed,
++                            min_height,
++                        );
++                        let ops: Vec<Poseidon1CircuitRow<KoalaBear>> =
++                            unsafe { transmute(padded_ops) };
++                        let matrix_f =
++                            air.generate_trace_rows(&ops, &full_constants, &partial_constants, 0);
++                        (
++                            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(Box::new(air)),
++                            matrix_f,
++                        )
++                    }
++                    5 => {
++                        let air = KoalaBearD1Width24::default_air_with_preprocessed_witness_bus5(
++                            preprocessed,
++                            min_height,
++                        );
++                        let ops: Vec<Poseidon1CircuitRow<KoalaBear>> =
++                            unsafe { transmute(padded_ops) };
++                        let matrix_f =
++                            air.generate_trace_rows(&ops, &full_constants, &partial_constants, 0);
++                        (
++                            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(Box::new(air)),
++                            matrix_f,
++                        )
++                    }
++                    _ => unreachable!(),
++                };
++                let matrix: RowMajorMatrix<Val<SC>> = unsafe { transmute(matrix_f) };
++                (
++                    Poseidon1AirWrapper {
++                        inner,
++                        _phantom: core::marker::PhantomData::<SC>,
++                    },
++                    matrix,
++                )
++            }
+             Poseidon1Config::KOALA_BEAR_D4_W16 => {
+                 let (full_constants, partial_constants) = KoalaBearD4Width16::round_constants();
+                 let preprocessed = extract_preprocessed_from_operations::<4, 2, KoalaBear, Val<SC>>(
+@@ -1621,12 +1768,15 @@ pub(crate) fn poseidon1_config_for_air_builder<const D: usize>(
+             | Poseidon1Config::BABY_BEAR_D4_W16
+             | Poseidon1Config::BABY_BEAR_D4_W24
+             | Poseidon1Config::KOALA_BEAR_D1_W16
++            | Poseidon1Config::KOALA_BEAR_D1_W24
+             | Poseidon1Config::KOALA_BEAR_D4_W16
+             | Poseidon1Config::KOALA_BEAR_D4_W24 => Some(config),
+             _ => None,
+         },
+         5 => match shape {
+-            Poseidon1Config::BABY_BEAR_D1_W16 | Poseidon1Config::KOALA_BEAR_D1_W16 => Some(config),
++            Poseidon1Config::BABY_BEAR_D1_W16
++            | Poseidon1Config::KOALA_BEAR_D1_W16
++            | Poseidon1Config::KOALA_BEAR_D1_W24 => Some(config),
+             _ => None,
+         },
+         _ => None,
+@@ -1735,7 +1885,9 @@ where
+         // For D=5 circuits the Poseidon1 permutation always operates in the base field
+         // (the quintic challenger uses D=1 configs).
+         let config = match config.without_challenger_role() {
+-            Poseidon1Config::BABY_BEAR_D1_W16 | Poseidon1Config::KOALA_BEAR_D1_W16 => config,
++            Poseidon1Config::BABY_BEAR_D1_W16
++            | Poseidon1Config::KOALA_BEAR_D1_W16
++            | Poseidon1Config::KOALA_BEAR_D1_W24 => config,
+             _ => return None,
+         };
+         let prover = Poseidon1Prover::new(config, constraint_profile);
+diff --git a/circuit/src/builder/circuit_builder.rs b/circuit/src/builder/circuit_builder.rs
+index dd84cd4..5cffc68 100644
+--- a/circuit/src/builder/circuit_builder.rs
++++ b/circuit/src/builder/circuit_builder.rs
+@@ -697,6 +697,32 @@ where
+         self.register_npo(plugin);
+     }
+ 
++    /// Enables the Poseidon1 permutation operation for base-field lanes (D=1) on the width-24
++    /// binary shape (rate 12, 12-element digests). krado patch; mirrors
++    /// [`Self::enable_poseidon1_perm_base`]. For quintic recursion `perm` is a lifted base W24
++    /// permutation, so each lane carries its value in the constant coefficient.
++    pub fn enable_poseidon1_perm_base_width_24<Config, P>(
++        &mut self,
++        trace_generator: TraceGeneratorFn<F>,
++        perm: P,
++    ) where
++        Config: Poseidon1Params,
++        F: Field,
++        P: Permutation<[F; 24]> + Clone + Send + Sync + 'static,
++    {
++        assert!(
++            Config::D == 1,
++            "enable_poseidon1_perm_base_width_24 only supports extension degree D=1"
++        );
++        assert!(
++            Config::WIDTH == 24,
++            "enable_poseidon1_perm_base_width_24 requires WIDTH=24"
++        );
++        let exec = base_perm_exec::<F, P, 24>(perm);
++        let plugin = Poseidon1CircuitPlugin::new(Config::CONFIG, exec, trace_generator);
++        self.register_npo(plugin);
++    }
++
+     /// Enables the recompose NPO table, which replaces ALU-based `recompose_base_coeffs_to_ext`
+     /// with a dedicated table that packs D base-field witnesses into one extension-field witness.
+     pub fn enable_recompose<BF>(&mut self, trace_generator: TraceGeneratorFn<F>)
+@@ -2477,6 +2503,54 @@ where
+         Ok(output_exprs)
+     }
+ 
++    /// Width-generic form of [`Self::add_poseidon1_perm_for_challenger_base`] (krado
++    /// patch): `inputs` has `config.width()` slots and the permuted state is returned.
++    pub fn add_poseidon1_perm_for_challenger_base_vec(
++        &mut self,
++        config: crate::ops::Poseidon1Config,
++        new_start: bool,
++        inputs: Vec<Option<ExprId>>,
++        absorb_len: usize,
++    ) -> Result<Vec<ExprId>, CircuitBuilderError> {
++        if config.width() == 16 {
++            let arr: [Option<ExprId>; 16] = inputs.try_into().map_err(|_| {
++                CircuitBuilderError::NonPrimitiveOpArity {
++                    op: "Poseidon1Perm",
++                    expected: "16 inputs".to_string(),
++                    got: 0,
++                }
++            })?;
++            return self
++                .add_poseidon1_perm_for_challenger_base(config, new_start, arr, absorb_len)
++                .map(|o| o.to_vec());
++        }
++        if config.d() != 1 {
++            return Err(CircuitBuilderError::Poseidon1ConfigMismatch {
++                expected: "D=1 configuration".to_string(),
++                got: format!("D={} configuration", config.d()),
++            });
++        }
++        self.push_scope("poseidon1_perm_for_challenger_base");
++        let rate_ext = config.rate_ext();
++        let (_op_id, outputs) = self.add_poseidon1_perm(&Poseidon1PermCall {
++            config,
++            new_start,
++            merkle_path: false,
++            mmcs_bit: None,
++            mmcs_bit2: None,
++            inputs,
++            out_ctl: vec![true; rate_ext],
++            return_all_outputs: true,
++            absorb_len,
++        })?;
++        let outputs = outputs
++            .into_iter()
++            .map(|o| o.ok_or(CircuitBuilderError::MissingOutput))
++            .collect::<Result<Vec<_>, _>>()?;
++        self.pop_scope();
++        Ok(outputs)
++    }
++
+     /// Poseidon1 challenger permutation (base field, D=1).
+     pub fn add_poseidon1_perm_for_challenger_base(
+         &mut self,
+diff --git a/circuit/src/ops/poseidon1_perm/config.rs b/circuit/src/ops/poseidon1_perm/config.rs
+index aefb2a5..864e06e 100644
+--- a/circuit/src/ops/poseidon1_perm/config.rs
++++ b/circuit/src/ops/poseidon1_perm/config.rs
+@@ -108,6 +108,24 @@ impl Poseidon1Config {
+         partial_rounds: 20,
+     };
+ 
++    /// KoalaBear with base-field (`D=1`) lanes and a 24-element state (krado patch).
++    ///
++    /// Binary Merkle shape with `rate_ext = capacity_ext = 12`: 12-element digests, the D=1
++    /// width-24 counterpart of [`Self::KOALA_BEAR_D1_W16`] for quintic recursion. The
++    /// permutation is the Poseidon authors' reference instance for KoalaBear, `t = 24`
++    /// (`x^3`, `R_F = 8`, `R_P = 23`, Grain round constants and Grain Cauchy MDS matrix;
++    /// `p3_poseidon1_circuit_air::KoalaBearD1Width24`), not Plonky3's circulant instance.
++    pub const KOALA_BEAR_D1_W24: Self = Self {
++        field_id: Poseidon1FieldId::KoalaBear,
++        d: 1,
++        width: 24,
++        sbox_degree: 3,
++        sbox_registers: 0,
++        half_full_rounds: 4,
++        challenger: false,
++        partial_rounds: 23,
++    };
++
+     /// KoalaBear with quartic extension (D=4), width 16.
+     pub const KOALA_BEAR_D4_W16: Self = Self {
+         field_id: Poseidon1FieldId::KoalaBear,
+@@ -397,6 +415,7 @@ impl Poseidon1Config {
+             },
+             Poseidon1FieldId::KoalaBear => match (self.d, self.width) {
+                 (1, 16) => "koala_bear_d1_w16",
++                (1, 24) => "koala_bear_d1_w24",
+                 (4, 16) => "koala_bear_d4_w16",
+                 (4, 24) => "koala_bear_d4_w24",
+                 _ => panic!("unknown KoalaBear Poseidon1 config"),
+@@ -415,6 +434,7 @@ impl Poseidon1Config {
+             "baby_bear_d4_w16" => Some(Self::BABY_BEAR_D4_W16),
+             "baby_bear_d4_w24" => Some(Self::BABY_BEAR_D4_W24),
+             "koala_bear_d1_w16" => Some(Self::KOALA_BEAR_D1_W16),
++            "koala_bear_d1_w24" => Some(Self::KOALA_BEAR_D1_W24),
+             "koala_bear_d4_w16" => Some(Self::KOALA_BEAR_D4_W16),
+             "koala_bear_d4_w24" => Some(Self::KOALA_BEAR_D4_W24),
+             "goldilocks_d2_w8" => Some(Self::GOLDILOCKS_D2_W8),
+@@ -671,6 +691,7 @@ mod tests {
+             Poseidon1Config::BABY_BEAR_D4_W16,
+             Poseidon1Config::BABY_BEAR_D4_W24,
+             Poseidon1Config::KOALA_BEAR_D1_W16,
++            Poseidon1Config::KOALA_BEAR_D1_W24,
+             Poseidon1Config::KOALA_BEAR_D4_W16,
+             Poseidon1Config::KOALA_BEAR_D4_W24,
+             Poseidon1Config::GOLDILOCKS_D2_W8,
+diff --git a/circuit/src/ops/poseidon1_perm/mod.rs b/circuit/src/ops/poseidon1_perm/mod.rs
+index 84eaeec..a72faff 100644
+--- a/circuit/src/ops/poseidon1_perm/mod.rs
++++ b/circuit/src/ops/poseidon1_perm/mod.rs
+@@ -16,6 +16,6 @@ pub(crate) use plugin::Poseidon1CircuitPlugin;
+ pub use state::Poseidon1PermPrivateData;
+ pub use trace::{
+     BabyBearD1Width16, BabyBearD4Width16, GoldilocksD2Width8, KoalaBearD1Width16,
+-    KoalaBearD4Width16, Poseidon1CircuitRow, Poseidon1Params, Poseidon1Trace,
++    KoalaBearD1Width24, KoalaBearD4Width16, Poseidon1CircuitRow, Poseidon1Params, Poseidon1Trace,
+     generate_poseidon1_challenger_trace, generate_poseidon1_trace,
+ };
+diff --git a/circuit/src/ops/poseidon1_perm/trace.rs b/circuit/src/ops/poseidon1_perm/trace.rs
+index 542f9c3..e7f5093 100644
+--- a/circuit/src/ops/poseidon1_perm/trace.rs
++++ b/circuit/src/ops/poseidon1_perm/trace.rs
+@@ -46,6 +46,15 @@ impl Poseidon1Params for KoalaBearD1Width16 {
+     const CONFIG: Poseidon1Config = Poseidon1Config::KOALA_BEAR_D1_W16;
+ }
+ 
++/// KoalaBear D=1 Width=24 configuration (krado patch): base-field lanes, rate 12,
++/// 12-element digests, the Poseidon authors' reference instance (Cauchy MDS matrix).
++pub struct KoalaBearD1Width24;
++
++impl Poseidon1Params for KoalaBearD1Width24 {
++    type BaseField = p3_koala_bear::KoalaBear;
++    const CONFIG: Poseidon1Config = Poseidon1Config::KOALA_BEAR_D1_W24;
++}
++
+ /// BabyBear D=4 Width=16 configuration (quartic challenge extension).
+ pub struct BabyBearD4Width16;
+ 
+diff --git a/poseidon-circuit-cols/src/preprocessed.rs b/poseidon-circuit-cols/src/preprocessed.rs
+index 030108d..7b607bf 100644
+--- a/poseidon-circuit-cols/src/preprocessed.rs
++++ b/poseidon-circuit-cols/src/preprocessed.rs
+@@ -123,7 +123,8 @@ pub const fn poseidon_uses_compact_d1_preprocessed(
+     width_ext: usize,
+     rate_ext: usize,
+ ) -> bool {
+-    poseidon_d == 1 && width_ext == 16 && rate_ext == 8
++    // krado patch: the width-24 / rate-12 D=1 shape uses the same compact layout.
++    poseidon_d == 1 && ((width_ext == 16 && rate_ext == 8) || (width_ext == 24 && rate_ext == 12))
+ }
+ 
+ /// Scalar columns before input indices in the compact D=1 layout: `rate_ext` per-limb `in_ctl`,
+diff --git a/poseidon1-circuit-air/src/public_types.rs b/poseidon1-circuit-air/src/public_types.rs
+index e7e8fde..233eb8a 100644
+--- a/poseidon1-circuit-air/src/public_types.rs
++++ b/poseidon1-circuit-air/src/public_types.rs
+@@ -7,6 +7,7 @@
+ //!     BabyBear    4                  16            13
+ //!     BabyBear    4                  24            21
+ //!     KoalaBear   1                  16            20
++//!     KoalaBear   1                  24            23   (krado patch: Cauchy MDS)
+ //!     KoalaBear   4                  16            20
+ //!     KoalaBear   4                  24            23
+ //!     Goldilocks  2                   8            22
+@@ -21,7 +22,7 @@ use p3_baby_bear::{
+     BABYBEAR_POSEIDON1_PARTIAL_ROUNDS_24, BABYBEAR_POSEIDON1_RC_16, BABYBEAR_POSEIDON1_RC_24,
+     BabyBear, MDSBabyBearData,
+ };
+-use p3_field::PrimeField;
++use p3_field::{Field, PrimeCharacteristicRing, PrimeField};
+ use p3_goldilocks::poseidon1::{
+     GOLDILOCKS_POSEIDON_HALF_FULL_ROUNDS, GOLDILOCKS_POSEIDON_PARTIAL_ROUNDS_8,
+     GOLDILOCKS_POSEIDON1_RC_8,
+@@ -274,6 +275,132 @@ impl KoalaBearD1Width16 {
+     }
+ }
+ 
++/// `x_0 … x_23` of the Cauchy matrix `M[i][j] = 1/(x_i + y_j)` of the Poseidon authors'
++/// reference instance for KoalaBear, `t = 24` (krado patch): the first 24 of the next 48 Grain
++/// draws of their script `generate_params_poseidon.sage` (hadeshash `053a1390`) for
++/// `1 0 31 24 3 128 0x7f000001` after the 744 accepted round constants (rejection sampling of
++/// the constants consumes extra draws), reduced mod `p`.
++pub const KOALABEAR_POSEIDON1_CAUCHY_XS_24: [u32; 24] = [
++    201940430, 1185513296, 2056249852, 1425962677, 353031820, 79766412, 1786923764, 435330083,
++    1636302796, 213916987, 1626522934, 400390028, 729679214, 1917006804, 1693460055, 1712262485,
++    551236290, 58553662, 880015241, 581699362, 1175584320, 977609441, 2093171280, 851080255,
++];
++
++/// `y_0 … y_23` of the Cauchy matrix: the last 24 of those 48 draws (krado patch).
++pub const KOALABEAR_POSEIDON1_CAUCHY_YS_24: [u32; 24] = [
++    1051220150, 1846258739, 861632703, 374475603, 154948645, 113235285, 266813271, 2020431544,
++    391455848, 732776656, 1492139243, 121720079, 466655228, 2119033285, 502190469, 912029410,
++    1412333494, 100650114, 1550451837, 996199205, 481720574, 1285495474, 1788131488, 1727409113,
++];
++
++/// The dense Cauchy MDS matrix `M[i][j] = 1/(x_i + y_j)` of [`KoalaBearD1Width24`] (row-major;
++/// krado patch). Every `x_i + y_j` is non-zero (the authors' script checks it, and so does the
++/// test `koala_bear_d1_w24_matrix_is_the_cauchy_matrix`); an impossible zero maps to zero.
++pub fn koalabear_poseidon1_cauchy_mds_24() -> [[KoalaBear; 24]; 24] {
++    core::array::from_fn(|i| {
++        core::array::from_fn(|j| {
++            (KoalaBear::new(KOALABEAR_POSEIDON1_CAUCHY_XS_24[i])
++                + KoalaBear::new(KOALABEAR_POSEIDON1_CAUCHY_YS_24[j]))
++            .try_inverse()
++            .unwrap_or(KoalaBear::ZERO)
++        })
++    })
++}
++
++/// Build the AIR round constants from raw Poseidon1 parameters with a dense (not necessarily
++/// circulant) MDS matrix (krado patch): the same transformations as
++/// `Poseidon1Constants::to_optimized`, which expands a circulant first column instead.
++fn optimized_constants_dense<F: PrimeField, const W: usize>(
++    half_full_rounds: usize,
++    partial_rounds: usize,
++    mds: [[F; W]; W],
++    round_constants: &[[F; W]],
++) -> OptimizedConstants<F, W> {
++    let initial = round_constants[..half_full_rounds].to_vec();
++    let partial_rc = &round_constants[half_full_rounds..half_full_rounds + partial_rounds];
++    let terminal = round_constants[half_full_rounds + partial_rounds..].to_vec();
++    let (first_round_constants, opt_partial_rc, m_i, v, sparse_first_row) =
++        p3_poseidon1::utils::compute_optimized_constants::<F, W>(&mds, partial_rounds, partial_rc);
++    let (textbook_scalar_constants, textbook_residual) =
++        p3_poseidon1::utils::forward_constant_substitution::<F, W>(&mds, partial_rc);
++    (
++        FullRoundConstants {
++            initial,
++            terminal,
++            dense_mds: mds,
++        },
++        PartialRoundConstants {
++            first_round_constants,
++            m_i,
++            sparse_first_row,
++            v,
++            round_constants: opt_partial_rc,
++            textbook_scalar_constants,
++            textbook_residual,
++        },
++    )
++}
++
++/// KoalaBear, base-field (`D=1`) lanes, 24-element state (krado patch): the Poseidon authors'
++/// reference instance for KoalaBear, `t = 24`, `x^3`, `R_F = 8`, `R_P = 23`, the Grain round
++/// constants (equal to `KOALABEAR_POSEIDON1_RC_24`) and the Grain Cauchy MDS matrix
++/// ([`koalabear_poseidon1_cauchy_mds_24`]). Plonky3's width-24 circulant is not used: it is not
++/// MDS over KoalaBear.
++///
++/// Binary Merkle shape: `WIDTH_EXT = 24`, `RATE_EXT = CAPACITY_EXT = 12` (12-element digests).
++pub struct KoalaBearD1Width24;
++
++impl Poseidon1Params for KoalaBearD1Width24 {
++    type BaseField = KoalaBear;
++    const D: usize = 1;
++    const WIDTH: usize = 24;
++    const WIDTH_EXT: usize = 24;
++    const RATE_EXT: usize = 12;
++    const CAPACITY_EXT: usize = 12;
++    const SBOX_DEGREE: u64 = 3;
++    const SBOX_REGISTERS: usize = 0;
++    const HALF_FULL_ROUNDS: usize = 4;
++    const PARTIAL_ROUNDS: usize = 23;
++}
++
++impl KoalaBearD1Width24 {
++    pub fn round_constants() -> OptimizedConstants<KoalaBear, 24> {
++        optimized_constants_dense(
++            KOALABEAR_POSEIDON_HALF_FULL_ROUNDS,
++            KOALABEAR_POSEIDON_PARTIAL_ROUNDS_24,
++            koalabear_poseidon1_cauchy_mds_24(),
++            &KOALABEAR_POSEIDON1_RC_24,
++        )
++    }
++
++    pub fn default_air() -> Poseidon1CircuitAirKoalaBearD1Width24 {
++        let (full, partial) = Self::round_constants();
++        Poseidon1CircuitAirKoalaBearD1Width24::new(full, partial)
++    }
++
++    pub fn default_air_with_preprocessed(
++        preprocessed: Vec<KoalaBear>,
++        min_height: usize,
++    ) -> Poseidon1CircuitAirKoalaBearD1Width24 {
++        let (full, partial) = Self::round_constants();
++        Poseidon1CircuitAirKoalaBearD1Width24::new_with_preprocessed(full, partial, preprocessed)
++            .with_min_height(min_height)
++    }
++
++    pub fn default_air_with_preprocessed_witness_bus5(
++        preprocessed: Vec<KoalaBear>,
++        min_height: usize,
++    ) -> Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5 {
++        let (full, partial) = Self::round_constants();
++        Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5::new_with_preprocessed(
++            full,
++            partial,
++            preprocessed,
++        )
++        .with_min_height(min_height)
++    }
++}
++
+ /// KoalaBear, quartic extension, 16-element state.
+ pub struct KoalaBearD4Width16;
+ 
+@@ -446,6 +573,36 @@ pub type Poseidon1CircuitAirKoalaBearD1Width16WitnessBus5 = Poseidon1CircuitAir<
+     5,
+ >;
+ 
++/// KoalaBear Poseidon1 circuit AIR with `D=1` and 24-element state (krado patch, binary Merkle).
++pub type Poseidon1CircuitAirKoalaBearD1Width24 = Poseidon1CircuitAir<
++    KoalaBear,
++    { KoalaBearD1Width24::D },
++    { KoalaBearD1Width24::WIDTH },
++    { KoalaBearD1Width24::WIDTH_EXT },
++    { KoalaBearD1Width24::RATE_EXT },
++    { KoalaBearD1Width24::CAPACITY_EXT },
++    { KoalaBearD1Width24::SBOX_DEGREE },
++    { KoalaBearD1Width24::SBOX_REGISTERS },
++    { KoalaBearD1Width24::HALF_FULL_ROUNDS },
++    { KoalaBearD1Width24::PARTIAL_ROUNDS },
++    { KoalaBearD1Width24::D },
++>;
++
++/// [`KoalaBearD1Width24`] with witness-bus keys padded to quintic width (krado patch).
++pub type Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5 = Poseidon1CircuitAir<
++    KoalaBear,
++    { KoalaBearD1Width24::D },
++    { KoalaBearD1Width24::WIDTH },
++    { KoalaBearD1Width24::WIDTH_EXT },
++    { KoalaBearD1Width24::RATE_EXT },
++    { KoalaBearD1Width24::CAPACITY_EXT },
++    { KoalaBearD1Width24::SBOX_DEGREE },
++    { KoalaBearD1Width24::SBOX_REGISTERS },
++    { KoalaBearD1Width24::HALF_FULL_ROUNDS },
++    { KoalaBearD1Width24::PARTIAL_ROUNDS },
++    5,
++>;
++
+ /// KoalaBear Poseidon1 circuit AIR with quartic extension and 16-element state.
+ pub type Poseidon1CircuitAirKoalaBearD4Width16 = Poseidon1CircuitAir<
+     KoalaBear,
+diff --git a/recursion/src/challenger/circuit.rs b/recursion/src/challenger/circuit.rs
+index 0d91e0f..3b65c17 100644
+--- a/recursion/src/challenger/circuit.rs
++++ b/recursion/src/challenger/circuit.rs
+@@ -350,16 +350,23 @@ impl<const WIDTH: usize, const RATE: usize, C: ChallengerPermConfig>
+     ) where
+         EF: p3_field::Field,
+     {
++        // krado patch: width-generic, so the D=1 width-24 shape works too.
+         let new_start = !self.duplexed_once;
+-        let inputs: [Option<Target>; 16] =
+-            core::array::from_fn(|i| if i < RATE { Some(self.state[i]) } else { None });
++        let inputs: Vec<Option<Target>> = (0..WIDTH)
++            .map(|i| if i < RATE { Some(self.state[i]) } else { None })
++            .collect();
+         self.duplexed_once = true;
+ 
+         let outputs = circuit
+-            .add_poseidon1_perm_for_challenger_base(poseidon1_config, new_start, inputs, absorb_len)
++            .add_poseidon1_perm_for_challenger_base_vec(
++                poseidon1_config,
++                new_start,
++                inputs,
++                absorb_len,
++            )
+             .expect("poseidon1 base permutation should succeed");
+ 
+-        self.state = outputs.to_vec();
++        self.state = outputs;
+     }
+ 
+     /// Poseidon1 D>=2 duplexing. See [`Self::duplexing_ext`].
+diff --git a/recursion/src/pcs/fri/params.rs b/recursion/src/pcs/fri/params.rs
+index 2a1e7fa..8c870a2 100644
+--- a/recursion/src/pcs/fri/params.rs
++++ b/recursion/src/pcs/fri/params.rs
+@@ -270,6 +270,8 @@ pub struct FriVerifierParams {
+     num_queries: usize,
+     /// Mandatory permutation configuration for MMCS verification.
+     permutation_config: PermConfig,
++    /// Proof-of-work bits before the FRI batching challenge (krado patch; 0 upstream).
++    batch_pow_bits: usize,
+ }
+ 
+ impl FriVerifierParams {
+@@ -318,9 +320,23 @@ impl FriVerifierParams {
+             query_pow_bits,
+             num_queries,
+             permutation_config: permutation_config.into(),
++            batch_pow_bits: 0,
+         })
+     }
+ 
++    /// Require `bits` of proof of work before the FRI batching challenge `alpha`, matching the
++    /// native `FriParameters::batch_proof_of_work_bits` (krado patch).
++    #[must_use]
++    pub const fn with_batch_pow_bits(mut self, bits: usize) -> Self {
++        self.batch_pow_bits = bits;
++        self
++    }
++
++    /// Proof-of-work bits before the FRI batching challenge.
++    pub const fn batch_pow_bits(&self) -> usize {
++        self.batch_pow_bits
++    }
++
+     /// Compatibility constructor for existing callers. New fallible callers
+     /// should prefer [`Self::try_with_mmcs`].
+     pub fn with_mmcs(
+diff --git a/recursion/src/pcs/fri/targets.rs b/recursion/src/pcs/fri/targets.rs
+index 2f6fbcb..c0322eb 100644
+--- a/recursion/src/pcs/fri/targets.rs
++++ b/recursion/src/pcs/fri/targets.rs
+@@ -218,9 +218,22 @@ fn num_queries_from_counts(from_rounds: Option<usize>, from_batches: Option<usiz
+ ///
+ /// The recursive verifier only accepts a zero batch-phase difficulty (see
+ /// [`NativeFriParams`]), so the shape binds zero batch PoW bits.
++#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn fri_pcs_transcript_seed<F, EF>(
+     claimed_evaluation_counts: Vec<Vec<Vec<usize>>>,
+ ) -> Vec<F>
++where
++    F: PrimeField64,
++    EF: ExtensionField<F>,
++{
++    fri_pcs_transcript_seed_with_batch_pow::<F, EF>(claimed_evaluation_counts, 0)
++}
++
++/// [`fri_pcs_transcript_seed`] for a nonzero batch-phase difficulty (krado patch).
++pub(crate) fn fri_pcs_transcript_seed_with_batch_pow<F, EF>(
++    claimed_evaluation_counts: Vec<Vec<Vec<usize>>>,
++    batch_pow_bits: usize,
++) -> Vec<F>
+ where
+     F: PrimeField64,
+     EF: ExtensionField<F>,
+@@ -228,7 +241,7 @@ where
+     domain_separator_seed(
+         &p3_fri::PcsShape {
+             claimed_evaluation_counts,
+-            batch_pow_bits: 0,
++            batch_pow_bits,
+         }
+         .domain_separator::<F, EF>(),
+     )
+@@ -299,6 +312,8 @@ pub struct FriProofTargets<
+     pub final_poly: Vec<Target>,
+     pub pow_witness: Witness,
+     pub log_arities: Vec<usize>,
++    /// Batch-phase proof-of-work witness (krado patch).
++    pub batch_pow_witness: Witness,
+ }
+ 
+ impl<
+@@ -377,12 +392,13 @@ where
+             final_poly,
+             pow_witness: Witness::new(circuit, &input.query_pow_witness),
+             log_arities,
++            batch_pow_witness: Witness::new(circuit, &input.batch_pow_witness),
+         }
+     }
+ 
+     fn get_values(input: &Self::Input) -> Vec<EF> {
+         let FriProof {
+-            batch_pow_witness: _,
++            batch_pow_witness,
+             commit_phase_commits,
+             commit_pow_witnesses,
+             input_openings,
+@@ -408,6 +424,7 @@ where
+             }))
+             .chain(final_poly.iter().copied())
+             .chain(Witness::get_values(query_pow_witness))
++            .chain(Witness::get_values(batch_pow_witness))
+             .collect()
+     }
+ 
+@@ -1443,11 +1460,12 @@ impl<F: Field, EF: ExtensionField<F>, const DIGEST_ELEMS: usize> Recursive<EF>
+     type Input = HidingValMmcsProof<F, DIGEST_ELEMS>;
+ 
+     fn new(circuit: &mut CircuitBuilder<EF>, input: &Self::Input) -> Self {
+-        let salts = input
++        let salts: Vec<Vec<Target>> = input
+             .0
+             .iter()
+             .map(|salt| circuit.alloc_private_inputs(salt.len(), "hiding MMCS leaf salt"))
+             .collect();
++        claim_salt_inputs(circuit, &salts);
+         Self {
+             salts,
+             _phantom: PhantomData,
+@@ -1473,6 +1491,23 @@ impl<F, const DIGEST_ELEMS: usize> MmcsProofTargets for HidingHashProofTargets<F
+     }
+ }
+ 
++/// krado patch: give every salt private input an ALU creator row.
++///
++/// With a D=1 (base-lane) Poseidon2 table, as quintic recursion uses, a salt is consumed only by
++/// the permutation's CTL lanes and never by an ALU op, so the circuit's WitnessChecks bus would
++/// have no creator for it (`UnclaimedPrivateInput`). A product with a constant creates it; the
++/// product itself is unused. On D>=2 tables the salt is already claimed by its packing op, and
++/// the extra row is harmless.
++fn claim_salt_inputs<EF: Field>(circuit: &mut CircuitBuilder<EF>, salts: &[Vec<Target>]) {
++    if salts.iter().all(Vec::is_empty) {
++        return;
++    }
++    let two = circuit.define_const(EF::TWO);
++    for &t in salts.iter().flatten() {
++        let _ = circuit.mul(t, two);
++    }
++}
++
+ /// Native hiding MMCS multiproof: `(per-query per-matrix salts, shared pruned paths)`.
+ type HidingValMmcsMultiProof<F, const DIGEST_ELEMS: usize> = (
+     Vec<Vec<Vec<<F as PackedValue>::Value>>>,
+@@ -1489,7 +1524,7 @@ impl<F: Field, EF: ExtensionField<F>, const DIGEST_ELEMS: usize> RecursiveMultiP
+         proof: &Self::MultiProof,
+         query: usize,
+     ) -> Self {
+-        let salts = proof
++        let salts: Vec<Vec<Target>> = proof
+             .0
+             .get(query)
+             .map(|per_matrix| {
+@@ -1499,6 +1534,7 @@ impl<F: Field, EF: ExtensionField<F>, const DIGEST_ELEMS: usize> RecursiveMultiP
+                     .collect()
+             })
+             .unwrap_or_default();
++        claim_salt_inputs(circuit, &salts);
+         Self {
+             salts,
+             _phantom: PhantomData,
+@@ -2053,14 +2089,17 @@ where
+     type VerifierParams = FriVerifierParams;
+ 
+     fn claims_transcript_seed(
+-        _params: &Self::VerifierParams,
++        params: &Self::VerifierParams,
+         claimed_evaluation_counts: Vec<Vec<Vec<usize>>>,
+     ) -> Vec<Val<SC>>
+     where
+         Val<SC>: PrimeField64,
+         SC::Challenge: ExtensionField<Val<SC>>,
+     {
+-        fri_pcs_transcript_seed::<Val<SC>, SC::Challenge>(claimed_evaluation_counts)
++        fri_pcs_transcript_seed_with_batch_pow::<Val<SC>, SC::Challenge>(
++            claimed_evaluation_counts,
++            params.batch_pow_bits(),
++        )
+     }
+     type RecursiveProof = RecursiveFriProof<
+         SC,
+@@ -2092,8 +2131,13 @@ where
+         // For batch-STARK, the caller must observe in per-instance order to match native.
+         // For single-STARK, the caller can use opened_values.observe() directly.
+ 
+-        // Sample FRI alpha (for batch opening reduction) - extension field. The batch phase
+-        // grinds nothing: the recursive verifier only accepts a zero batch difficulty.
++        // Sample FRI alpha (for batch opening reduction) - extension field. krado patch:
++        // the batch phase grinds `params.batch_pow_bits()` first, as the native verifier does.
++        challenger.check_pow_witness(
++            circuit,
++            params.batch_pow_bits(),
++            fri_proof.batch_pow_witness.witness,
++        )?;
+         let fri_alpha = challenger.sample_ext(circuit);
+ 
+         // The low-degree test opens its own transcript with a seed bound to its shape.
+@@ -2568,14 +2612,17 @@ where
+     type VerifierParams = FriVerifierParams;
+ 
+     fn claims_transcript_seed(
+-        _params: &Self::VerifierParams,
++        params: &Self::VerifierParams,
+         claimed_evaluation_counts: Vec<Vec<Vec<usize>>>,
+     ) -> Vec<Val<SC>>
+     where
+         Val<SC>: PrimeField64,
+         SC::Challenge: ExtensionField<Val<SC>>,
+     {
+-        fri_pcs_transcript_seed::<Val<SC>, SC::Challenge>(claimed_evaluation_counts)
++        fri_pcs_transcript_seed_with_batch_pow::<Val<SC>, SC::Challenge>(
++            claimed_evaluation_counts,
++            params.batch_pow_bits(),
++        )
+     }
+     type RecursiveProof = RecursiveHidingFriProof<
+         SC,
+@@ -2600,6 +2647,11 @@ where
+     {
+         let fri_proof = &proof_targets.inner_proof;
+ 
++        challenger.check_pow_witness(
++            circuit,
++            params.batch_pow_bits(),
++            fri_proof.batch_pow_witness.witness,
++        )?;
+         let fri_alpha = challenger.sample_ext(circuit);
+         challenger.observe_seed(
+             circuit,
+diff --git a/recursion/src/traits/air.rs b/recursion/src/traits/air.rs
+index 4e13147..3d4698a 100644
+--- a/recursion/src/traits/air.rs
++++ b/recursion/src/traits/air.rs
+@@ -238,6 +238,8 @@ where
+             preprocessed_width,
+             main_width: self.width(),
+             num_public_values: self.num_public_values(),
++            // krado patch: an AIR that reads periodic values in `eval` panics without this.
++            num_periodic_columns: p3_air::BaseAir::<F>::num_periodic_columns(self),
+             ..Default::default()
+         };
+         let mut builder = InteractionSymbolicBuilder::<F, EF>::new(layout);
+diff --git a/recursion/src/types/proof.rs b/recursion/src/types/proof.rs
+index cd68d22..113e0b7 100644
+--- a/recursion/src/types/proof.rs
++++ b/recursion/src/types/proof.rs
+@@ -155,6 +155,14 @@ pub struct CommonDataTargets<SC: StarkGenericConfig, Comm> {
+     pub lookups: Vec<Vec<Lookup<Val<SC>>>>,
+ }
+ 
++impl<SC: StarkGenericConfig, Comm> CommonDataTargets<SC, Comm> {
++    /// Targets of the preprocessed commitment, if any (krado patch: lets a custom trusted
++    /// recursion circuit pin the child relation with `ConstrainConstantCommitment`).
++    pub fn preprocessed_commitment(&self) -> Option<&Comm> {
++        self.preprocessed.as_ref().map(|p| &p.commitment)
++    }
++}
++
+ impl<SC: StarkGenericConfig, Comm> Recursive<SC::Challenge> for CommonDataTargets<SC, Comm>
+ where
+     Comm: Recursive<

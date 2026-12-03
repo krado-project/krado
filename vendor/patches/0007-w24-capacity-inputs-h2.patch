@@ -1,0 +1,619 @@
+krado patch 0007 (D100; rewritten for D191 step 2, on the Poseidon1 table): capacity inputs on
+the compact D=1 width-24 table, so that `H2(a, b)` is one row. A sponge chain-start row may take
+capacity lanes 12..20 from the witness bus (all eight; lanes 20..24 stay zero-pinned; no length
+tag). The witness indices go into the capacity-indexed input index columns, which upstream never
+reads, and the index column of lane 20 holds the `capacity_fed_sponge` flag. AIR
+(`poseidon1-circuit-air`): 8 capacity sends with multiplicity `capacity_fed_sponge`; the zero pin
+of lanes 12..20 is gated by `new_start · (1 − merkle_path) − capacity_fed_sponge` (degree 3).
+Executor / builder (`circuit::ops::poseidon_perm`, shared by both Poseidon tables): bus reads and
+the flag; any other capacity feeding is refused at preparation; unset capacity input lanes of
+such a row are zero-filled.
+
+diff --git a/circuit/src/ops/poseidon_perm/builder.rs b/circuit/src/ops/poseidon_perm/builder.rs
+index be22f9a..20117d9 100644
+--- a/circuit/src/ops/poseidon_perm/builder.rs
++++ b/circuit/src/ops/poseidon_perm/builder.rs
+@@ -20,11 +20,16 @@ use crate::types::{ExprId, NonPrimitiveOpId};
+ ///
+ /// Returns `None` for a length-tagged start on a table that neither pins its capacity nor is a
+ /// challenger table: the executor applies the tag to a capacity lane no constraint would bind.
++///
++/// krado patch 0007: a compact D=1 sponge start that feeds any of the capacity input lanes
++/// of its shape (`inputs`, width-24 only) takes all of them from the bus, so they are zero-filled
++/// as well.
+ fn zero_fed_start_lanes<C: PoseidonConfigApi>(
+     config: C,
+     new_start: bool,
+     merkle_path: bool,
+     absorb_len: usize,
++    inputs: &[Option<ExprId>],
+ ) -> Option<usize> {
+     if !new_start || config.is_challenger() {
+         return Some(0);
+@@ -32,7 +37,18 @@ fn zero_fed_start_lanes<C: PoseidonConfigApi>(
+     let (d, width_ext, rate_ext) = (config.d(), config.width_ext(), config.rate_ext());
+     let compact =
+         p3_poseidon_circuit_cols::poseidon_uses_compact_d1_preprocessed(d, width_ext, rate_ext);
+-    if compact || (merkle_path && !config.is_arity4_shape()) {
++    let cap_lanes =
++        p3_poseidon_circuit_cols::poseidon_d1_compact_capacity_input_lanes(d, width_ext, rate_ext);
++    let capacity_fed = compact
++        && !merkle_path
++        && inputs
++            .iter()
++            .skip(rate_ext)
++            .take(cap_lanes)
++            .any(Option::is_some);
++    if capacity_fed {
++        Some(rate_ext + cap_lanes)
++    } else if compact || (merkle_path && !config.is_arity4_shape()) {
+         Some(rate_ext)
+     } else if absorb_len > 0 {
+         None
+@@ -76,6 +92,7 @@ impl<F: Field> CircuitBuilder<F> {
+             call.new_start,
+             call.merkle_path,
+             call.absorb_len,
++            &call.inputs,
+         )
+         .ok_or_else(|| CircuitBuilderError::InvalidNonPrimitiveOpConfiguration {
+             op: op_type.clone(),
+@@ -129,7 +146,13 @@ impl<F: Field> CircuitBuilder<F> {
+         self.ensure_op_enabled(&op_type)?;
+ 
+         let mut inputs = call.inputs;
+-        let start_lanes = zero_fed_start_lanes(call.config, call.new_start, false, call.absorb_len)
++        let start_lanes = zero_fed_start_lanes(
++            call.config,
++            call.new_start,
++            false,
++            call.absorb_len,
++            &call.inputs,
++        )
+             .ok_or_else(|| CircuitBuilderError::InvalidNonPrimitiveOpConfiguration {
+                 op: op_type.clone(),
+             })?;
+diff --git a/circuit/src/ops/poseidon_perm/executor.rs b/circuit/src/ops/poseidon_perm/executor.rs
+index 1eb55f3..38e610a 100644
+--- a/circuit/src/ops/poseidon_perm/executor.rs
++++ b/circuit/src/ops/poseidon_perm/executor.rs
+@@ -93,6 +93,72 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
+         )
+     }
+ 
++    /// Capacity lanes a compact D=1 sponge chain start may take from the witness bus
++    /// (krado patch 0007; non-zero only on the width-24 shape).
++    #[inline]
++    fn compact_capacity_input_lanes(&self) -> usize {
++        p3_poseidon_circuit_cols::poseidon_d1_compact_capacity_input_lanes(
++            self.config.d(),
++            self.config.width_ext(),
++            self.config.rate_ext(),
++        )
++    }
++
++    /// Whether a compact D=1 sponge row feeds its leading capacity lanes from the witness bus
++    /// (krado patch 0007). Such a row must be a chain start without a length tag and feed
++    /// every capacity input lane; no other capacity lane may be fed.
++    ///
++    /// # Errors
++    ///
++    /// Returns a layout error for any other capacity feeding of a compact D=1 sponge row
++    /// (including every capacity lane of a shape without capacity inputs).
++    fn compact_sponge_capacity_fed(&self, inputs: &[Vec<WitnessId>]) -> Result<bool, CircuitError> {
++        if self.merkle_path || !self.compact_d1_preprocessed_layout() {
++            return Ok(false);
++        }
++        let rate_ext = self.config.rate_ext();
++        let width_ext = self.config.width_ext();
++        let cap_lanes = self.compact_capacity_input_lanes();
++        let capacity = &inputs[rate_ext..width_ext];
++        for input in &capacity[cap_lanes..] {
++            if Self::limb_ctl_enabled(input) {
++                return Err(CircuitError::NonPrimitiveOpLayoutMismatch {
++                    op: self.op_type.clone(),
++                    expected: "capacity input slots must be empty on compact D=1 sponge rows"
++                        .into(),
++                    got: input.len(),
++                });
++            }
++        }
++        for input in &capacity[..cap_lanes] {
++            if input.len() > 1 {
++                return Err(CircuitError::NonPrimitiveOpLayoutMismatch {
++                    op: self.op_type.clone(),
++                    expected: "0 or 1 witness per input limb".into(),
++                    got: input.len(),
++                });
++            }
++        }
++        let fed = capacity[..cap_lanes]
++            .iter()
++            .filter(|inp| Self::limb_ctl_enabled(inp))
++            .count();
++        if fed == 0 {
++            return Ok(false);
++        }
++        if fed != cap_lanes || !self.new_start || self.absorb_len != 0 {
++            return Err(CircuitError::NonPrimitiveOpLayoutMismatch {
++                op: self.op_type.clone(),
++                expected: format!(
++                    "a capacity-fed compact D=1 sponge row is a chain start without a length tag \
++                     that feeds all {cap_lanes} capacity input lanes"
++                ),
++                got: fed,
++            });
++        }
++        Ok(true)
++    }
++
+     #[inline]
+     fn is_arity4(&self) -> bool {
+         self.config.is_arity4_shape()
+@@ -505,7 +571,10 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
+             }
+         }
+         if self.compact_d1_preprocessed_layout() {
+-            for c in in_ctl.iter_mut().take(width).skip(rate_ext) {
++            // krado patch 0007: the capacity input lanes of a capacity-fed chain start
++            // stay looked up (preprocessing has refused any other capacity feeding).
++            let keep = rate_ext + self.compact_capacity_input_lanes();
++            for c in in_ctl.iter_mut().take(width).skip(keep) {
+                 *c = false;
+             }
+         }
+@@ -765,19 +834,9 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
+             // rate-indexed `in_ctl` / index columns and sets the capacity-side flag, which makes the
+             // AIR read them from the capacity half.
+             let capacity_fed = self.compact_merkle_capacity_fed(inputs)?;
+-            if !self.merkle_path {
+-                for input in inputs.iter().skip(rate_ext).take(width_ext - rate_ext) {
+-                    if Self::limb_ctl_enabled(input) {
+-                        return Err(CircuitError::NonPrimitiveOpLayoutMismatch {
+-                            op: self.op_type.clone(),
+-                            expected:
+-                                "capacity input slots must be empty on compact D=1 sponge rows"
+-                                    .into(),
+-                            got: input.len(),
+-                        });
+-                    }
+-                }
+-            }
++            // krado patch 0007: a sponge chain start on the width-24 shape may also feed its
++            // leading capacity lanes; any other capacity feeding of a sponge row is refused.
++            let sponge_capacity_fed = self.compact_sponge_capacity_fed(inputs)?;
+             let fed_half = if capacity_fed {
+                 &inputs[rate_ext..2 * rate_ext]
+             } else {
+@@ -804,8 +863,9 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
+             }
+             preprocessed.register_non_primitive_preprocessed_no_read(&self.op_type, &hdr);
+ 
+-            // Rate-indexed slots carry the fed half's witnesses; the AIR never looks up the
+-            // capacity-indexed slots, so they stay zero.
++            // Rate-indexed slots carry the fed half's witnesses; the AIR looks up the
++            // capacity-indexed slots only on a capacity-fed sponge chain start (patch 0007),
++            // otherwise they stay zero.
+             for inp in fed_half {
+                 if inp.is_empty() {
+                     preprocessed
+@@ -820,9 +880,21 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
+                     });
+                 }
+             }
++            // A capacity-fed chain start (patch 0007) puts its capacity inputs' witness indices into
++            // the next index columns (bus reads) and sets the `capacity_fed_sponge` flag in the
++            // index column after them; the remaining columns stay zero.
++            let mut cap_idx_cols = 0;
++            if sponge_capacity_fed {
++                let cap_lanes = self.compact_capacity_input_lanes();
++                for inp in &inputs[rate_ext..rate_ext + cap_lanes] {
++                    preprocessed.register_non_primitive_witness_reads(&self.op_type, inp)?;
++                }
++                preprocessed.register_non_primitive_preprocessed_no_read(&self.op_type, &[F::ONE]);
++                cap_idx_cols = cap_lanes + 1;
++            }
+             preprocessed.register_non_primitive_preprocessed_no_read(
+                 &self.op_type,
+-                &vec![F::ZERO; width_ext - rate_ext],
++                &vec![F::ZERO; width_ext - rate_ext - cap_idx_cols],
+             );
+             return Ok(());
+         }
+diff --git a/poseidon-circuit-cols/src/preprocessed.rs b/poseidon-circuit-cols/src/preprocessed.rs
+index 7b607bf..c40a5dc 100644
+--- a/poseidon-circuit-cols/src/preprocessed.rs
++++ b/poseidon-circuit-cols/src/preprocessed.rs
+@@ -136,6 +136,44 @@ pub const fn poseidon_d1_compact_preprocessed_header_cols(rate_ext: usize) -> us
+     rate_ext + 2 + rate_ext + rate_ext
+ }
+ 
++/// Number of leading capacity lanes a compact D=1 sponge chain-start row may take from the
++/// witness bus (krado patch 0007).
++///
++/// Non-zero only for the width-24 / rate-12 shape: 8 lanes, so that one row can bind 20 witness
++/// lanes (`state[0..20]`), the input `a ‖ b ‖ 0^4` of the two-to-one compression `H2` of two
++/// 10-element digests. The other capacity lanes (`state[20..24]`) stay zero-pinned on every sponge
++/// chain start. The row layout is unchanged: the compact layout has `width_ext` input index
++/// columns of which upstream reads only the first `rate_ext`; a capacity-fed row puts the witness
++/// indices of its capacity lanes into the next `lanes` index columns and sets the index column of
++/// lane `rate_ext + lanes` ([`poseidon_d1_compact_capacity_fed_lane`]) to one as the
++/// `capacity_fed_sponge` flag. Rows that feed no capacity keep these columns zero, so existing
++/// relations have the same preprocessed trace. Every other compact shape (the upstream
++/// width-16 / rate-8 one) is unaffected.
++#[inline]
++pub const fn poseidon_d1_compact_capacity_input_lanes(
++    poseidon_d: usize,
++    width_ext: usize,
++    rate_ext: usize,
++) -> usize {
++    if poseidon_d == 1 && width_ext == 24 && rate_ext == 12 {
++        8
++    } else {
++        0
++    }
++}
++
++/// Input lane whose (otherwise unused) index column holds the `capacity_fed_sponge` flag of a
++/// compact D=1 row with capacity inputs (krado patch 0007); see
++/// [`poseidon_d1_compact_capacity_input_lanes`]. Only meaningful when that is non-zero.
++#[inline]
++pub const fn poseidon_d1_compact_capacity_fed_lane(
++    poseidon_d: usize,
++    width_ext: usize,
++    rate_ext: usize,
++) -> usize {
++    rate_ext + poseidon_d1_compact_capacity_input_lanes(poseidon_d, width_ext, rate_ext)
++}
++
+ /// Preprocessed row width for a Poseidon circuit AIR with the given const parameters.
+ #[inline]
+ pub const fn poseidon_preprocessed_row_width_for_air(
+@@ -320,6 +358,18 @@ mod tests {
+         assert_eq!(poseidon_d1_compact_preprocessed_header_cols(12), 3 * 12 + 2);
+     }
+ 
++    #[test]
++    fn capacity_inputs_only_on_the_width_24_shape() {
++        assert_eq!(poseidon_d1_compact_capacity_input_lanes(1, 24, 12), 8);
++        assert_eq!(poseidon_d1_compact_capacity_fed_lane(1, 24, 12), 20);
++        assert_eq!(poseidon_d1_compact_capacity_input_lanes(1, 16, 8), 0);
++        assert_eq!(poseidon_d1_compact_capacity_input_lanes(4, 24, 12), 0);
++        // The flag lane is a capacity lane without an input, inside the index block.
++        const { assert!(poseidon_d1_compact_capacity_fed_lane(1, 24, 12) < 24) };
++        // The layout itself is unchanged.
++        assert_eq!(poseidon_preprocessed_row_width_for_air(1, 24, 12), 38 + 24 + 12 + 12 + 4);
++    }
++
+     #[test]
+     fn test_preprocessed_row_width_zero_limbs() {
+         assert_eq!(poseidon_preprocessed_row_width(0, 0), 4);
+diff --git a/poseidon1-circuit-air/src/air.rs b/poseidon1-circuit-air/src/air.rs
+index fc72d7b..7154151 100644
+--- a/poseidon1-circuit-air/src/air.rs
++++ b/poseidon1-circuit-air/src/air.rs
+@@ -16,6 +16,7 @@ use tracing::instrument;
+ 
+ use crate::columns::{
+     Poseidon1CircuitRow, Poseidon1PrepInputLimb, Poseidon1PrepOutputLimb, Poseidon1PreprocessedRow,
++    poseidon1_d1_compact_capacity_fed_lane, poseidon1_d1_compact_capacity_input_lanes,
+     poseidon1_d1_compact_preprocessed_header_cols, poseidon1_preprocessed_row_width_for_air,
+     poseidon1_uses_compact_d1_preprocessed,
+ };
+@@ -608,6 +609,13 @@ impl<
+ /// A Merkle row whose witnesses feed the capacity half (an injected digest) carries them in the
+ /// rate-indexed `in_ctl` / index columns and sets the capacity-side tail flag.
+ ///
++/// krado patch 0007: on the width-24 / rate-12 shape a sponge chain-start row may also feed
++/// the first [`poseidon1_d1_compact_capacity_input_lanes`] capacity lanes (all of them): their
++/// witness indices go into the following input index columns and the index column of lane
++/// [`poseidon1_d1_compact_capacity_fed_lane`] holds the `capacity_fed_sponge` flag (both are
++/// zero on every other row, so the row width and all existing rows are unchanged). The remaining
++/// capacity lanes stay zero-pinned.
++///
+ /// # Precomputed Selectors
+ ///
+ /// Several boolean products are precomputed here to keep the constraint
+@@ -665,13 +673,26 @@ pub fn extract_preprocessed_from_operations<
+             for ctl in in_ctl.iter().skip(fed).take(OL) {
+                 preprocessed.push(F::from_bool(*ctl));
+             }
++            // krado patch 0007: a sponge chain start may feed the leading capacity lanes.
++            let cap_lanes =
++                poseidon1_d1_compact_capacity_input_lanes(poseidon_extension_degree, IL, OL);
++            let sponge_capacity_fed =
++                !*merkle_path && in_ctl.iter().skip(OL).take(cap_lanes).any(|&ctl| ctl);
+             if !*merkle_path {
+-                for ctl in in_ctl.iter().take(IL).skip(OL) {
++                for (lane, ctl) in in_ctl.iter().take(IL).skip(OL).enumerate() {
+                     debug_assert!(
+-                        !ctl,
++                        !ctl || lane < cap_lanes,
+                         "compact D=1 Poseidon1: capacity must not be witness-fed on sponge rows"
+                     );
+                 }
++                debug_assert!(
++                    !sponge_capacity_fed
++                        || (*new_start
++                            && *absorb_len == 0
++                            && in_ctl.iter().skip(OL).take(cap_lanes).all(|&ctl| ctl)),
++                    "compact D=1 Poseidon1: capacity inputs need a chain start, no length tag and \
++                     every capacity input lane"
++                );
+             }
+             let cap_chain_enable = !*new_start;
+             preprocessed.push(F::from_u8(*absorb_len as u8));
+@@ -685,7 +706,16 @@ pub fn extract_preprocessed_from_operations<
+             for input_index in input_indices.iter().skip(fed).take(OL) {
+                 preprocessed.push(F::from_u32(input_index * d));
+             }
+-            preprocessed.extend(core::iter::repeat_n(F::ZERO, IL - OL));
++            // Capacity index columns: the capacity inputs' witness indices and the
++            // `capacity_fed_sponge` flag on a capacity-fed chain start (patch 0007), else zero.
++            let cap_idx_cols = if sponge_capacity_fed { cap_lanes + 1 } else { 0 };
++            if sponge_capacity_fed {
++                for input_index in input_indices.iter().skip(OL).take(cap_lanes) {
++                    preprocessed.push(F::from_u32(input_index * d));
++                }
++                preprocessed.push(F::ONE);
++            }
++            preprocessed.extend(core::iter::repeat_n(F::ZERO, IL - OL - cap_idx_cols));
+             for output_index in output_indices.iter().take(OL) {
+                 preprocessed.push(F::from_u32(output_index * d));
+             }
+@@ -866,6 +896,9 @@ pub(crate) fn eval<
+ 
+     if poseidon1_uses_compact_d1_preprocessed(D, WIDTH_EXT, RATE_EXT) {
+         let hdr = poseidon1_d1_compact_preprocessed_header_cols(RATE_EXT);
++        // krado patch 0007: capacity inputs of a sponge chain start (width-24 shape only).
++        let cap_lanes = poseidon1_d1_compact_capacity_input_lanes(D, WIDTH_EXT, RATE_EXT);
++        let cap_flag_col = hdr + poseidon1_d1_compact_capacity_fed_lane(D, WIDTH_EXT, RATE_EXT);
+         debug_assert_eq!(
+             next_preprocessed.len(),
+             hdr + WIDTH_EXT + RATE_EXT + RATE_EXT + 4
+@@ -933,6 +966,15 @@ pub(crate) fn eval<
+         // rest stay zero. Gate and state both come from the `next` row, so the constraint is
+         // row-local and carries no transition selector: the wrap-around window reaches row 0,
+         // the row that opens the table's first chain and has no predecessor to reset against.
++        //
++        // krado patch 0007: on the width-24 shape a chain start that sets
++        // `capacity_fed_sponge` (the index column of lane `RATE_EXT + cap_lanes`) takes its first
++        // `cap_lanes` capacity lanes from the witness bus (the sends in `eval_interactions`)
++        // instead; for those lanes the gate is `new_start · (1 − merkle_path) −
++        // capacity_fed_sponge` (degree 2, so the constraint stays degree 3). Preprocessing sets
++        // the flag only on sponge chain starts, where the gate is then 0; any other value would
++        // leave a non-zero gate and only over-constrain the row. On rows without the flag the
++        // gate is the upstream one. The lanes from `cap_lanes` on keep the zero pin.
+         for slot in RATE_EXT..WIDTH_EXT {
+             for d in 0..D {
+                 let tag = if slot == RATE_EXT && d == 0 {
+@@ -940,10 +982,19 @@ pub(crate) fn eval<
+                 } else {
+                     AB::Expr::ZERO
+                 };
+-                builder
+-                    .when(next_new_start)
+-                    .when(not_merkle.clone())
+-                    .assert_zero(next_in[slot * D + d] - tag);
++                if slot < RATE_EXT + cap_lanes {
++                    let capacity_fed_sponge: AB::Expr = s[cap_flag_col].into();
++                    let new_start: AB::Expr = next_new_start.into();
++                    let gate = not_merkle.clone() * new_start - capacity_fed_sponge;
++                    builder
++                        .when(gate)
++                        .assert_zero(next_in[slot * D + d] - tag);
++                } else {
++                    builder
++                        .when(next_new_start)
++                        .when(not_merkle.clone())
++                        .assert_zero(next_in[slot * D + d] - tag);
++                }
+             }
+         }
+ 
+@@ -1433,6 +1484,8 @@ fn eval_interactions<
+ 
+     if compact_d1 {
+         let hdr = poseidon1_d1_compact_preprocessed_header_cols(RATE_EXT);
++        let cap_lanes = poseidon1_d1_compact_capacity_input_lanes(D, WIDTH_EXT, RATE_EXT);
++        let cap_flag_col = hdr + poseidon1_d1_compact_capacity_fed_lane(D, WIDTH_EXT, RATE_EXT);
+         let tail = hdr + WIDTH_EXT + RATE_EXT + RATE_EXT;
+         debug_assert_eq!(local_preprocessed.len(), tail + 4);
+         debug_assert_eq!(next_preprocessed.len(), tail + 4);
+@@ -1462,6 +1515,30 @@ fn eval_interactions<
+             builder.push_interaction("WitnessChecks", input_idx_limb, Count::bounded(-in_ctl, 1));
+         }
+ 
++        // krado patch 0007: capacity input sends of a capacity-fed sponge chain start
++        // (width-24 shape). Each reads its own capacity lane (sponge rows never swap halves) at
++        // the witness index in its own index column; all of them share the `capacity_fed_sponge`
++        // multiplicity. Eval drops the zero pin of exactly these lanes on such a row. On every
++        // row without the flag the multiplicity is zero.
++        if cap_lanes > 0 {
++            let capacity_fed_sponge: AB::Expr = local_preprocessed[cap_flag_col].into();
++            for lane in RATE_EXT..RATE_EXT + cap_lanes {
++                let mut input_idx_limb: Vec<AB::Expr> = Vec::with_capacity(WITNESS_EXT_D + 1);
++                input_idx_limb.push(local_preprocessed[idx_base + lane].into());
++                for d in 0..D {
++                    input_idx_limb.push(local.perm.inputs[lane * D + d].into());
++                }
++                for _ in 0..(WITNESS_EXT_D - D) {
++                    input_idx_limb.push(AB::Expr::ZERO);
++                }
++                builder.push_interaction(
++                    "WitnessChecks",
++                    input_idx_limb,
++                    Count::bounded(-capacity_fed_sponge.clone(), 1),
++                );
++            }
++        }
++
+         // Output limb receives
+         let out_idx_base = idx_base + WIDTH_EXT;
+         let out_ctl_base = out_idx_base + RATE_EXT;
+@@ -2156,4 +2233,152 @@ mod test {
+             );
+         }
+     }
++
++    /// Assert that every symbolic constraint of `air` (base and extension) stays within
++    /// `MAX_TEST_CONSTRAINT_DEGREE` (krado patch; the shared degree macro is pinned to BabyBear)
++    /// and return the maximum.
++    fn assert_constraint_degree_within_max<
++        F: p3_field::Field,
++        ExtF: p3_field::ExtensionField<F>,
++        A,
++    >(
++        air: &A,
++        label: &str,
++    ) -> usize
++    where
++        A: p3_air::BaseAir<F> + p3_air::Air<p3_lookup::InteractionSymbolicBuilder<F, ExtF>>,
++        p3_air::symbolic::SymbolicExpressionExt<F, ExtF>: p3_field::Algebra<ExtF>,
++    {
++        use p3_air::AirLayout;
++        use p3_batch_stark::symbolic::get_symbolic_constraints;
++        use p3_lookup::Lookups;
++        use p3_lookup::logup::LogUpGadget;
++
++        let preprocessed_width = air.preprocessed_trace().map(|m| m.width()).unwrap_or(0);
++        let lookups: Lookups<F> = Lookups::from_air::<ExtF, _>(air);
++        let lookup_gadget = LogUpGadget::new();
++        let layout = AirLayout {
++            preprocessed_width,
++            main_width: BaseAir::<F>::width(air),
++            num_public_values: BaseAir::<F>::num_public_values(air),
++            permutation_width: 0,
++            num_permutation_challenges: 0,
++            num_permutation_values: 0,
++            num_periodic_columns: 0,
++        };
++        let (base_constraints, extension_constraints) =
++            get_symbolic_constraints::<F, ExtF, _, _>(air, layout, &lookups, &lookup_gadget);
++        let mut max_degree = 0;
++        for (i, constraint) in base_constraints.iter().enumerate() {
++            let degree = constraint.degree_multiple();
++            max_degree = max_degree.max(degree);
++            assert!(
++                degree <= p3_test_utils::MAX_TEST_CONSTRAINT_DEGREE,
++                "{label} base constraint {i} has degree {degree} exceeding maximum"
++            );
++        }
++        for (i, constraint) in extension_constraints.iter().enumerate() {
++            let degree = constraint.degree_multiple();
++            max_degree = max_degree.max(degree);
++            assert!(
++                degree <= p3_test_utils::MAX_TEST_CONSTRAINT_DEGREE,
++                "{label} extension constraint {i} has degree {degree} exceeding maximum"
++            );
++        }
++        max_degree
++    }
++
++    /// krado patch 0007: the width-24 compact layout with capacity inputs stays degree 3
++    /// and has 8 capacity sends on top of 12 rate sends, 12 output receives and the bit send.
++    #[test]
++    fn w24_d1_capacity_inputs_keep_degree_and_count_sends() {
++        use p3_koala_bear::KoalaBear;
++        type KbEF = BinomialExtensionField<KoalaBear, 4>;
++        let air = crate::KoalaBearD1Width24::default_air();
++        let max_degree =
++            assert_constraint_degree_within_max::<KoalaBear, KbEF, _>(&air, "KoalaBearD1Width24");
++        assert_eq!(max_degree, p3_test_utils::MAX_TEST_CONSTRAINT_DEGREE);
++        let lookups: p3_lookup::Lookups<KoalaBear> =
++            p3_lookup::Lookups::from_air::<KbEF, _>(&air);
++        let tuples: usize = lookups.iter().map(|l| l.elements.len()).sum();
++        assert_eq!(tuples, 12 + 8 + 12 + 1);
++        // The preprocessed layout is the upstream compact one.
++        assert_eq!(
++            crate::Poseidon1CircuitAirKoalaBearD1Width24::preprocessed_width(),
++            38 + 24 + 12 + 12 + 4
++        );
++    }
++
++    fn w24_d1_row(
++        values: [p3_koala_bear::KoalaBear; 24],
++        fed_lanes: usize,
++    ) -> Poseidon1CircuitRow<p3_koala_bear::KoalaBear> {
++        Poseidon1CircuitRow {
++            new_start: true,
++            merkle_path: false,
++            mmcs_bit: false,
++            input_values: values.to_vec(),
++            in_ctl: (0..24).map(|i| i < fed_lanes).collect(),
++            input_indices: (0..24u32).map(|i| 100 + i).collect(),
++            out_ctl: vec![true; 12],
++            output_indices: (0..12u32).map(|i| 200 + i).collect(),
++            mmcs_bit_idx: 0,
++            absorb_len: 0,
++        }
++    }
++
++    fn w24_d1_check(rows: Vec<Poseidon1CircuitRow<p3_koala_bear::KoalaBear>>, ok: bool) {
++        use p3_koala_bear::KoalaBear;
++        type KbEF = BinomialExtensionField<KoalaBear, 4>;
++        let (full, partial) = crate::KoalaBearD1Width24::round_constants();
++        let preprocessed = extract_preprocessed_from_operations::<24, 12, KoalaBear, KoalaBear>(
++            &rows, 1, 1, false,
++        );
++        assert_eq!(
++            preprocessed.len(),
++            rows.len() * crate::Poseidon1CircuitAirKoalaBearD1Width24::preprocessed_width()
++        );
++        let air = crate::Poseidon1CircuitAirKoalaBearD1Width24::new_with_preprocessed(
++            full.clone(),
++            partial.clone(),
++            preprocessed,
++        );
++        let trace = air.generate_trace_rows(&rows, &full, &partial, 0);
++        if ok {
++            assert_air_satisfies::<KoalaBear, KbEF, _>(&air, &trace);
++        } else {
++            assert_air_rejects::<KoalaBear, KbEF, _>(&air, &trace);
++        }
++    }
++
++    /// krado patch 0007: a capacity-fed sponge chain start (`H2` layout: lanes 0..20 from
++    /// the witness bus, lanes 20..24 zero) satisfies the AIR, a non-zero lane 20..24 does not,
++    /// and without the capacity flag the capacity stays zero-pinned as before.
++    #[test]
++    fn w24_d1_capacity_fed_sponge_start_pins_only_the_unfed_lanes() {
++        use p3_koala_bear::KoalaBear;
++        let mut rng = SmallRng::seed_from_u64(24);
++        let mut h2: [KoalaBear; 24] = core::array::from_fn(|_| rng.random());
++        h2[20..].fill(KoalaBear::ZERO);
++        let zero = [KoalaBear::ZERO; 24];
++        let pad = || w24_d1_row(zero, 12);
++        // Honest H2 row, also at the last position (wrap-around window).
++        w24_d1_check(vec![w24_d1_row(h2, 20), pad(), pad(), pad()], true);
++        w24_d1_check(vec![pad(), pad(), pad(), w24_d1_row(h2, 20)], true);
++        // A non-zero lane outside the capacity inputs.
++        for lane in 20..24 {
++            let mut bad = h2;
++            bad[lane] = KoalaBear::ONE;
++            w24_d1_check(vec![w24_d1_row(bad, 20), pad(), pad(), pad()], false);
++        }
++        // The same values on a rate-only chain start: the capacity is zero-pinned.
++        w24_d1_check(vec![w24_d1_row(h2, 12), pad(), pad(), pad()], false);
++        let mut one = zero;
++        one[12] = KoalaBear::ONE;
++        w24_d1_check(vec![w24_d1_row(one, 12), pad(), pad(), pad()], false);
++        // Rate-only chain starts with zero capacity are unchanged.
++        let mut rate: [KoalaBear; 24] = core::array::from_fn(|_| rng.random());
++        rate[12..].fill(KoalaBear::ZERO);
++        w24_d1_check(vec![w24_d1_row(rate, 12), pad(), pad(), pad()], true);
++    }
+ }
+diff --git a/poseidon1-circuit-air/src/columns.rs b/poseidon1-circuit-air/src/columns.rs
+index 83bb9d9..f1b6802 100644
+--- a/poseidon1-circuit-air/src/columns.rs
++++ b/poseidon1-circuit-air/src/columns.rs
+@@ -9,6 +9,8 @@ pub use p3_poseidon_circuit_cols::{
+     PoseidonCircuitCols as Poseidon1CircuitCols, PoseidonPrepInputLimb as Poseidon1PrepInputLimb,
+     PoseidonPrepOutputLimb as Poseidon1PrepOutputLimb,
+     PoseidonPreprocessedRow as Poseidon1PreprocessedRow, num_cols,
++    poseidon_d1_compact_capacity_fed_lane as poseidon1_d1_compact_capacity_fed_lane,
++    poseidon_d1_compact_capacity_input_lanes as poseidon1_d1_compact_capacity_input_lanes,
+     poseidon_d1_compact_preprocessed_header_cols as poseidon1_d1_compact_preprocessed_header_cols,
+     poseidon_preprocessed_row_width as poseidon1_preprocessed_row_width,
+     poseidon_preprocessed_row_width_for_air as poseidon1_preprocessed_row_width_for_air,

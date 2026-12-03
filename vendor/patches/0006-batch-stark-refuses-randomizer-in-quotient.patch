@@ -1,0 +1,100 @@
+--- a/recursion/src/generation.rs
++++ b/recursion/src/generation.rs
+@@ -278,7 +278,12 @@
+         ));
+     }
+ 
+-    // Check randomization consistency against the PCS ZK setting.
++    // Check randomization consistency against the PCS ZK setting. `p3-batch-stark` ignores
++    // the randomizer-in-quotient option, so a configuration that sets it is refused
++    // (`check_batch_randomization_layout`).
++    if RandomizationLayout::of(config).in_quotient() {
++        return Err(GenerationError::RandomizationError);
++    }
+     if (opened_values
+         .instances
+         .iter()
+--- a/recursion/src/verifier/batch_stark.rs
++++ b/recursion/src/verifier/batch_stark.rs
+@@ -24,7 +24,8 @@
+ };
+ use p3_lookup::{Kind, Lookup, LookupProtocol};
+ use p3_uni_stark::{
+-    StarkGenericConfig, SymbolicExpression, SymbolicExpressionExt, Val, validate_degree_bits,
++    RandomizationLayout, StarkGenericConfig, SymbolicExpression, SymbolicExpressionExt, Val,
++    validate_degree_bits,
+ };
+ 
+ use super::{ObservableCommitment, VerificationError, recompose_quotient_from_chunks_circuit};
+@@ -60,6 +61,22 @@
+ /// Type-erased recursive AIR entry for non-primitive tables.
+ pub type DynRecursionAirEntry<SC> = DynamicAirEntry<SC>;
+ 
++/// Refuses a batch-STARK configuration that puts the zero-knowledge randomization polynomial in
++/// the quotient commitment (`StarkConfig::with_randomizer_in_quotient_commitment`, krado's
++/// vendored Plonky3 patch): `p3-batch-stark` ignores that option, so its zero-knowledge proofs
++/// always carry a separate randomization commitment, and such a configuration would describe a
++/// layout its proofs do not have. Every batch-STARK verification and replay path calls this.
++pub fn check_batch_randomization_layout<SC: StarkGenericConfig>(
++    config: &SC,
++) -> Result<(), VerificationError> {
++    if RandomizationLayout::of(config).in_quotient() {
++        return Err(VerificationError::InvalidProofShape(
++            "batch-STARK proofs have no randomizer-in-quotient layout".into(),
++        ));
++    }
++    Ok(())
++}
++
+ /// Derive and validate a batch STARK's native PCS opening layout before
+ /// target allocation or transcript work. `lookups` must come from the trusted
+ /// reconstructed AIRs, not from proof-supplied common data.
+@@ -79,6 +96,7 @@
+     Val<SC>: PrimeField64,
+     SC::Challenge: ExtensionField<Val<SC>> + PrimeCharacteristicRing,
+ {
++    check_batch_randomization_layout(config)?;
+     let instances = &proof.opened_values.instances;
+     let count = airs.len();
+     if count == 0
+@@ -949,6 +967,7 @@
+     } = proof_targets;
+     let instances = &opened_values_targets.instances;
+ 
++    check_batch_randomization_layout(config)?;
+     if airs.is_empty() {
+         return Err(VerificationError::InvalidProofShape(
+             "batch-STARK verification requires at least one instance".to_string(),
+--- a/recursion/src/verifier/mod.rs
++++ b/recursion/src/verifier/mod.rs
+@@ -63,9 +63,9 @@
+ 
+ pub(crate) use batch_stark::plan_batch_native_layout;
+ pub use batch_stark::{
+-    CircuitTablesAir, PcsVerifierParams, ReconstructedBatchTables, reconstruct_batch_tables,
+-    trusted_batch_tables, verify_batch_circuit, verify_p3_batch_proof_circuit,
+-    verify_trusted_p3_batch_proof_circuit,
++    CircuitTablesAir, PcsVerifierParams, ReconstructedBatchTables,
++    check_batch_randomization_layout, reconstruct_batch_tables, trusted_batch_tables,
++    verify_batch_circuit, verify_p3_batch_proof_circuit, verify_trusted_p3_batch_proof_circuit,
+ };
+ pub use binary_air::{BinaryAirConstraintPlan, BinaryPolyAirConstraintPlan};
+ pub use binary_boolean_multi_stark::{
+--- a/recursion/tests/randomizer_in_quotient.rs
++++ b/recursion/tests/randomizer_in_quotient.rs
+@@ -415,3 +415,15 @@
+         assert!(!matches!(result, Ok(Ok(()))), "accepted in circuit: {name}");
+     }
+ }
++
++/// `p3-batch-stark` ignores the option, so the batch-STARK verification and replay paths refuse
++/// a zero-knowledge configuration that sets it instead of assuming a layout its proofs lack.
++#[test]
++fn batch_stark_paths_refuse_the_randomizer_in_quotient_option() {
++    use p3_recursion::verifier::check_batch_randomization_layout;
++    assert!(check_batch_randomization_layout(&config(false, 17)).is_ok());
++    assert!(matches!(
++        check_batch_randomization_layout(&config(true, 17)),
++        Err(VerificationError::InvalidProofShape(_))
++    ));
++}

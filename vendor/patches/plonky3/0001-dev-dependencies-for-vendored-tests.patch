@@ -1,0 +1,103 @@
+--- a/p3-commit/Cargo.toml
++++ b/p3-commit/Cargo.toml
+@@ -87,6 +87,12 @@
+ version = "0.10.1"
+ default-features = false
+ 
++[dev-dependencies.p3-baby-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-challenger]
++version = "=0.9.0-rc.2"
++
+ [lints.clippy]
+ cognitive_complexity = "allow"
+ match_bool = "warn"
+--- a/p3-fri/Cargo.toml
++++ b/p3-fri/Cargo.toml
+@@ -116,6 +116,35 @@
+ [dev-dependencies.criterion]
+ version = "0.8"
+ 
++[dev-dependencies.p3-baby-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-challenger]
++version = "=0.9.0-rc.2"
++features = ["test-utils"]
++
++[dev-dependencies.p3-circle]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-commit]
++version = "=0.9.0-rc.2"
++features = ["test-utils"]
++
++[dev-dependencies.p3-goldilocks]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-keccak]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-merkle-tree]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-mersenne-31]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-symmetric]
++version = "=0.9.0-rc.2"
++
+ [lints.clippy]
+ cognitive_complexity = "allow"
+ match_bool = "warn"
+--- a/p3-uni-stark/Cargo.toml
++++ b/p3-uni-stark/Cargo.toml
+@@ -156,6 +156,47 @@
+ [dev-dependencies.serde_json]
+ version = "1.0.150"
+ 
++[dev-dependencies.p3-baby-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-challenger]
++version = "=0.9.0-rc.2"
++features = ["test-utils"]
++
++[dev-dependencies.p3-circle]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-commit]
++version = "=0.9.0-rc.2"
++features = ["test-utils"]
++
++[dev-dependencies.p3-dft]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-fri]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-keccak]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-koala-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-matrix]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-merkle-tree]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-mersenne-31]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-stir]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-symmetric]
++version = "=0.9.0-rc.2"
++
+ [lints.clippy]
+ cognitive_complexity = "allow"
+ match_bool = "warn"

@@ -1,0 +1,71 @@
+--- a/recursion/src/pcs/fri/context.rs
++++ b/recursion/src/pcs/fri/context.rs
+@@ -421,6 +421,8 @@
+     )?;
+     let public_values = checked_add_len(public_values, final_poly_len, "public final polynomial")?;
+     let public_values = checked_add_len(public_values, 1, "public query witness")?;
++    // krado patch 0004: the batch-phase PoW witness target (patch 0001) is a public value.
++    let public_values = checked_add_len(public_values, 1, "public batch witness")?;
+     check_vec_len::<EF>(private_values, "FRI private values")?;
+     check_vec_len::<EF>(public_values, "FRI public values")?;
+     Ok(FriValueCounts {
+--- a/recursion/src/pcs/fri/targets.rs
++++ b/recursion/src/pcs/fri/targets.rs
+@@ -3326,17 +3326,17 @@
+ 
+         let ordinary_counts = checked_flat_value_totals::<Challenge>(56, 80, 0, 24, 3, 1).unwrap();
+         assert_eq!(ordinary_counts.private_values(), 136);
+-        assert_eq!(ordinary_counts.public_values(), 29);
++        assert_eq!(ordinary_counts.public_values(), 30);
+         let hiding_counts = checked_flat_value_totals::<Challenge>(176, 128, 6, 24, 3, 1).unwrap();
+         assert_eq!(hiding_counts.private_values(), 310);
+-        assert_eq!(hiding_counts.public_values(), 29);
++        assert_eq!(hiding_counts.public_values(), 30);
+         assert!(checked_flat_value_totals::<Challenge>(usize::MAX, 1, 0, 0, 0, 0).is_err());
+         let q_limit = isize::MAX as usize / core::mem::size_of::<Challenge>();
+         assert!(checked_flat_value_totals::<Challenge>(q_limit, 0, 0, 0, 0, 0).is_ok());
+         assert!(checked_flat_value_totals::<Challenge>(q_limit + 1, 0, 0, 0, 0, 0).is_err());
+         let public_limit = isize::MAX as usize / core::mem::size_of::<Challenge>();
+-        assert!(checked_flat_value_totals::<Challenge>(0, 0, 0, public_limit - 3, 1, 1,).is_ok());
+-        assert!(checked_flat_value_totals::<Challenge>(0, 0, 0, public_limit - 2, 1, 1,).is_err());
++        assert!(checked_flat_value_totals::<Challenge>(0, 0, 0, public_limit - 4, 1, 1,).is_ok());
++        assert!(checked_flat_value_totals::<Challenge>(0, 0, 0, public_limit - 3, 1, 1,).is_err());
+ 
+         let tail_overflow = checked_flat_value_totals::<Challenge>(1, 0, usize::MAX, 0, 0, 0)
+             .expect_err("late hiding-tail addition must reject");
+@@ -3495,7 +3495,7 @@
+         )
+         .expect("ordinary counted collector accepts the fixture");
+         assert_eq!(counts.private_values(), 136);
+-        assert_eq!(counts.public_values(), 29);
++        assert_eq!(counts.public_values(), 30);
+         assert!(<OpeningTargets as CheckedRecursive<Challenge>>::validate_input(&baseline).is_ok());
+         let old = <OpeningTargets as CheckedFriOpening<
+             Challenge,
+@@ -3509,7 +3509,7 @@
+         )
+         .expect("baseline fixture is fresh-valid");
+         assert_eq!(OpeningTargets::get_private_values(&baseline).len(), 136);
+-        assert_eq!(OpeningTargets::get_values(&baseline).len(), 29);
++        assert_eq!(OpeningTargets::get_values(&baseline).len(), 30);
+ 
+         let assert_rejected = |proof: &Opening,
+                                candidate_layout: FriOpeningLayout<'_>,
+@@ -3933,7 +3933,7 @@
+         )
+         .expect("hiding counted collector accepts the fixture");
+         assert_eq!(counts.private_values(), 310);
+-        assert_eq!(counts.public_values(), 29);
++        assert_eq!(counts.public_values(), 30);
+         assert!(
+             <HidingOpeningTargets as CheckedRecursive<Challenge>>::validate_input(&baseline)
+                 .is_ok()
+@@ -3953,7 +3953,7 @@
+             HidingOpeningTargets::get_private_values(&baseline).len(),
+             310
+         );
+-        assert_eq!(HidingOpeningTargets::get_values(&baseline).len(), 29);
++        assert_eq!(HidingOpeningTargets::get_values(&baseline).len(), 30);
+ 
+         let assert_tail_rejected = |candidate: &HidingOpening| {
+             assert!(

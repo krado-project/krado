@@ -1,0 +1,125 @@
+{
+  "description": "krado M9 PoW vectors (spec 05 §5.5): RandomX seed height schedule",
+  "seed_height": [
+    {
+      "height": 0,
+      "seed_height": 0
+    },
+    {
+      "height": 1,
+      "seed_height": 0
+    },
+    {
+      "height": 2,
+      "seed_height": 0
+    },
+    {
+      "height": 63,
+      "seed_height": 0
+    },
+    {
+      "height": 64,
+      "seed_height": 0
+    },
+    {
+      "height": 65,
+      "seed_height": 0
+    },
+    {
+      "height": 2047,
+      "seed_height": 0
+    },
+    {
+      "height": 2048,
+      "seed_height": 0
+    },
+    {
+      "height": 2049,
+      "seed_height": 0
+    },
+    {
+      "height": 2111,
+      "seed_height": 0
+    },
+    {
+      "height": 2112,
+      "seed_height": 0
+    },
+    {
+      "height": 2113,
+      "seed_height": 2048
+    },
+    {
+      "height": 2114,
+      "seed_height": 2048
+    },
+    {
+      "height": 4159,
+      "seed_height": 2048
+    },
+    {
+      "height": 4160,
+      "seed_height": 2048
+    },
+    {
+      "height": 4161,
+      "seed_height": 4096
+    },
+    {
+      "height": 4162,
+      "seed_height": 4096
+    },
+    {
+      "height": 6207,
+      "seed_height": 4096
+    },
+    {
+      "height": 6208,
+      "seed_height": 4096
+    },
+    {
+      "height": 6209,
+      "seed_height": 6144
+    },
+    {
+      "height": 6210,
+      "seed_height": 6144
+    },
+    {
+      "height": 8255,
+      "seed_height": 6144
+    },
+    {
+      "height": 8256,
+      "seed_height": 6144
+    },
+    {
+      "height": 8257,
+      "seed_height": 8192
+    },
+    {
+      "height": 8258,
+      "seed_height": 8192
+    },
+    {
+      "height": 1000000,
+      "seed_height": 999424
+    },
+    {
+      "height": 1099511627776,
+      "seed_height": 1099511625728
+    },
+    {
+      "height": 1099511627841,
+      "seed_height": 1099511627776
+    },
+    {
+      "height": 18446744073709551614,
+      "seed_height": 18446744073709549568
+    },
+    {
+      "height": 18446744073709551615,
+      "seed_height": 18446744073709549568
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+Backport of upstream Plonky3 PR #2574 (commit 20150a157668bc4ad460d76ef2f7b08407fdac54,
+"fix(pcs, stark, binary)!: ... prover panics, FRI zero-point openings ..."), only its FRI
+zero-point-opening item: `TwoAdicFriPcs::open` and `HidingFriPcs::open_with_preprocessing`
+refuse a committed matrix opened at no point with
+`FriProverError::MatrixWithoutOpeningPoints { batch, matrix }` before any transcript work (the
+verifier already rejects such a proof with the `FriError` variant of the same name; the hiding
+prover now also leaves the commitment's single-use masks unclaimed). Tests: upstream
+`open_rejects_a_matrix_without_opening_points` (both PCSs).
+
+--- a/p3-fri/src/config.rs
++++ b/p3-fri/src/config.rs
+@@ -18,6 +18,14 @@
+     },
+     #[error("FRI terminal log height overflows usize")]
+     FinalHeightOverflow,
++    /// A committed matrix is opened at no point.
++    ///
++    /// The verifier pins each matrix width to its claimed evaluation count.
++    /// With no claim it cannot authenticate the matrix, so it rejects the proof.
++    #[error(
++        "batch {batch}, matrix {matrix}: opened at no points; its width cannot be authenticated"
++    )]
++    MatrixWithoutOpeningPoints { batch: usize, matrix: usize },
+ }
+ 
+ /// A set of parameters defining a specific instance of the FRI protocol.
+--- a/p3-fri/src/hiding_pcs.rs
++++ b/p3-fri/src/hiding_pcs.rs
+@@ -706,10 +706,19 @@
+             );
+             let matrices = self.inner.mmcs.get_matrices(&round.prover_data.inner);
+             assert_eq!(matrices.len(), round.points.len());
+-            for (matrix, points) in matrices.iter().zip(&round.points) {
++            for (matrix_idx, (matrix, points)) in matrices.iter().zip(&round.points).enumerate() {
+                 self.inner
+                     .fri
+                     .validate_input_height(log2_strict_usize(matrix.height()))?;
++                // A matrix with no claim has no proof that verifies.
++                // Rejecting it here leaves every single-use mask unclaimed.
++                if points.is_empty() {
++                    return Err(FriProverError::MatrixWithoutOpeningPoints {
++                        batch: round_idx,
++                        matrix: matrix_idx,
++                    }
++                    .into());
++                }
+                 self.check_hiding_budget(
+                     self.lde_mask_height(matrix.height()),
+                     Challenge::DIMENSION,
+@@ -1466,6 +1475,47 @@
+         pcs.open(
+             vec![OpeningRequest {
+                 prover_data: &data,
++                points: vec![vec![Challenge::from_u8(7)]],
++            }],
++            &mut challenger,
++        )
++        .unwrap();
++    }
++
++    #[test]
++    fn open_rejects_a_matrix_without_opening_points() {
++        let (pcs, _, _, mut challenger) = make_fixture();
++        let data = commit_opening_fixture(&pcs);
++        let before: Challenge = challenger.clone().sample_algebra_element();
++
++        // Fixture state: one private round, one matrix, no opening point.
++        //
++        //     round 0, matrix 0:  points = []  ->  nothing pins its width
++        let result = pcs.open(
++            vec![OpeningRequest {
++                prover_data: &data,
++                points: vec![vec![]],
++            }],
++            &mut challenger,
++        );
++        assert!(matches!(
++            result,
++            Err(HidingFriProverError::Fri(
++                FriProverError::MatrixWithoutOpeningPoints {
++                    batch: 0,
++                    matrix: 0
++                }
++            ))
++        ));
++
++        // The rejection observed nothing and left the single-use mask unclaimed.
++        assert_eq!(challenger.sample_algebra_element::<Challenge>(), before);
++        assert!(!data.opened.load(Ordering::Relaxed));
++
++        // So a real opening of the same commitment still succeeds.
++        pcs.open(
++            vec![OpeningRequest {
++                prover_data: &data,
+                 points: vec![vec![Challenge::from_u8(7)]],
+             }],
+             &mut challenger,
+--- a/p3-fri/src/two_adic_pcs.rs
++++ b/p3-fri/src/two_adic_pcs.rs
+@@ -577,10 +577,15 @@
+             .collect_vec();
+ 
+         // Reject every committed height before absorbing claims or starting a driver.
+-        for (matrices, _) in &mats_and_points {
+-            for matrix in matrices {
++        for (batch, (matrices, points)) in mats_and_points.iter().enumerate() {
++            for (matrix, (mat, points_for_mat)) in matrices.iter().zip(points.iter()).enumerate() {
+                 self.fri
+-                    .validate_input_height(log2_strict_usize(matrix.height()))?;
++                    .validate_input_height(log2_strict_usize(mat.height()))?;
++                // Why: the verifier rejects a matrix with no claim, since nothing pins its width.
++                // A proof for it could never verify, so refuse before any transcript work.
++                if points_for_mat.is_empty() {
++                    return Err(FriProverError::MatrixWithoutOpeningPoints { batch, matrix });
++                }
+             }
+         }
+ 
+@@ -1238,6 +1243,53 @@
+         (pcs, claims, proof, v_challenger)
+     }
+ 
++    #[test]
++    fn open_rejects_a_matrix_without_opening_points() {
++        // Fixture state: one commitment of two 8-row matrices, the second opened at no point.
++        //
++        //     points = [[zeta], []]
++        //
++        // Invariant: the verifier pins each width to a claim, so the prover refuses up front.
++        let mut rng = SmallRng::seed_from_u64(42);
++        let perm = Perm::new_from_rng_128(&mut rng);
++        let hash = MyHash::new(perm.clone());
++        let compress = MyCompress::new(perm.clone());
++        let val_mmcs = ValMmcs::new(hash.clone(), compress.clone(), 0);
++        let challenge_mmcs = ChallengeMmcs::new(ValMmcs::new(hash, compress, 0));
++        let pcs = MyPcs::new(
++            Radix2Dit::default(),
++            val_mmcs,
++            FriParameters::new_testing(challenge_mmcs, 0),
++        );
++        let domain = <MyPcs as Pcs<EF, Challenger>>::natural_domain_for_degree(&pcs, 8);
++        let traces = [2, 3].map(|width| {
++            (
++                domain,
++                RowMajorMatrix::<F>::rand_nonzero(&mut rng, 8, width),
++            )
++        });
++        let (commitment, prover_data) =
++            <MyPcs as Pcs<EF, Challenger>>::commit(&pcs, traces).unwrap();
++
++        let mut challenger = Challenger::new(perm);
++        challenger.observe(&commitment);
++        let zeta: EF = challenger.sample_algebra_element();
++
++        // Mutation: dropping the guard lets the prover emit a proof the verifier rejects
++        // with `FriError::MatrixWithoutOpeningPoints { batch: 0, matrix: 1 }`.
++        let result = pcs.open(
++            vec![(&prover_data, vec![vec![zeta], vec![]]).into()],
++            &mut challenger,
++        );
++        assert_eq!(
++            result.err(),
++            Some(FriProverError::MatrixWithoutOpeningPoints {
++                batch: 0,
++                matrix: 1
++            })
++        );
++    }
++
+     /// Verify with fully qualified syntax so the type parameters are unambiguous.
+     fn run_pcs_verify(
+         pcs: &MyPcs,

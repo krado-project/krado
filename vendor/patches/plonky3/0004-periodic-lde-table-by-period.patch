@@ -1,0 +1,159 @@
+--- a/p3-fri/src/periodic.rs
++++ b/p3-fri/src/periodic.rs
+@@ -4,8 +4,9 @@
+ //! in two-adic STARK proofs. The implementation supports:
+ //!
+ //! - `eval_on_lde`: Evaluates periodic columns on the LDE domain using FFT extrapolation.
+-//!   All columns are padded to the maximum period, creating a rectangular matrix that
+-//!   stores only `max_period × blowup` rows with modular indexing for O(1) lookup.
++//!   Columns are extrapolated in batches of equal period, each at its own size, and
++//!   repeated into a rectangular matrix that stores only `max_period × blowup` rows with
++//!   modular indexing for O(1) lookup.
+ //!
+ //! - `eval_at_point`: Evaluates periodic columns at arbitrary points using Lagrange
+ //!   interpolation. This is used by the verifier.
+@@ -33,7 +34,9 @@ use p3_commit::{PeriodicColumns, PeriodicEvaluator, PeriodicLdeTable};
+ use p3_dft::TwoAdicSubgroupDft;
+ use p3_field::coset::TwoAdicMultiplicativeCoset;
+ use p3_field::{ExtensionField, TwoAdicField};
++use p3_matrix::Matrix;
+ use p3_matrix::dense::RowMajorMatrix;
++use p3_maybe_rayon::prelude::*;
+ use p3_util::log2_strict_usize;
+ 
+ /// Build the compact periodic LDE table using the two-adic evaluator.
+@@ -112,40 +115,54 @@ impl<Dft> TwoAdicPeriodicEvaluator<Dft> {
+             .checked_mul(num_cols)
+             .expect("row-major periodic table capacity overflow");
+ 
+-        // Compute the shift for the periodic subdomain at max_period.
+-        // This aligns the periodic domain with the LDE domain so modular indexing works.
+-        //
+-        // Divisibility holds by construction: lde_len = blowup * trace_len.
+-        // extended_height = blowup * max_period, and max_period divides trace_len.
+-        // So extended_height divides lde_len.
+-        let periodic_shift = lde_shift.exp_u64((lde_len / extended_height) as u64);
+-
+-        // Process each column: pad to max_period, then extrapolate
+-        // Build the result in column-major order first, then transpose to row-major
+-        let mut columns: Vec<Vec<F>> = Vec::with_capacity(num_cols);
+-
+-        for col in periodic_table.as_slice() {
++        // A column of period `p` is `g(x^(n/p))` for the degree-(p-1) interpolant `g` of its
++        // values, so its LDE is itself periodic over the LDE coset with period `p × blowup`:
++        // padding it to `max_period` by repetition and extrapolating at that size yields the
++        // same field elements as extrapolating it at its own period and repeating the result.
++        // Columns are therefore grouped by period and each group is extended in one batch at
++        // its own size (shift `lde_shift^(lde_len / (p × blowup))`, which aligns the small
++        // coset with the LDE domain exactly as the max-period shift did), and the row-major
++        // table is filled by modular indexing into the groups.
++        let columns = periodic_table.as_slice();
++        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
++        for (idx, col) in columns.iter().enumerate() {
+             let period = col.len();
+-
+-            // Pad column to max_period by repeating values
+-            let padded: Vec<F> = if period == max_period {
+-                col.clone()
+-            } else {
+-                (0..max_period).map(|i| col[i % period]).collect()
+-            };
+-
+-            // Extrapolate to extended_height using DFT
+-            let extended = dft.coset_lde(padded, log_blowup, periodic_shift);
+-            columns.push(extended);
+-        }
+-
+-        // Convert from column-major to row-major storage
+-        let mut row_major_values = Vec::with_capacity(row_major_capacity);
+-        for row_idx in 0..extended_height {
+-            for col in &columns {
+-                row_major_values.push(col[row_idx]);
++            match groups.iter_mut().find(|(p, _)| *p == period) {
++                Some((_, idxs)) => idxs.push(idx),
++                None => groups.push((period, alloc::vec![idx])),
+             }
+         }
++        let extended: Vec<(usize, Vec<usize>, Vec<F>)> = groups
++            .into_iter()
++            .map(|(period, idxs)| {
++                let width = idxs.len();
++                let mut values = Vec::with_capacity(period * width);
++                for row in 0..period {
++                    values.extend(idxs.iter().map(|&c| columns[c][row]));
++                }
++                let group_height = period * blowup;
++                let shift = lde_shift.exp_u64((lde_len / group_height) as u64);
++                let lde = dft
++                    .coset_lde_batch(RowMajorMatrix::new(values, width), log_blowup, shift)
++                    .to_row_major_matrix();
++                (group_height, idxs, lde.values)
++            })
++            .collect();
++
++        let mut row_major_values = F::zero_vec(row_major_capacity);
++        row_major_values
++            .par_chunks_mut(num_cols)
++            .enumerate()
++            .for_each(|(row_idx, row)| {
++                for (group_height, idxs, lde) in &extended {
++                    let width = idxs.len();
++                    let src_row = row_idx & (group_height - 1);
++                    let src = &lde[src_row * width..(src_row + 1) * width];
++                    for (&c, &v) in idxs.iter().zip(src) {
++                        row[c] = v;
++                    }
++                }
++            });
+ 
+         PeriodicLdeTable::new(RowMajorMatrix::new(row_major_values, num_cols))
+     }
+@@ -323,4 +340,33 @@ mod tests {
+             TwoAdicMultiplicativeCoset<F>,
+         >>::eval_at_point::<F>(&table, &trace, F::from_u64(7));
+     }
++
++    // Mixed periods over a 64-point trace, blown up by 8: the grouped construction must give
++    // exactly the table of the upstream construction (every column padded to the longest period
++    // by repetition and extended at that size with the max-period shift).
++    #[test]
++    fn grouped_lde_table_matches_padding_to_the_longest_period() {
++        let dft = Radix2Dit::<F>::default();
++        let trace = TwoAdicMultiplicativeCoset::new(F::ONE, 6).unwrap();
++        let lde = TwoAdicMultiplicativeCoset::new(F::GENERATOR, 9).unwrap();
++        let periods = [16usize, 1, 4, 64, 16, 2, 64, 8, 4];
++        let table: Vec<Vec<F>> = periods
++            .iter()
++            .enumerate()
++            .map(|(c, &p)| (0..p).map(|i| F::from_u64((1 + c * 1000 + i * 7) as u64)).collect())
++            .collect();
++        let got = TwoAdicPeriodicEvaluator::eval_on_lde_with_dft(&dft, &table, &trace, &lde);
++
++        let max_period = 64;
++        let blowup = 8;
++        let shift = F::GENERATOR.exp_u64((512 / (max_period * blowup)) as u64);
++        for (c, col) in table.iter().enumerate() {
++            let padded: Vec<F> = (0..max_period).map(|i| col[i % col.len()]).collect();
++            let expected = dft.coset_lde(padded, 3, shift);
++            for (i, &e) in expected.iter().enumerate() {
++                assert_eq!(*got.get(i, c), e, "column {c}, row {i}");
++                assert_eq!(*got.get(i + max_period * blowup, c), e, "column {c}, row {i} wrapped");
++            }
++        }
++    }
+ }
+--- a/p3-uni-stark/src/prover.rs
++++ b/p3-uni-stark/src/prover.rs
+@@ -808,8 +808,11 @@ where
+         Vec::new()
+     } else {
+         let periodic_table_ref = &periodic_table;
++        // Gathered in parallel: on wide periodic tables this serial gather is a visible
++        // share of the multithreaded prover (`collect` keeps the group order).
+         (0..groups_in_period)
+-            .flat_map(move |group| {
++            .into_par_iter()
++            .flat_map_iter(move |group| {
+                 let i_start = group * pack_width;
+                 (0..ncols).map(move |col_idx| {
+                     Pack::<SC, A, Strat>::from_fn(|offset| {

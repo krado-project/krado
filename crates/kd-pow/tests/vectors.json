@@ -1,0 +1,38 @@
+{
+  "algorithm": "RandomX v2",
+  "description": "RandomX v2 with the krado configuration (spec 05 §5.5, D133): upstream RandomX master a901d5b (v2.0.1 plus later fixes), RANDOMX_FLAG_V2, RANDOMX_ARGON_SALT = \"kradoRX\\x01\". hash = RandomX_v2(seed, input); pow = randomx_calculate_commitment(input, hash) = Blake2b-256(input || hash), the proof-of-work value compared with the target; all fields hex.",
+  "randomx": "master a901d5bff16517ecf5c98c92c233e8480e259fc4 (after v2.0.1)",
+  "salt_hex": "6b7261646f525801",
+  "vectors": [
+    {
+      "hash": "df46ac7fe62530a1976d44426d1c083db3d81bf475f4a7d4ce9b4fd7d8b5f35c",
+      "input": "",
+      "pow": "cd18dce2c45d6548b87f42f4345d43d262dc642ef2480b0c9a44706a4c85cbaf",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "97c1a9292d7e9ad43593597c0b47ea0b1280848a32d4aaa88e86e8af96b5343e",
+      "input": "5468697320697320612074657374",
+      "pow": "d387b141f45a1c6eed7e99f21bf4a66d381fe9267017fa97502fda2cde28d1a7",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "hash": "7b980c7a53a0c13fff5c6cd8957237dcb9f0509dfedb996938eda169dbfba8aa",
+      "input": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+      "pow": "c3c76a336dee58c2f4e6ff6a47c161fdc1a8c2525f4619eec15d0e45aec490aa",
+      "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "hash": "10b84a7d58b7ec8c09d7521e82f34267390bb7d85bcc707166d559a2b18547d9",
+      "input": "ff",
+      "pow": "faf68343cda277b6168345fafe161fabfcb1c5b677eff04b081063caff9f6c76",
+      "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "hash": "20f277c99448ecd5f57a132b8f9d6ea614aa4792672d7df6a856d3f1b5fefdce",
+      "input": "5468697320697320612074657374",
+      "pow": "f8876182676242fd4c82b0cc5ccc4dc90a4fcbf77def028b7462e377ee43b58f",
+      "seed": "74657374206b657920303030"
+    }
+  ]
+}

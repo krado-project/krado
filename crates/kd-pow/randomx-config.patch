@@ -1,0 +1,38 @@
+krado RandomX configuration (spec/05-consensus.md §5.5, decisions D39, D133)
+
+The only change to upstream RandomX at master commit
+a901d5bff16517ecf5c98c92c233e8480e259fc4 (v2.0.1 plus the later fixes, see
+randomx/VERSION): the Argon2d salt used to fill the 256 MiB cache is
+"kradoRX\x01" (8 bytes: the ASCII text "kradoRX" followed by the byte 0x01)
+instead of "RandomX\x03". All other parameters keep their audited upstream
+defaults. The RandomX v2 algorithm is selected at run time with
+RANDOMX_FLAG_V2 (crates/kd-pow/src/rx.rs), not by a configuration change.
+
+Changing the salt changes every cache, dataset and hash, so RandomX
+implementations, ASICs/FPGAs or precomputed caches for Monero (or any other
+chain using the default salt) cannot be reused for this chain; the VM program
+and memory-hardness parameters are untouched.
+
+This patch is already applied to crates/kd-pow/randomx/; it is kept here to
+document the diff. To reproduce from upstream:
+
+    git clone https://github.com/tevador/RandomX && cd RandomX
+    git checkout a901d5bff16517ecf5c98c92c233e8480e259fc4
+    git apply randomx-config.patch      # or: patch -p1 < randomx-config.patch
+
+The cargo feature `upstream-salt` builds a copy of the sources with this
+change reverted (test-only: it checks the official upstream test vectors).
+
+diff --git a/src/configuration.h b/src/configuration.h
+index aac8914..5cf4f56 100644
+--- a/src/configuration.h
++++ b/src/configuration.h
+@@ -38,7 +38,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #define RANDOMX_ARGON_LANES        1
+
+ //Argon2d salt
+-#define RANDOMX_ARGON_SALT         "RandomX\x03"
++#define RANDOMX_ARGON_SALT         "kradoRX\x01"
+
+ //Number of random Cache accesses per Dataset item. Minimum is 2.
+ #define RANDOMX_CACHE_ACCESSES     8

@@ -1,0 +1,49 @@
+[package]
+name = "kd-circuit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Transaction circuit (spec 04 §4.2): AIR, STARK prover and verifier on Plonky3 0.8"
+
+[features]
+default = ["parallel"]
+# Multithreaded proving (rayon inside Plonky3). Without it everything runs on one thread.
+parallel = ["p3-maybe-rayon/parallel"]
+
+[dependencies]
+kd-consensus = { path = "../kd-consensus" }
+kd-core = { path = "../kd-core" }
+kd-crypto = { path = "../kd-crypto" }
+p3-air.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-koala-bear.workspace = true
+p3-matrix.workspace = true
+p3-maybe-rayon.workspace = true
+p3-merkle-tree.workspace = true
+p3-security.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+p3-util.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The benchmark examples use the release programs' allocator (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+# Pinned SHA-256 of the proof encoding vectors (`tests/proof_vectors.rs`).
+hex.workspace = true
+sha2 = "=0.11.0"
+# The oracle of the proof codec's differential tests (`tests/codec_differential.rs`, D199) and
+# the size comparison of `examples/circuit.rs`; never a dependency of the library.
+bincode.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

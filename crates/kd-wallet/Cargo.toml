@@ -1,0 +1,47 @@
+[package]
+name = "kd-wallet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# INSECURE stand-in prover/verifier (proof = statement hash) for tests and fast devnets
+# (pairs with the daemon's `--insecure-mock-proofs`). Never enable on a public network.
+mock-prover = []
+
+[dependencies]
+argon2.workspace = true
+kd-circuit = { path = "../kd-circuit" }
+kd-consensus = { path = "../kd-consensus" }
+kd-core = { path = "../kd-core" }
+kd-crypto = { path = "../kd-crypto" }
+kd-pow = { path = "../kd-pow" }
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+redb.workspace = true
+ruint.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+# The node RPC's post-quantum TLS client (06 §6.11, 07 §7.11): the PQ-only profile, the
+# ML-DSA-65 pinning verifier and `kdn1…` fingerprints; rustls at the workspace pin, without
+# `tls12`, over blocking sockets (no async runtime in the wallet library).
+kd-tls = { path = "../kd-tls" }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+
+[dev-dependencies]
+kd-wallet = { path = ".", features = ["mock-prover"] }
+kd-node = { path = "../kd-node" }
+kd-p2p = { path = "../kd-p2p" }
+kd-storage = { path = "../kd-storage" }
+kd-tls = { path = "../kd-tls", features = ["server"] }
+jsonrpsee.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

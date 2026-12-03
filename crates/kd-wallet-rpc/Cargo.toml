@@ -1,0 +1,75 @@
+[package]
+name = "kd-wallet-rpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kd-wallet-rpc"
+path = "src/main.rs"
+
+[features]
+# The default build proves and verifies with kd-circuit's STARK prover. `mock-prover` only
+# compiles in kd-wallet's INSECURE stand-in prover/verifier (proof = statement hash) for tests
+# and fast devnets; it is used only with `--insecure-mock-proofs`, which requires
+# `--network devnet` (pairs with the daemon's `--insecure-mock-proofs`). Never enable it for a
+# public network.
+default = []
+mock-prover = ["kd-wallet/mock-prover"]
+
+[dependencies]
+# Global allocator of the release programs (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-wallet = { path = "../kd-wallet" }
+# The default data directory (07 §7.15, D180).
+kd-core = { path = "../kd-core" }
+# The mainnet launch check (D189).
+kd-consensus = { path = "../kd-consensus" }
+clap.workspace = true
+hex.workspace = true
+jsonrpsee.workspace = true
+rpassword.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+subtle.workspace = true
+tower.workspace = true
+zeroize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+# The owner-only token file on Windows (Win32 security API, as Monero's `private_file`);
+# already in the lock file (through tokio, jsonrpsee and others).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[build-dependencies]
+# `--version` with the git commit; the Windows icon (build.rs).
+kd-buildinfo = { path = "../kd-buildinfo" }
+
+[dev-dependencies]
+jsonrpsee-http-client.workspace = true
+# In-process node for the HTTP test (`tests/with_node.rs`); workspace crates only.
+kd-wallet = { path = "../kd-wallet", features = ["mock-prover"] }
+kd-node = { path = "../kd-node" }
+kd-storage = { path = "../kd-storage" }
+kd-core = { path = "../kd-core" }
+kd-crypto = { path = "../kd-crypto" }
+tempfile.workspace = true
+
+# The workspace lints, except that `unsafe_code` is `deny` (not `forbid`) so that the Windows
+# part of `private_file` may allow it; every unsafe block documents its safety.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+float_arithmetic = "deny"
+cast_possible_truncation = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

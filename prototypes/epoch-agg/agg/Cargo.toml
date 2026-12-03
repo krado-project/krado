@@ -1,0 +1,40 @@
+[package]
+name = "epoch-agg"
+description = "2-to-1 aggregation node over transaction proofs (Plonky3-recursion, quintic, hiding FRI children)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+m2-geometry = ["plonky3-tx/m2-geometry"]
+w16-geometry = ["plonky3-tx/w16-geometry"]
+
+[dependencies]
+plonky3-tx = { path = "../tx" }
+p3-air.workspace = true
+p3-batch-stark.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-koala-bear.workspace = true
+p3-lookup.workspace = true
+p3-matrix.workspace = true
+p3-merkle-tree.workspace = true
+p3-poseidon2.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+p3-util.workspace = true
+p3-circuit = { workspace = true, features = ["debugging"] }
+p3-circuit-prover.workspace = true
+p3-poseidon2-circuit-air.workspace = true
+p3-recursion.workspace = true
+rand.workspace = true
+rayon.workspace = true
+postcard.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-forest.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,54 @@
+[package]
+name = "kd-p2pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "P2Pool for krado (non-consensus, spec 06 §6.12, D164–D171): share chain, PPLNS window and payout split, Tor-only overlay on the kd-p2p transport, Stratum job source, and the krado-p2pool binary"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "krado-p2pool"
+path = "src/main.rs"
+
+[dependencies]
+# Global allocator of the release programs (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-core = { path = "../kd-core" }
+# The mainnet launch check (D189).
+kd-consensus = { path = "../kd-consensus" }
+kd-crypto = { path = "../kd-crypto" }
+kd-p2p = { path = "../kd-p2p" }
+kd-pow = { path = "../kd-pow" }
+kd-split = { path = "../kd-split" }
+kd-stratum = { path = "../kd-stratum" }
+ruint.workspace = true
+# Same pin as kd-crypto (labelled SHA3-256 of the share commitment and the split seed).
+sha3 = "=0.12.0"
+thiserror.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["signal", "fs", "io-std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+jsonrpsee.workspace = true
+jsonrpsee-http-client.workspace = true
+clap.workspace = true
+
+[build-dependencies]
+# `--version` with the git commit; the Windows icon (build.rs).
+kd-buildinfo = { path = "../kd-buildinfo" }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+# In-process daemons for the end-to-end tests (`tests/`); workspace crates only.
+kd-node = { path = "../kd-node" }
+kd-storage = { path = "../kd-storage" }
+
+[lints]
+workspace = true

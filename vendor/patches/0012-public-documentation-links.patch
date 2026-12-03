@@ -1,0 +1,55 @@
+--- a/README.md
++++ b/README.md
+@@ -124,7 +124,7 @@
+ [`PcsRecursionBackend` interface](recursion/src/recursion.rs) and
+ [`FriRecursionConfig` implementation](recursion/src/builtin_config/fri/recursion.rs).
+ FRI private data requires restoring each query's path from the pruned proof and replayed
+-opening transcript before filling MMCS witness slots. The [low-level guide](book/src/user_guide/low_level_api.md)
++opening transcript before filling MMCS witness slots. The [low-level guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/user_guide/low_level_api.md)
+ explains that boundary; the prepared owners handle it for ordinary use.
+ 
+ ### Examples
+@@ -169,7 +169,7 @@
+ Binary-field support includes native circuit proofs with fixed indexed wiring
+ and native Keccak tables. The current `binary_prover` example verifies a binary
+ proof inside a prime-field recursion layer; a complete binary-host recursive
+-verifier is still being implemented. See the [binary-field guide](book/src/advanced_topics/binary_fields.md)
++verifier is still being implemented. See the [binary-field guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/advanced_topics/binary_fields.md)
+ for the supported paths and their current limits.
+ 
+ ```bash
+--- a/circuit/README.md
++++ b/circuit/README.md
+@@ -77,7 +77,7 @@
+ an omission suffix. Structured accessors and `error()` keep the full data.
+ `profiling` includes `debugging`.
+ 
+-See the [debugging guide](../book/src/advanced_topics/debugging.md) for source
++See the [debugging guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/advanced_topics/debugging.md) for source
+ versus compiled IDs, optimization behavior, and provenance limits. Diagnostics
+ describe runner errors; a successful trace run does not prove AIR constraints.
+ 
+--- a/recursion/README.md
++++ b/recursion/README.md
+@@ -20,16 +20,16 @@
+ Part of [Plonky3-recursion](https://github.com/Plonky3/Plonky3-recursion), dual-licensed under MIT and Apache 2.0.
+ 
+ See the [compiled trusted-owner example](src/prelude.rs),
+-[unified API guide](../book/src/user_guide/api.md), and
++[unified API guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/user_guide/api.md), and
+ [built-in FRI configs](src/builtin_config/fri.rs) for current signatures.
+ 
+-The [aggregation guide](../book/src/user_guide/aggregation.md#composing-state-transitions)
++The [aggregation guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/user_guide/aggregation.md#composing-state-transitions)
+ explains transition count bounds, prepared reuse, and independent root verification.
+-The [integration guide](../book/src/user_guide/integration.md#import-portable-artifacts-into-trusted-recursion)
++The [integration guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/user_guide/integration.md#import-portable-artifacts-into-trusted-recursion)
+ explains typed artifact import and application-supplied configuration.
+-The [configuration guide](../book/src/user_guide/configuration.md#choosing-a-built-in-recursion-backend)
++The [configuration guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/user_guide/configuration.md#choosing-a-built-in-recursion-backend)
+ maps built-in suites to backends and describes recursive parameter limits.
+-The [binary-field guide](../book/src/advanced_topics/binary_fields.md)
++The [binary-field guide](https://github.com/Plonky3/Plonky3-recursion/blob/3a69ba61f713c8400b14eb3d8f0e52caa13512c7/book/src/advanced_topics/binary_fields.md)
+ describes the separate binary byte-hash challenger and its proof-table registration.
+ The [binary prover example](examples/binary_prover.rs) proves successive Poly64
+ squarings with native WHIR, then proves and verifies a BabyBear recursion layer:

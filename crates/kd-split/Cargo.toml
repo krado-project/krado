@@ -1,0 +1,18 @@
+[package]
+name = "kd-split"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The P2Pool payout split (spec 06 §6.12.5, D166): exact or systematically sampled split of a coinbase miner total by weight; shared by kradod's templates and krado-p2pool"
+
+[dependencies]
+ruint.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

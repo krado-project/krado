@@ -1,0 +1,901 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -965,8 +965,6 @@
+ [[package]]
+ name = "p3-commit"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e42c4f9a1d5cb79a948cfd991982bd2ae7d2c7378cc003750b981cafd050c342"
+ dependencies = [
+  "itertools 0.15.0",
+  "p3-dft",
+@@ -1012,8 +1010,6 @@
+ [[package]]
+ name = "p3-fri"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5375c6915178b6651823e9cd44dbea947a5c1029fd13d83c9904b54056d1a560"
+ dependencies = [
+  "itertools 0.15.0",
+  "p3-challenger",
+@@ -1380,6 +1376,7 @@
+  "p3-merkle-tree",
+  "p3-multi-stark",
+  "p3-multilinear-util",
++ "p3-poseidon1-circuit-air",
+  "p3-poseidon2",
+  "p3-poseidon2-air",
+  "p3-poseidon2-circuit-air",
+@@ -1480,8 +1477,6 @@
+ [[package]]
+ name = "p3-uni-stark"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d6649beb0478effe1007bd6070157a176bfc20b3b9419dcf9b15cd9e73382713"
+ dependencies = [
+  "itertools 0.15.0",
+  "p3-air",
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -121,3 +121,9 @@
+ lto = "thin"
+ codegen-units = 16
+ opt-level = 3
++
++# krado: the vendored, patched Plonky3 crates (vendor/plonky3, single-commitment layout).
++[patch.crates-io]
++p3-commit = { path = "../plonky3/p3-commit" }
++p3-fri = { path = "../plonky3/p3-fri" }
++p3-uni-stark = { path = "../plonky3/p3-uni-stark" }
+--- a/recursion/Cargo.toml
++++ b/recursion/Cargo.toml
+@@ -70,6 +70,7 @@
+ p3-goldilocks.workspace = true
+ p3-keccak-air.workspace = true
+ p3-matrix.workspace = true
++p3-poseidon1-circuit-air.workspace = true
+ p3-poseidon2.workspace = true
+ p3-test-utils.workspace = true
+ p3-util.workspace = true
+@@ -127,5 +128,9 @@
+ name = "whir_quintic"
+ path = "tests/whir_quintic.rs"
+ 
++[[test]]
++name = "randomizer_in_quotient"
++path = "tests/randomizer_in_quotient.rs"
++
+ [lints]
+ workspace = true
+--- a/recursion/src/backend/context.rs
++++ b/recursion/src/backend/context.rs
+@@ -272,6 +272,8 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) struct StarkLayoutPolicy {
+     pub(crate) is_zk: usize,
++    /// `p3_uni_stark::RandomizationLayout::InQuotient`.
++    pub(crate) random_in_quotient: bool,
+     pub(crate) log_min_trace_height: usize,
+     pub(crate) log_max_lde_height: usize,
+ }
+@@ -280,6 +282,7 @@
+     pub(crate) fn from_config<SC: StarkGenericConfig>(config: &SC) -> Self {
+         Self {
+             is_zk: config.is_zk(),
++            random_in_quotient: p3_uni_stark::RandomizationLayout::of(config).in_quotient(),
+             log_min_trace_height: config.pcs().log_min_trace_height(),
+             log_max_lde_height: config.pcs().log_max_trace_height(),
+         }
+@@ -322,6 +325,7 @@
+     fn retained_stark_policy_rejects_each_runtime_policy_mismatch() {
+         let retained = StarkLayoutPolicy {
+             is_zk: 1,
++            random_in_quotient: false,
+             log_min_trace_height: 0,
+             log_max_lde_height: 31,
+         };
+@@ -332,6 +336,10 @@
+                 is_zk: 0,
+                 ..retained
+             },
++            StarkLayoutPolicy {
++                random_in_quotient: true,
++                ..retained
++            },
+             StarkLayoutPolicy {
+                 log_max_lde_height: 30,
+                 ..retained
+@@ -618,6 +626,7 @@
+         {
+             let actual = crate::verifier::plan_uni_native_layout_with_policy(
+                 policy.is_zk,
++                policy.random_in_quotient,
+                 policy.log_min_trace_height,
+                 policy.log_max_lde_height,
+                 *air,
+--- a/recursion/src/backend/fri.rs
++++ b/recursion/src/backend/fri.rs
+@@ -898,6 +898,7 @@
+         capture_trusted_batch_authority(verifier, statement)?,
+         StarkLayoutPolicy {
+             is_zk: config.is_zk(),
++            random_in_quotient: p3_uni_stark::RandomizationLayout::of(config).in_quotient(),
+             log_min_trace_height: config.pcs().log_min_trace_height(),
+             log_max_lde_height: config.pcs().log_max_trace_height(),
+         },
+--- a/recursion/src/backend/whir.rs
++++ b/recursion/src/backend/whir.rs
+@@ -822,6 +822,7 @@
+         capture_trusted_batch_authority(verifier, statement)?,
+         StarkLayoutPolicy {
+             is_zk: config.is_zk(),
++            random_in_quotient: p3_uni_stark::RandomizationLayout::of(config).in_quotient(),
+             log_min_trace_height: config.pcs().log_min_trace_height(),
+             log_max_lde_height: config.pcs().log_max_trace_height(),
+         },
+--- a/recursion/src/generation.rs
++++ b/recursion/src/generation.rs
+@@ -13,8 +13,8 @@
+ use p3_lookup::symbolic::InteractionSymbolicBuilder;
+ use p3_lookup::{Lookup, LookupProtocol};
+ use p3_uni_stark::{
+-    Domain, StarkGenericConfig, SymbolicExpression, SymbolicExpressionExt, Val,
+-    validate_degree_bits,
++    Domain, RandomizationLayout, StarkGenericConfig, SymbolicExpression, SymbolicExpressionExt,
++    Val, validate_degree_bits,
+ };
+ use thiserror::Error;
+ 
+@@ -777,6 +777,15 @@
+         .map(|domain| pcs.natural_domain_for_degree(domain.size() << is_zk))
+         .collect();
+ 
++    // The randomization layout is the configuration's, not the proof's: a ZK proof opens the
++    // randomization polynomial and carries a commitment of its own only in the separate layout.
++    let randomization = RandomizationLayout::of(config);
++    if commitments.random.is_some() != randomization.separate_commitment()
++        || opened_values.random.is_some() != SC::Pcs::ZK
++    {
++        return Err(GenerationError::RandomizationError);
++    }
++
+     let layout = NativeStarkLayout::new(
+         vec![InstanceLayout {
+             ext_log: degree_bits,
+@@ -799,6 +808,7 @@
+         preprocessed_width > 0,
+         false,
+     )
++    .and_then(|layout| layout.with_random_in_quotient(randomization.in_quotient()))
+     .map_err(|_| GenerationError::InvalidProofShape("invalid STARK opening layout"))?;
+ 
+     if opened_values.trace_local.len() != air.width()
+@@ -821,7 +831,7 @@
+         degree_bits,
+         degree_bits - is_zk,
+         quotient_degree,
+-        SC::Pcs::ZK,
++        randomization.separate_commitment(),
+         config.ood_proof_of_work_bits(),
+     )
+     .domain_separator::<Val<SC>, SC::Challenge>()
+@@ -893,18 +903,24 @@
+             "quotient chunk count mismatch",
+         ));
+     }
+-    let quotient_points = layout
+-        .matrices(CommitmentRole::Quotient)
+-        .map(|matrix| {
+-            let MatrixRoute::Quotient { chunk, .. } = matrix.route else {
+-                unreachable!("quotient planner emits only quotient routes")
+-            };
+-            (
++    let mut quotient_points = Vec::new();
++    for matrix in layout.matrices(CommitmentRole::Quotient) {
++        match matrix.route {
++            MatrixRoute::Quotient { chunk, .. } => quotient_points.push((
+                 randomized_quotient_chunks_domains[chunk],
+                 vec![(zeta, opened_values.quotient_chunks[chunk].clone())],
+-            )
+-        })
+-        .collect();
++            )),
++            // The randomization polynomial committed after the chunks.
++            MatrixRoute::Random { .. } => {
++                let random_values = opened_values
++                    .random
++                    .as_ref()
++                    .ok_or(GenerationError::RandomizationError)?;
++                quotient_points.push((trace_domain, vec![(zeta, random_values.clone())]));
++            }
++            _ => unreachable!("quotient planner emits only quotient and random routes"),
++        }
++    }
+     coms_to_verify.push((commitments.quotient_chunks.clone(), quotient_points));
+ 
+     if preprocessed_width > 0 {
+--- a/recursion/src/input_contract/stark_layout.rs
++++ b/recursion/src/input_contract/stark_layout.rs
+@@ -75,6 +75,9 @@
+     PreprocessedMetadataMismatch,
+     #[error("STARK commitment ordinal {ordinal} is out of bounds")]
+     InvalidCommitmentOrdinal { ordinal: usize },
++    /// A randomization polynomial cannot be both a commitment and a quotient matrix.
++    #[error("randomization polynomial requested both as a commitment and in the quotient")]
++    RandomCommitmentConflict,
+ }
+ 
+ /// Computes `2^log_degree` without allowing a shift panic.
+@@ -140,6 +143,10 @@
+     pub(crate) has_random: bool,
+     pub(crate) has_preprocessed: bool,
+     pub(crate) has_permutation: bool,
++    /// The randomization polynomial of each instance is the matrix after that instance's
++    /// quotient chunks in the quotient commitment (`p3_uni_stark::RandomizationLayout::InQuotient`),
++    /// so there is no separate random commitment (`has_random` is `false`).
++    pub(crate) random_in_quotient: bool,
+ }
+ 
+ /// Read-only public view of the compact FRI opening geometry.
+@@ -259,9 +266,23 @@
+             has_random,
+             has_preprocessed,
+             has_permutation,
++            random_in_quotient: false,
+         })
+     }
+ 
++    /// Moves the randomization polynomial into the quotient commitment, after each
++    /// instance's chunks. Only a layout without a separate random commitment can take it.
++    pub(crate) fn with_random_in_quotient(mut self, enabled: bool) -> Result<Self, LayoutError> {
++        if enabled && self.has_random {
++            return Err(LayoutError::RandomCommitmentConflict);
++        }
++        self.random_in_quotient = enabled;
++        checked_quotient_matrix_count(&self.instances)?
++            .checked_add(usize::from(enabled) * self.instances.len())
++            .ok_or(LayoutError::QuotientMatrixCountOverflow)?;
++        Ok(self)
++    }
++
+     pub(crate) fn commitment_count(&self) -> usize {
+         usize::from(self.has_random)
+             + 2 // trace and quotient
+@@ -275,7 +296,9 @@
+             .ok_or(LayoutError::InvalidCommitmentOrdinal { ordinal })?;
+         match role {
+             CommitmentRole::Random | CommitmentRole::Trace => Ok(self.instances.len()),
+-            CommitmentRole::Quotient => checked_quotient_matrix_count(&self.instances),
++            CommitmentRole::Quotient => checked_quotient_matrix_count(&self.instances)?
++                .checked_add(usize::from(self.random_in_quotient) * self.instances.len())
++                .ok_or(LayoutError::QuotientMatrixCountOverflow),
+             CommitmentRole::Preprocessed => Ok(self.preprocessed_order.len()),
+             CommitmentRole::Permutation => Ok(self
+                 .instances
+@@ -292,6 +315,7 @@
+             has_random: self.has_random,
+             has_preprocessed: self.has_preprocessed,
+             has_permutation: self.has_permutation,
++            random_in_quotient: self.random_in_quotient,
+         }
+     }
+ 
+@@ -380,18 +404,28 @@
+             }
+             CommitmentRole::Quotient => loop {
+                 let info = self.layout.instances.get(self.instance)?;
+-                if self.chunk == info.quotient_chunks {
++                let matrices = info.quotient_chunks + usize::from(self.layout.random_in_quotient);
++                if self.chunk == matrices {
+                     self.instance += 1;
+                     self.chunk = 0;
+                     continue;
+                 }
+                 let chunk = self.chunk;
+                 self.chunk += 1;
+-                return Some(MatrixOpeningLayout {
+-                    route: MatrixRoute::Quotient {
++                // The randomization matrix follows the instance's chunks; it has the same
++                // height, width and single opening point as a chunk.
++                let route = if chunk == info.quotient_chunks {
++                    MatrixRoute::Random {
++                        instance: self.instance,
++                    }
++                } else {
++                    MatrixRoute::Quotient {
+                         instance: self.instance,
+                         chunk,
+-                    },
++                    }
++                };
++                return Some(MatrixOpeningLayout {
++                    route,
+                     log_height: info.ext_log,
+                     width: info.challenge_width,
+                     point_count: 1,
+--- a/recursion/src/verifier/batch_stark.rs
++++ b/recursion/src/verifier/batch_stark.rs
+@@ -1874,16 +1874,26 @@
+         let mut round = Vec::new();
+         for (mat_idx, matrix) in layout.matrices(CommitmentRole::Quotient).enumerate() {
+             let mut matrix_points = Vec::new();
+-            let MatrixRoute::Quotient { instance, chunk } = matrix.route else {
+-                unreachable!("quotient planner emits only quotient routes")
+-            };
+-            let chunk_values = &instances[instance]
+-                .opened_values_no_lookups
+-                .quotient_chunks_targets[chunk];
+             let fri_rand = rand_round
+                 .and_then(|r| r.get(mat_idx))
+                 .and_then(|m| m.first());
+-            matrix_points.push(point(chunk_values, fri_rand));
++            match matrix.route {
++                MatrixRoute::Quotient { instance, chunk } => {
++                    let chunk_values = &instances[instance]
++                        .opened_values_no_lookups
++                        .quotient_chunks_targets[chunk];
++                    matrix_points.push(point(chunk_values, fri_rand));
++                }
++                // A randomization polynomial committed after the instance's chunks.
++                MatrixRoute::Random { instance } => {
++                    if let Some(random_vals) =
++                        &instances[instance].opened_values_no_lookups.random_targets
++                    {
++                        matrix_points.push(point(random_vals, fri_rand));
++                    }
++                }
++                _ => unreachable!("quotient planner emits only quotient and random routes"),
++            }
+             round.push(matrix_points);
+         }
+         claims.push(round);
+--- a/recursion/src/verifier/stark.rs
++++ b/recursion/src/verifier/stark.rs
+@@ -8,7 +8,7 @@
+ use p3_commit::{Pcs, PolynomialSpace, UnivariateStarkPcs};
+ use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeCharacteristicRing, PrimeField64};
+ use p3_lookup::logup::LogUpGadget;
+-use p3_uni_stark::{StarkGenericConfig, Val, validate_degree_bits};
++use p3_uni_stark::{RandomizationLayout, StarkGenericConfig, Val, validate_degree_bits};
+ 
+ use super::batch_stark::{
+     claimed_evaluation_counts, collect_opened_values_circuit, observe_claims_circuit,
+@@ -62,6 +62,7 @@
+ {
+     plan_uni_native_layout_with_policy(
+         config.is_zk(),
++        RandomizationLayout::of(config).in_quotient(),
+         config.pcs().log_min_trace_height(),
+         config.pcs().log_max_trace_height(),
+         air,
+@@ -71,8 +72,10 @@
+     )
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub(crate) fn plan_uni_native_layout_with_policy<SC, A>(
+     is_zk: usize,
++    random_in_quotient: bool,
+     log_min_trace_height: usize,
+     log_max_lde_height: usize,
+     air: &A,
+@@ -149,7 +152,10 @@
+             "uni-STARK openings disagree with the trusted layout".into(),
+         ));
+     }
+-    if (proof.commitments.random.is_some() != (is_zk != 0))
++    // A zero-knowledge proof always opens the randomization polynomial; it carries a
++    // commitment of its own unless the trusted configuration puts it in the quotient one.
++    let random_in_quotient = random_in_quotient && is_zk != 0;
++    if (proof.commitments.random.is_some() != (is_zk != 0 && !random_in_quotient))
+         || (opened.random.is_some() != (is_zk != 0))
+     {
+         return Err(VerificationError::RandomizationError);
+@@ -172,6 +178,7 @@
+         preprocessed_width != 0,
+         false,
+     )
++    .and_then(|layout| layout.with_random_in_quotient(random_in_quotient))
+     .map(|layout| layout.to_owned_layout())
+     .map_err(|error| VerificationError::InvalidProofShape(error.to_string()))
+ }
+@@ -313,8 +320,12 @@
+         ));
+     }
+ 
+-    // Validate ZK randomization consistency
+-    if (opened_random.is_some() != SC::Pcs::ZK) || (random_commit.is_some() != SC::Pcs::ZK) {
++    // Validate ZK randomization consistency: a ZK proof opens the randomization polynomial,
++    // and carries a commitment of its own unless the configuration puts it in the quotient one.
++    let randomization = RandomizationLayout::of(config);
++    if (opened_random.is_some() != SC::Pcs::ZK)
++        || (random_commit.is_some() != randomization.separate_commitment())
++    {
+         return Err(VerificationError::RandomizationError);
+     }
+ 
+@@ -349,6 +360,7 @@
+         preprocessed_width > 0,
+         false,
+     )
++    .and_then(|layout| layout.with_random_in_quotient(randomization.in_quotient()))
+     .map_err(|error| VerificationError::InvalidProofShape(error.to_string()))?;
+ 
+     // Generate all challenges (alpha, zeta, zeta_next, PCS challenges). The
+@@ -400,26 +412,33 @@
+         coms_to_verify.push((trace_targets.clone(), vec![(trace_domain, points)]));
+     }
+     let quotient_matrices: Vec<_> = layout.matrices(CommitmentRole::Quotient).collect();
+-    if quotient_matrices.len() != opened_quotient_chunks_targets.len()
+-        || quotient_matrices.len() != randomized_quotient_chunks_domains.len()
++    let expected_quotient_matrices = randomization.quotient_matrices(quotient_degree);
++    if quotient_matrices.len() != expected_quotient_matrices
++        || opened_quotient_chunks_targets.len() != quotient_degree
++        || randomized_quotient_chunks_domains.len() != quotient_degree
+     {
+         return Err(VerificationError::InvalidProofShape(
+             "Randomized quotient chunks length mismatch".to_string(),
+         ));
+     }
+-    let quotient_points = quotient_matrices
+-        .into_iter()
+-        .zip(randomized_quotient_chunks_domains.iter())
+-        .map(|(matrix, domain)| {
+-            let MatrixRoute::Quotient { chunk, .. } = matrix.route else {
+-                unreachable!("quotient planner emits only quotient routes")
+-            };
+-            (
+-                *domain,
++    let mut quotient_points = Vec::with_capacity(expected_quotient_matrices);
++    for matrix in quotient_matrices {
++        match matrix.route {
++            MatrixRoute::Quotient { chunk, .. } => quotient_points.push((
++                randomized_quotient_chunks_domains[chunk],
+                 vec![(zeta, opened_quotient_chunks_targets[chunk].clone())],
+-            )
+-        })
+-        .collect();
++            )),
++            // The randomization polynomial committed with the chunks, over the extended
++            // trace domain, exactly as a separate random commitment would open it.
++            MatrixRoute::Random { .. } => {
++                let random_values = opened_random
++                    .as_ref()
++                    .ok_or(VerificationError::RandomizationError)?;
++                quotient_points.push((trace_domain, vec![(zeta, random_values.clone())]));
++            }
++            _ => unreachable!("quotient planner emits only quotient and random routes"),
++        }
++    }
+     coms_to_verify.push((quotient_chunks_targets.clone(), quotient_points));
+     for matrix in layout.matrices(CommitmentRole::Preprocessed) {
+         let MatrixRoute::Preprocessed { .. } = matrix.route else {
+@@ -589,7 +608,7 @@
+             degree_bits,
+             degree_bits - config.is_zk(),
+             quotient_degree,
+-            SC::Pcs::ZK,
++            RandomizationLayout::of(config).separate_commitment(),
+             config.ood_proof_of_work_bits(),
+         )
+         .domain_separator::<Val<SC>, SC::Challenge>(),
+--- a/recursion/tests/randomizer_in_quotient.rs
++++ b/recursion/tests/randomizer_in_quotient.rs
+@@ -0,0 +1,417 @@
++//! In-circuit verification of a hiding uni-STARK proof whose randomization polynomial is
++//! committed in the quotient commitment (`StarkConfig::with_randomizer_in_quotient_commitment`,
++//! krado's vendored Plonky3 patch), next to the upstream layout with a separate
++//! randomization commitment.
++//!
++//! The geometry is the one the krado epoch circuit verifies transaction proofs in:
++//! KoalaBear with the quintic extension, salted Merkle trees over the width-24 Poseidon1
++//! permutation of `Poseidon1Config::KOALA_BEAR_D1_W24` (the Poseidon authors' reference instance:
++//! Grain round constants, Cauchy matrix) with 12-element digests and 5-element salts, a rate-12
++//! duplex challenger, five random codewords, the D=1 width-24 Poseidon1 circuit table. The AIR is
++//! a toy whose quotient has 8 chunks under zero knowledge.
++
++use core::marker::PhantomData;
++
++use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
++use p3_challenger::DuplexChallenger;
++use p3_circuit::CircuitBuilder;
++use p3_circuit::ops::poseidon1_perm::{KoalaBearD1Width24, Poseidon1Config};
++use p3_circuit::ops::{generate_poseidon1_trace, generate_recompose_trace};
++use p3_commit::ExtensionMmcs;
++use p3_dft::Radix2DitParallel;
++use p3_field::extension::{QuinticTrinomialExtendable, QuinticTrinomialExtensionField};
++use p3_field::{Algebra, BasedVectorSpace, Field, PrimeCharacteristicRing};
++use p3_fri::{FriParameters, HidingFriPcs};
++use p3_koala_bear::{KOALABEAR_POSEIDON1_RC_24, KoalaBear};
++use p3_matrix::dense::RowMajorMatrix;
++use p3_merkle_tree::{MerkleTreeHidingMmcs, MerkleTreeMmcs};
++use p3_poseidon1_circuit_air::koalabear_poseidon1_cauchy_mds_24;
++use p3_recursion::pcs::fri::{
++    FriVerifierParams, HidingFriProofTargets, InputProofTargets, MerkleCapTargets,
++    RecExtensionValMmcs, RecValHidingMmcs, Witness,
++};
++use p3_recursion::pcs::{FriQueryPaths, restore_hiding_fri_query_paths, set_fri_mmcs_private_data};
++use p3_recursion::public_inputs::StarkVerifierInputsBuilder;
++use p3_recursion::{
++    OpeningTranscript, VerificationError, merge_hiding_random_openings, observe_opened_values,
++    replay_uni_stark_transcript, verify_p3_uni_proof_circuit,
++};
++use p3_symmetric::{
++    CryptographicPermutation, PaddingFreeSponge, Permutation, TruncatedPermutation,
++};
++use p3_uni_stark::{Proof, StarkConfig, prove, verify};
++use rand::SeedableRng;
++use rand::rngs::StdRng;
++
++type F = KoalaBear;
++type Challenge = QuinticTrinomialExtensionField<F>;
++type Perm = Pi;
++const WIDTH: usize = 24;
++const RATE: usize = 12;
++const DIGEST: usize = 12;
++const SALT: usize = 5;
++type MerkleHash = PaddingFreeSponge<Perm, WIDTH, RATE, DIGEST>;
++type MerkleCompress = TruncatedPermutation<Perm, 2, DIGEST, WIDTH>;
++type ValMmcs = MerkleTreeHidingMmcs<
++    <F as Field>::Packing,
++    <F as Field>::Packing,
++    MerkleHash,
++    MerkleCompress,
++    StdRng,
++    2,
++    DIGEST,
++    SALT,
++>;
++type PlainMmcs = MerkleTreeMmcs<
++    <F as Field>::Packing,
++    <F as Field>::Packing,
++    MerkleHash,
++    MerkleCompress,
++    2,
++    DIGEST,
++>;
++type ChallengeMmcs = ExtensionMmcs<F, Challenge, ValMmcs>;
++type Pcs = HidingFriPcs<F, Radix2DitParallel<F>, ValMmcs, ChallengeMmcs, StdRng>;
++type Challenger = DuplexChallenger<F, Perm, WIDTH, RATE>;
++type Config = StarkConfig<Pcs, Challenge, Challenger>;
++
++type RecHidingValMmcs = RecValHidingMmcs<F, DIGEST, SALT, MerkleHash, MerkleCompress, StdRng>;
++type InputProof = InputProofTargets<F, Challenge, RecHidingValMmcs>;
++type OpeningProof = HidingFriProofTargets<
++    F,
++    Challenge,
++    RecExtensionValMmcs<F, Challenge, DIGEST, RecHidingValMmcs>,
++    InputProof,
++    Witness<F>,
++>;
++type Comm = MerkleCapTargets<F, DIGEST>;
++
++const P1: Poseidon1Config = Poseidon1Config::KOALA_BEAR_D1_W24;
++const RANDOM_CODEWORDS: usize = 5;
++const LOG_BLOWUP: usize = 2;
++const LOG_FINAL_POLY_LEN: usize = 2;
++const MAX_LOG_ARITY: usize = 2;
++const NUM_QUERIES: usize = 4;
++/// Trace height: the hiding budget needs `N >= 2 (queries + 5 * 2) = 28`.
++const HEIGHT: usize = 32;
++const AIR_WIDTH: usize = 6;
++
++/// The width-24 Poseidon1 permutation of the D=1 table (`KOALA_BEAR_D1_W24`), round by round
++/// in textbook form: `R_F = 8` full rounds around `R_P = 23` partial rounds, `x^3`, the Grain
++/// round constants and the dense Cauchy matrix. The circuit table evaluates the same
++/// permutation (in the sparse partial-round form); here it backs the native Merkle trees, the
++/// challenger and the in-circuit executor alike.
++#[derive(Clone)]
++struct Pi {
++    mds: [[F; WIDTH]; WIDTH],
++}
++
++fn pi() -> Pi {
++    Pi {
++        mds: koalabear_poseidon1_cauchy_mds_24(),
++    }
++}
++
++impl<T: Algebra<F> + Copy + Send + Sync> Permutation<[T; WIDTH]> for Pi {
++    fn permute_mut(&self, x: &mut [T; WIDTH]) {
++        for (round, constants) in KOALABEAR_POSEIDON1_RC_24.iter().enumerate() {
++            for (xi, &c) in x.iter_mut().zip(constants) {
++                *xi += c;
++            }
++            if (4..27).contains(&round) {
++                x[0] = x[0].cube();
++            } else {
++                for xi in x.iter_mut() {
++                    *xi = xi.cube();
++                }
++            }
++            let y = *x;
++            *x = core::array::from_fn(|i| {
++                y.iter()
++                    .zip(&self.mds[i])
++                    .fold(T::ZERO, |acc, (&yj, &m)| acc + yj * m)
++            });
++        }
++    }
++}
++
++impl<T: Algebra<F> + Copy + Send + Sync> CryptographicPermutation<[T; WIDTH]> for Pi {}
++
++/// Lifts the base-field permutation to quintic lanes, as the D=1 table expects.
++#[derive(Clone)]
++struct LiftPermToQuintic<Base, P> {
++    perm: P,
++    _base: PhantomData<Base>,
++}
++
++impl<Base, P> Permutation<[QuinticTrinomialExtensionField<Base>; WIDTH]>
++    for LiftPermToQuintic<Base, P>
++where
++    Base: PrimeCharacteristicRing + QuinticTrinomialExtendable,
++    P: Permutation<[Base; WIDTH]>,
++{
++    fn permute(
++        &self,
++        input: [QuinticTrinomialExtensionField<Base>; WIDTH],
++    ) -> [QuinticTrinomialExtensionField<Base>; WIDTH] {
++        let bases: [Base; WIDTH] = core::array::from_fn(|i| {
++            <QuinticTrinomialExtensionField<Base> as BasedVectorSpace<Base>>::as_basis_coefficients_slice(&input[i])[0]
++        });
++        self.perm.permute(bases).map(|x| {
++            QuinticTrinomialExtensionField::new([x, Base::ZERO, Base::ZERO, Base::ZERO, Base::ZERO])
++        })
++    }
++}
++
++/// `next[i] = local[i]^3 + local[i + 1 mod W]` on every transition: degree 4 with the selector,
++/// so 8 quotient chunks under zero knowledge.
++struct CubeChainAir;
++
++impl<T> BaseAir<T> for CubeChainAir {
++    fn width(&self) -> usize {
++        AIR_WIDTH
++    }
++
++    fn max_constraint_degree(&self) -> Option<usize> {
++        Some(4)
++    }
++}
++
++impl<AB: AirBuilder> Air<AB> for CubeChainAir {
++    fn eval(&self, builder: &mut AB) {
++        let main = builder.main();
++        let local: Vec<AB::Expr> = main.current_slice().iter().map(|&v| v.into()).collect();
++        let next: Vec<AB::Expr> = main.next_slice().iter().map(|&v| v.into()).collect();
++        let mut when_transition = builder.when_transition();
++        for i in 0..AIR_WIDTH {
++            when_transition.assert_eq(
++                next[i].clone(),
++                local[i].cube() + local[(i + 1) % AIR_WIDTH].clone(),
++            );
++        }
++    }
++}
++
++fn trace() -> RowMajorMatrix<F> {
++    let mut values: Vec<F> = (0..AIR_WIDTH as u64).map(|i| F::from_u64(3 + i)).collect();
++    for row in 1..HEIGHT {
++        let prev = values[(row - 1) * AIR_WIDTH..row * AIR_WIDTH].to_vec();
++        values.extend((0..AIR_WIDTH).map(|i| prev[i].cube() + prev[(i + 1) % AIR_WIDTH]));
++    }
++    RowMajorMatrix::new(values, AIR_WIDTH)
++}
++
++const fn fri_params(mmcs: ChallengeMmcs) -> FriParameters<ChallengeMmcs> {
++    FriParameters {
++        log_blowup: LOG_BLOWUP,
++        log_final_poly_len: LOG_FINAL_POLY_LEN,
++        max_log_arity: MAX_LOG_ARITY,
++        num_queries: NUM_QUERIES,
++        batch_proof_of_work_bits: 0,
++        commit_proof_of_work_bits: 0,
++        query_proof_of_work_bits: 0,
++        mmcs,
++    }
++}
++
++fn hiding_mmcs(seed: u64) -> ValMmcs {
++    let perm = pi();
++    ValMmcs::new(
++        MerkleHash::new(perm.clone()),
++        MerkleCompress::new(perm),
++        0,
++        StdRng::seed_from_u64(seed),
++    )
++}
++
++fn config(merged: bool, seed: u64) -> Config {
++    let val_mmcs = hiding_mmcs(seed);
++    let pcs = Pcs::new(
++        Radix2DitParallel::default(),
++        val_mmcs.clone(),
++        fri_params(ChallengeMmcs::new(val_mmcs)),
++        RANDOM_CODEWORDS,
++        StdRng::seed_from_u64(seed + 1),
++    );
++    StarkConfig::new(pcs, Challenger::new(pi())).with_randomizer_in_quotient_commitment(merged)
++}
++
++fn honest_proof(merged: bool) -> (Config, Proof<Config>) {
++    let config = config(merged, 17);
++    let proof = prove(&config, &CubeChainAir, trace(), &[]).expect("honest proof");
++    verify(&config, &CubeChainAir, &proof, &[]).expect("natively valid");
++    assert_eq!(proof.commitments.random.is_some(), !merged);
++    (config, proof)
++}
++
++fn copy(proof: &Proof<Config>) -> Proof<Config> {
++    postcard::from_bytes(&postcard::to_allocvec(proof).unwrap()).unwrap()
++}
++
++/// The per-query salted Merkle chains of `proof`, from its own transcript (as the krado
++/// leaf circuit restores them).
++fn query_paths(config: &Config, proof: &Proof<Config>) -> Vec<FriQueryPaths<F, DIGEST>> {
++    let OpeningTranscript {
++        mut challenger,
++        mut commitments_with_opening_points,
++    } = replay_uni_stark_transcript(config, &CubeChainAir, proof, &[], None)
++        .expect("the transcript replays");
++    merge_hiding_random_openings::<Config>(
++        &mut commitments_with_opening_points,
++        &proof.opening_proof.0,
++    )
++    .expect("random openings cover every claim");
++    observe_opened_values::<Config>(&mut challenger, &commitments_with_opening_points, 0);
++    let claims: Vec<_> = commitments_with_opening_points
++        .iter()
++        .cloned()
++        .map(Into::into)
++        .collect();
++    let hiding = hiding_mmcs(0);
++    let perm = pi();
++    let tree = PlainMmcs::new(MerkleHash::new(perm.clone()), MerkleCompress::new(perm), 0);
++    restore_hiding_fri_query_paths(
++        &fri_params(ChallengeMmcs::new(hiding.clone())),
++        &hiding,
++        &tree,
++        &tree,
++        &proof.opening_proof.1,
++        &mut challenger,
++        &claims,
++    )
++    .expect("an honest proof's paths restore")
++}
++
++/// Builds the verifier circuit for `proof`'s shape under `config` and runs it on `proof` with
++/// the Merkle witnesses `paths`.
++fn run_circuit(
++    config: &Config,
++    proof: &Proof<Config>,
++    paths: &[FriQueryPaths<F, DIGEST>],
++) -> Result<(), VerificationError> {
++    let mut cb = CircuitBuilder::<Challenge>::new();
++    cb.enable_poseidon1_perm_base_width_24::<KoalaBearD1Width24, _>(
++        generate_poseidon1_trace::<Challenge, KoalaBearD1Width24>,
++        LiftPermToQuintic::<F, Perm> {
++            perm: pi(),
++            _base: PhantomData,
++        },
++    );
++    cb.enable_recompose::<F>(generate_recompose_trace::<F, Challenge>);
++    cb.set_recompose_coeff_ctl_for_decompose_links(true);
++    let inputs =
++        StarkVerifierInputsBuilder::<Config, Comm, OpeningProof>::allocate(&mut cb, proof, None, 0);
++    let fri = FriVerifierParams::with_mmcs(
++        LOG_BLOWUP,
++        LOG_FINAL_POLY_LEN,
++        MAX_LOG_ARITY,
++        0,
++        0,
++        NUM_QUERIES,
++        P1,
++    );
++    let ops = verify_p3_uni_proof_circuit::<
++        CubeChainAir,
++        Config,
++        Comm,
++        InputProof,
++        OpeningProof,
++        _,
++        WIDTH,
++        RATE,
++    >(
++        config,
++        &CubeChainAir,
++        &mut cb,
++        &inputs.proof_targets,
++        &inputs.air_public_targets,
++        &None,
++        &fri,
++        P1,
++    )?;
++    let circuit = cb.build()?;
++    let mut runner = circuit.runner();
++    let (public, private) = inputs.pack_values(&[], proof, &None);
++    runner
++        .set_public_inputs(&public)
++        .map_err(VerificationError::Circuit)?;
++    runner
++        .set_private_inputs(&private)
++        .map_err(VerificationError::Circuit)?;
++    set_fri_mmcs_private_data::<F, Challenge, DIGEST>(&mut runner, &ops, paths, P1)
++        .map_err(|e| VerificationError::InvalidProofShape(e.to_string()))?;
++    runner.run().map_err(VerificationError::Circuit)?;
++    Ok(())
++}
++
++#[test]
++fn honest_hiding_proofs_verify_in_circuit_in_both_layouts() {
++    for merged in [false, true] {
++        let (config, proof) = honest_proof(merged);
++        let paths = query_paths(&config, &proof);
++        run_circuit(&config, &proof, &paths).unwrap_or_else(|e| panic!("merged = {merged}: {e:?}"));
++    }
++}
++
++#[test]
++fn a_merged_proof_is_refused_under_the_separate_layout_and_back() {
++    for merged in [false, true] {
++        let (_, proof) = honest_proof(merged);
++        let other = config(!merged, 17);
++        assert!(replay_uni_stark_transcript(&other, &CubeChainAir, &proof, &[], None).is_err());
++        let paths = query_paths(&config(merged, 17), &proof);
++        assert!(
++            run_circuit(&other, &proof, &paths).is_err(),
++            "merged = {merged}"
++        );
++    }
++}
++
++#[test]
++fn tampered_merged_proofs_are_rejected_in_circuit() {
++    let (config, proof) = honest_proof(true);
++    // Genuine Merkle witnesses of the honest proof: the circuit, not the witness restoration,
++    // has to reject each tampered statement.
++    let paths = query_paths(&config, &proof);
++    type Tamper = fn(&mut Proof<Config>);
++    let tampers: [(&str, Tamper); 7] = [
++        ("opened randomization value", |p| {
++            p.opened_values.random.as_mut().unwrap()[0] += Challenge::ONE;
++        }),
++        ("opened quotient chunk", |p| {
++            p.opened_values.quotient_chunks[7][4] += Challenge::ONE;
++        }),
++        (
++            "hidden random-codeword opening of the randomization matrix",
++            |p| {
++                p.opening_proof.0[1][8][0][2] += Challenge::ONE;
++            },
++        ),
++        ("queried randomization row", |p| {
++            p.opening_proof.1.input_openings[1].opened_values[0][8][0] += F::ONE;
++        }),
++        ("queried randomization row (random codeword column)", |p| {
++            p.opening_proof.1.input_openings[1].opened_values[1][8][9] += F::ONE;
++        }),
++        ("randomization leaf salt", |p| {
++            p.opening_proof.1.input_openings[1].opening_proof.0[2][8][4] += F::ONE;
++        }),
++        ("quotient commitment", |p| {
++            let mut roots = p.commitments.quotient_chunks.clone().into_roots();
++            roots[0][0] += F::ONE;
++            p.commitments.quotient_chunks = roots.into();
++        }),
++    ];
++    for (name, tamper) in tampers {
++        let mut bad = copy(&proof);
++        tamper(&mut bad);
++        assert!(
++            verify(&config, &CubeChainAir, &bad, &[]).is_err(),
++            "natively accepted: {name}"
++        );
++        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            run_circuit(&config, &bad, &paths)
++        }));
++        assert!(!matches!(result, Ok(Ok(()))), "accepted in circuit: {name}");
++    }
++}

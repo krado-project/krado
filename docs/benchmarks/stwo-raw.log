@@ -1,0 +1,745 @@
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+TESTS_DONE
+== host
+Linux c0e256fb-2608-4592-b5d7-5abc3178184e 6.12.111+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.111-1 (2026-09-28) x86_64 GNU/Linux
+CPU(s):                                  36
+Model name:                              Intel(R) Xeon(R) CPU E5-2695 v4 @ 2.10GHz
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pdcm pcid sse4
+== toolchain
+rustc 1.94.0-nightly (86a49fd71 2026-01-14)
+cargo 1.94.0-nightly (6d1bd93c4 2026-01-10)
+== clean build (generic x86-64)
+build wall 87.17 s
+== clean build (target-cpu=native)
+build wall 84.26 s
+== dependency count
+103
+=================== build=native hash=blake2s log_blowup=2 queries=121 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 6.84 ms
+rep 0: witness 0.67 ms, trace 1.97 ms, prove (incl. trace) 212.94 ms
+rep 1: witness 0.42 ms, trace 0.89 ms, prove (incl. trace) 207.78 ms
+rep 2: witness 0.40 ms, trace 0.96 ms, prove (incl. trace) 200.89 ms
+rep 3: witness 0.39 ms, trace 0.92 ms, prove (incl. trace) 187.46 ms
+rep 4: witness 0.39 ms, trace 0.94 ms, prove (incl. trace) 194.70 ms
+proof size (bincode): 206865 bytes
+proof size (stwo size_estimate): 201756 bytes
+  breakdown: oods_samples 7888 | queries_values 141804 | fri_samples 4592 | fri_decommitments 10688 | trace_decommitments 36736
+sampled (column, point) pairs: 493
+verify: median 5.265 ms, min 4.179 ms, max 6.232 ms over 100 runs (deserialization excluded)
+prove: median 200.89 ms, min 187.46 ms over 5 reps (trace gen median 0.94 ms)
+	User time (seconds): 22.03
+	System time (seconds): 1.12
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.58
+	Maximum resident set size (kbytes): 14328
+=================== build=native hash=blake2s log_blowup=2 queries=121 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 1.69 ms
+rep 0: witness 0.69 ms, trace 1.81 ms, prove (incl. trace) 645.23 ms
+rep 1: witness 0.39 ms, trace 0.83 ms, prove (incl. trace) 1505.82 ms
+rep 2: witness 0.32 ms, trace 0.77 ms, prove (incl. trace) 1178.05 ms
+rep 3: witness 0.31 ms, trace 0.73 ms, prove (incl. trace) 685.16 ms
+rep 4: witness 0.32 ms, trace 0.79 ms, prove (incl. trace) 3106.07 ms
+proof size (bincode): 206865 bytes
+proof size (stwo size_estimate): 201756 bytes
+  breakdown: oods_samples 7888 | queries_values 141804 | fri_samples 4592 | fri_decommitments 10688 | trace_decommitments 36736
+sampled (column, point) pairs: 493
+verify: median 4.310 ms, min 3.995 ms, max 4.582 ms over 100 runs (deserialization excluded)
+prove: median 1178.05 ms, min 645.23 ms over 5 reps (trace gen median 0.79 ms)
+	User time (seconds): 7.57
+	System time (seconds): 0.01
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.59
+	Maximum resident set size (kbytes): 7744
+=================== build=native hash=blake2s log_blowup=3 queries=97 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 6.29 ms
+rep 0: witness 0.72 ms, trace 1.74 ms, prove (incl. trace) 261.85 ms
+rep 1: witness 0.39 ms, trace 0.84 ms, prove (incl. trace) 192.31 ms
+rep 2: witness 0.38 ms, trace 0.89 ms, prove (incl. trace) 194.07 ms
+rep 3: witness 0.41 ms, trace 0.90 ms, prove (incl. trace) 196.95 ms
+rep 4: witness 0.37 ms, trace 0.77 ms, prove (incl. trace) 202.61 ms
+proof size (bincode): 199425 bytes
+proof size (stwo size_estimate): 194316 bytes
+  breakdown: oods_samples 7888 | queries_values 117564 | fri_samples 5520 | fri_decommitments 19136 | trace_decommitments 44160
+sampled (column, point) pairs: 493
+verify: median 5.036 ms, min 4.923 ms, max 8.103 ms over 100 runs (deserialization excluded)
+prove: median 196.95 ms, min 192.31 ms over 5 reps (trace gen median 0.89 ms)
+	User time (seconds): 24.52
+	System time (seconds): 1.30
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.63
+	Maximum resident set size (kbytes): 19496
+=================== build=native hash=blake2s log_blowup=3 queries=97 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 2.19 ms
+rep 0: witness 0.41 ms, trace 1.08 ms, prove (incl. trace) 652.32 ms
+rep 1: witness 0.33 ms, trace 0.73 ms, prove (incl. trace) 142.46 ms
+rep 2: witness 0.36 ms, trace 0.76 ms, prove (incl. trace) 117.10 ms
+rep 3: witness 0.36 ms, trace 0.69 ms, prove (incl. trace) 279.65 ms
+rep 4: witness 0.33 ms, trace 0.72 ms, prove (incl. trace) 435.37 ms
+proof size (bincode): 199425 bytes
+proof size (stwo size_estimate): 194316 bytes
+  breakdown: oods_samples 7888 | queries_values 117564 | fri_samples 5520 | fri_decommitments 19136 | trace_decommitments 44160
+sampled (column, point) pairs: 493
+verify: median 4.331 ms, min 4.061 ms, max 5.604 ms over 100 runs (deserialization excluded)
+prove: median 279.65 ms, min 117.10 ms over 5 reps (trace gen median 0.73 ms)
+	User time (seconds): 2.07
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.11
+	Maximum resident set size (kbytes): 11356
+=================== build=native hash=blake2s log_blowup=4 queries=87 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 7.60 ms
+rep 0: witness 0.67 ms, trace 1.79 ms, prove (incl. trace) 242.77 ms
+rep 1: witness 0.37 ms, trace 0.86 ms, prove (incl. trace) 183.92 ms
+rep 2: witness 0.57 ms, trace 1.26 ms, prove (incl. trace) 198.21 ms
+rep 3: witness 0.41 ms, trace 0.87 ms, prove (incl. trace) 222.06 ms
+rep 4: witness 0.39 ms, trace 0.84 ms, prove (incl. trace) 227.86 ms
+proof size (bincode): 200233 bytes
+proof size (stwo size_estimate): 195124 bytes
+  breakdown: oods_samples 7888 | queries_values 105444 | fri_samples 6160 | fri_decommitments 26176 | trace_decommitments 49408
+sampled (column, point) pairs: 493
+verify: median 5.116 ms, min 4.128 ms, max 6.056 ms over 100 runs (deserialization excluded)
+prove: median 222.06 ms, min 183.92 ms over 5 reps (trace gen median 0.87 ms)
+	User time (seconds): 22.59
+	System time (seconds): 1.58
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.66
+	Maximum resident set size (kbytes): 23568
+=================== build=native hash=blake2s log_blowup=4 queries=87 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 4.18 ms
+rep 0: witness 0.76 ms, trace 1.77 ms, prove (incl. trace) 1024.74 ms
+rep 1: witness 0.32 ms, trace 0.73 ms, prove (incl. trace) 285.65 ms
+rep 2: witness 0.33 ms, trace 0.78 ms, prove (incl. trace) 2750.15 ms
+rep 3: witness 0.34 ms, trace 0.69 ms, prove (incl. trace) 2530.24 ms
+rep 4: witness 0.37 ms, trace 0.81 ms, prove (incl. trace) 883.41 ms
+proof size (bincode): 200233 bytes
+proof size (stwo size_estimate): 195124 bytes
+  breakdown: oods_samples 7888 | queries_values 105444 | fri_samples 6160 | fri_decommitments 26176 | trace_decommitments 49408
+sampled (column, point) pairs: 493
+verify: median 4.333 ms, min 4.022 ms, max 6.925 ms over 100 runs (deserialization excluded)
+prove: median 1024.74 ms, min 285.65 ms over 5 reps (trace gen median 0.78 ms)
+	User time (seconds): 7.94
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.97
+	Maximum resident set size (kbytes): 16708
+=================== build=native hash=blake2s log_blowup=3 queries=107 pow=16 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 4.23 ms
+rep 0: witness 0.70 ms, trace 1.83 ms, prove (incl. trace) 91.45 ms
+rep 1: witness 0.37 ms, trace 0.81 ms, prove (incl. trace) 95.40 ms
+rep 2: witness 0.53 ms, trace 1.14 ms, prove (incl. trace) 81.33 ms
+rep 3: witness 1.24 ms, trace 1.40 ms, prove (incl. trace) 76.89 ms
+rep 4: witness 0.67 ms, trace 1.40 ms, prove (incl. trace) 69.38 ms
+proof size (bincode): 218545 bytes
+proof size (stwo size_estimate): 213436 bytes
+  breakdown: oods_samples 7888 | queries_values 127260 | fri_samples 6400 | fri_decommitments 20640 | trace_decommitments 51200
+sampled (column, point) pairs: 493
+verify: median 5.352 ms, min 5.232 ms, max 9.447 ms over 100 runs (deserialization excluded)
+prove: median 81.33 ms, min 69.38 ms over 5 reps (trace gen median 1.40 ms)
+	User time (seconds): 6.09
+	System time (seconds): 1.56
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.03
+	Maximum resident set size (kbytes): 18700
+=================== build=native hash=blake2s log_blowup=3 queries=107 pow=16 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 3.53 ms
+rep 0: witness 0.70 ms, trace 1.65 ms, prove (incl. trace) 91.59 ms
+rep 1: witness 0.63 ms, trace 1.36 ms, prove (incl. trace) 103.77 ms
+rep 2: witness 0.86 ms, trace 1.89 ms, prove (incl. trace) 72.61 ms
+rep 3: witness 0.71 ms, trace 1.42 ms, prove (incl. trace) 62.03 ms
+rep 4: witness 1.14 ms, trace 2.17 ms, prove (incl. trace) 64.83 ms
+proof size (bincode): 218545 bytes
+proof size (stwo size_estimate): 213436 bytes
+  breakdown: oods_samples 7888 | queries_values 127260 | fri_samples 6400 | fri_decommitments 20640 | trace_decommitments 51200
+sampled (column, point) pairs: 493
+verify: median 5.430 ms, min 5.256 ms, max 6.266 ms over 100 runs (deserialization excluded)
+prove: median 72.61 ms, min 62.03 ms over 5 reps (trace gen median 1.65 ms)
+	User time (seconds): 0.96
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.00
+	Maximum resident set size (kbytes): 11464
+=================== build=native hash=p2wide log_blowup=2 queries=121 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 4.83 ms
+rep 0: witness 0.42 ms, trace 1.07 ms, prove (incl. trace) 205.39 ms
+rep 1: witness 0.37 ms, trace 0.83 ms, prove (incl. trace) 197.12 ms
+rep 2: witness 0.42 ms, trace 0.85 ms, prove (incl. trace) 184.54 ms
+rep 3: witness 0.40 ms, trace 0.84 ms, prove (incl. trace) 200.83 ms
+rep 4: witness 0.40 ms, trace 0.84 ms, prove (incl. trace) 262.53 ms
+proof size (bincode): 208493 bytes
+proof size (stwo size_estimate): 203384 bytes
+  breakdown: oods_samples 7888 | queries_values 133320 | fri_samples 4448 | fri_decommitments 13200 | trace_decommitments 44480
+sampled (column, point) pairs: 493
+verify: median 18.113 ms, min 17.377 ms, max 22.348 ms over 100 runs (deserialization excluded)
+prove: median 200.83 ms, min 184.54 ms over 5 reps (trace gen median 0.84 ms)
+	User time (seconds): 25.55
+	System time (seconds): 0.97
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.98
+	Maximum resident set size (kbytes): 16344
+=================== build=native hash=p2wide log_blowup=2 queries=121 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 18.17 ms
+rep 0: witness 0.69 ms, trace 1.89 ms, prove (incl. trace) 1042.39 ms
+rep 1: witness 0.37 ms, trace 0.71 ms, prove (incl. trace) 953.38 ms
+rep 2: witness 0.36 ms, trace 0.75 ms, prove (incl. trace) 1222.48 ms
+rep 3: witness 0.38 ms, trace 0.74 ms, prove (incl. trace) 1062.65 ms
+rep 4: witness 0.41 ms, trace 0.75 ms, prove (incl. trace) 1839.65 ms
+proof size (bincode): 208493 bytes
+proof size (stwo size_estimate): 203384 bytes
+  breakdown: oods_samples 7888 | queries_values 133320 | fri_samples 4448 | fri_decommitments 13200 | trace_decommitments 44480
+sampled (column, point) pairs: 493
+verify: median 18.600 ms, min 17.918 ms, max 19.837 ms over 100 runs (deserialization excluded)
+prove: median 1062.65 ms, min 953.38 ms over 5 reps (trace gen median 0.75 ms)
+	User time (seconds): 8.01
+	System time (seconds): 0.01
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:08.03
+	Maximum resident set size (kbytes): 7720
+=================== build=native hash=p2wide log_blowup=3 queries=97 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 5.61 ms
+rep 0: witness 0.71 ms, trace 1.86 ms, prove (incl. trace) 224.55 ms
+rep 1: witness 0.34 ms, trace 0.77 ms, prove (incl. trace) 194.01 ms
+rep 2: witness 0.38 ms, trace 0.85 ms, prove (incl. trace) 200.48 ms
+rep 3: witness 0.42 ms, trace 0.90 ms, prove (incl. trace) 196.50 ms
+rep 4: witness 0.39 ms, trace 0.84 ms, prove (incl. trace) 349.18 ms
+proof size (bincode): 213377 bytes
+proof size (stwo size_estimate): 208268 bytes
+  breakdown: oods_samples 7888 | queries_values 115140 | fri_samples 5552 | fri_decommitments 24120 | trace_decommitments 55520
+sampled (column, point) pairs: 493
+verify: median 19.380 ms, min 18.713 ms, max 23.364 ms over 100 runs (deserialization excluded)
+prove: median 200.48 ms, min 194.01 ms over 5 reps (trace gen median 0.85 ms)
+	User time (seconds): 28.69
+	System time (seconds): 1.06
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.21
+	Maximum resident set size (kbytes): 19756
+=================== build=native hash=p2wide log_blowup=3 queries=97 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 35.77 ms
+rep 0: witness 0.68 ms, trace 1.72 ms, prove (incl. trace) 333.63 ms
+rep 1: witness 0.52 ms, trace 0.94 ms, prove (incl. trace) 718.55 ms
+rep 2: witness 0.38 ms, trace 0.86 ms, prove (incl. trace) 865.60 ms
+rep 3: witness 0.34 ms, trace 0.70 ms, prove (incl. trace) 1271.69 ms
+rep 4: witness 0.33 ms, trace 0.74 ms, prove (incl. trace) 5709.55 ms
+proof size (bincode): 213377 bytes
+proof size (stwo size_estimate): 208268 bytes
+  breakdown: oods_samples 7888 | queries_values 115140 | fri_samples 5552 | fri_decommitments 24120 | trace_decommitments 55520
+sampled (column, point) pairs: 493
+verify: median 18.629 ms, min 17.924 ms, max 20.867 ms over 100 runs (deserialization excluded)
+prove: median 865.60 ms, min 333.63 ms over 5 reps (trace gen median 0.86 ms)
+	User time (seconds): 10.78
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:10.84
+	Maximum resident set size (kbytes): 10524
+=================== build=native hash=p2wide log_blowup=4 queries=87 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 8.31 ms
+rep 0: witness 0.67 ms, trace 1.74 ms, prove (incl. trace) 265.17 ms
+rep 1: witness 0.33 ms, trace 0.77 ms, prove (incl. trace) 216.02 ms
+rep 2: witness 0.38 ms, trace 0.86 ms, prove (incl. trace) 221.05 ms
+rep 3: witness 0.67 ms, trace 1.53 ms, prove (incl. trace) 214.72 ms
+rep 4: witness 0.39 ms, trace 0.83 ms, prove (incl. trace) 226.29 ms
+proof size (bincode): 223505 bytes
+proof size (stwo size_estimate): 218396 bytes
+  breakdown: oods_samples 7888 | queries_values 103020 | fri_samples 6480 | fri_decommitments 36160 | trace_decommitments 64800
+sampled (column, point) pairs: 493
+verify: median 19.752 ms, min 19.151 ms, max 26.891 ms over 100 runs (deserialization excluded)
+prove: median 221.05 ms, min 214.72 ms over 5 reps (trace gen median 0.86 ms)
+	User time (seconds): 27.86
+	System time (seconds): 1.12
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.21
+	Maximum resident set size (kbytes): 26364
+=================== build=native hash=p2wide log_blowup=4 queries=87 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 66.03 ms
+rep 0: witness 0.77 ms, trace 1.82 ms, prove (incl. trace) 1153.82 ms
+rep 1: witness 0.32 ms, trace 0.71 ms, prove (incl. trace) 1541.92 ms
+rep 2: witness 0.37 ms, trace 0.73 ms, prove (incl. trace) 1539.61 ms
+rep 3: witness 0.34 ms, trace 0.73 ms, prove (incl. trace) 1707.55 ms
+rep 4: witness 0.34 ms, trace 0.72 ms, prove (incl. trace) 1834.19 ms
+proof size (bincode): 223505 bytes
+proof size (stwo size_estimate): 218396 bytes
+  breakdown: oods_samples 7888 | queries_values 103020 | fri_samples 6480 | fri_decommitments 36160 | trace_decommitments 64800
+sampled (column, point) pairs: 493
+verify: median 20.278 ms, min 19.761 ms, max 21.814 ms over 100 runs (deserialization excluded)
+prove: median 1541.92 ms, min 1153.82 ms over 5 reps (trace gen median 0.73 ms)
+	User time (seconds): 9.86
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:09.91
+	Maximum resident set size (kbytes): 16736
+=================== build=native hash=p2wide log_blowup=3 queries=107 pow=16 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 5.59 ms
+rep 0: witness 0.68 ms, trace 1.75 ms, prove (incl. trace) 106.21 ms
+rep 1: witness 0.64 ms, trace 1.49 ms, prove (incl. trace) 95.77 ms
+rep 2: witness 0.74 ms, trace 1.51 ms, prove (incl. trace) 93.46 ms
+rep 3: witness 0.45 ms, trace 0.97 ms, prove (incl. trace) 83.73 ms
+rep 4: witness 0.66 ms, trace 1.38 ms, prove (incl. trace) 103.42 ms
+proof size (bincode): 231889 bytes
+proof size (stwo size_estimate): 226780 bytes
+  breakdown: oods_samples 7888 | queries_values 124836 | fri_samples 6208 | fri_decommitments 25720 | trace_decommitments 62080
+sampled (column, point) pairs: 493
+verify: median 21.091 ms, min 20.132 ms, max 25.246 ms over 100 runs (deserialization excluded)
+prove: median 95.77 ms, min 83.73 ms over 5 reps (trace gen median 1.49 ms)
+	User time (seconds): 9.77
+	System time (seconds): 1.29
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.72
+	Maximum resident set size (kbytes): 19060
+=================== build=native hash=p2wide log_blowup=3 queries=107 pow=16 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 35.72 ms
+rep 0: witness 0.72 ms, trace 1.68 ms, prove (incl. trace) 289.06 ms
+rep 1: witness 0.70 ms, trace 1.47 ms, prove (incl. trace) 255.23 ms
+rep 2: witness 0.70 ms, trace 1.44 ms, prove (incl. trace) 236.63 ms
+rep 3: witness 0.67 ms, trace 1.43 ms, prove (incl. trace) 221.72 ms
+rep 4: witness 0.84 ms, trace 1.46 ms, prove (incl. trace) 220.40 ms
+proof size (bincode): 231889 bytes
+proof size (stwo size_estimate): 226780 bytes
+  breakdown: oods_samples 7888 | queries_values 124836 | fri_samples 6208 | fri_decommitments 25720 | trace_decommitments 62080
+sampled (column, point) pairs: 493
+verify: median 20.875 ms, min 19.996 ms, max 40.818 ms over 100 runs (deserialization excluded)
+prove: median 236.63 ms, min 220.40 ms over 5 reps (trace gen median 1.46 ms)
+	User time (seconds): 3.44
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.47
+	Maximum resident set size (kbytes): 10640
+=================== build=generic hash=blake2s log_blowup=2 queries=121 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 4.85 ms
+rep 0: witness 0.68 ms, trace 2.82 ms, prove (incl. trace) 405.87 ms
+rep 1: witness 0.67 ms, trace 1.59 ms, prove (incl. trace) 366.97 ms
+rep 2: witness 0.91 ms, trace 1.66 ms, prove (incl. trace) 351.30 ms
+rep 3: witness 0.38 ms, trace 1.02 ms, prove (incl. trace) 344.39 ms
+rep 4: witness 0.38 ms, trace 0.97 ms, prove (incl. trace) 339.96 ms
+proof size (bincode): 206865 bytes
+proof size (stwo size_estimate): 201756 bytes
+  breakdown: oods_samples 7888 | queries_values 141804 | fri_samples 4592 | fri_decommitments 10688 | trace_decommitments 36736
+sampled (column, point) pairs: 493
+verify: median 4.901 ms, min 4.481 ms, max 5.758 ms over 100 runs (deserialization excluded)
+prove: median 351.30 ms, min 339.96 ms over 5 reps (trace gen median 1.59 ms)
+	User time (seconds): 41.22
+	System time (seconds): 1.17
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.36
+	Maximum resident set size (kbytes): 14624
+=================== build=generic hash=blake2s log_blowup=2 queries=121 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 3.18 ms
+rep 0: witness 0.69 ms, trace 2.07 ms, prove (incl. trace) 889.62 ms
+rep 1: witness 0.33 ms, trace 0.83 ms, prove (incl. trace) 2138.20 ms
+rep 2: witness 0.36 ms, trace 0.86 ms, prove (incl. trace) 1717.96 ms
+rep 3: witness 0.35 ms, trace 0.91 ms, prove (incl. trace) 975.80 ms
+rep 4: witness 0.29 ms, trace 0.85 ms, prove (incl. trace) 4406.17 ms
+proof size (bincode): 206865 bytes
+proof size (stwo size_estimate): 201756 bytes
+  breakdown: oods_samples 7888 | queries_values 141804 | fri_samples 4592 | fri_decommitments 10688 | trace_decommitments 36736
+sampled (column, point) pairs: 493
+verify: median 4.705 ms, min 4.301 ms, max 5.878 ms over 100 runs (deserialization excluded)
+prove: median 1717.96 ms, min 889.62 ms over 5 reps (trace gen median 0.86 ms)
+	User time (seconds): 10.61
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:10.65
+	Maximum resident set size (kbytes): 8028
+=================== build=generic hash=blake2s log_blowup=3 queries=97 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 4.80 ms
+rep 0: witness 0.78 ms, trace 1.89 ms, prove (incl. trace) 476.36 ms
+rep 1: witness 0.37 ms, trace 0.92 ms, prove (incl. trace) 352.78 ms
+rep 2: witness 0.42 ms, trace 0.97 ms, prove (incl. trace) 360.59 ms
+rep 3: witness 0.38 ms, trace 1.03 ms, prove (incl. trace) 347.16 ms
+rep 4: witness 0.38 ms, trace 0.99 ms, prove (incl. trace) 363.17 ms
+proof size (bincode): 199425 bytes
+proof size (stwo size_estimate): 194316 bytes
+  breakdown: oods_samples 7888 | queries_values 117564 | fri_samples 5520 | fri_decommitments 19136 | trace_decommitments 44160
+sampled (column, point) pairs: 493
+verify: median 4.754 ms, min 4.337 ms, max 5.154 ms over 100 runs (deserialization excluded)
+prove: median 360.59 ms, min 347.16 ms over 5 reps (trace gen median 0.99 ms)
+	User time (seconds): 44.46
+	System time (seconds): 1.25
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.44
+	Maximum resident set size (kbytes): 20476
+=================== build=generic hash=blake2s log_blowup=3 queries=97 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 4.46 ms
+rep 0: witness 0.38 ms, trace 1.17 ms, prove (incl. trace) 1378.84 ms
+rep 1: witness 0.39 ms, trace 0.91 ms, prove (incl. trace) 219.80 ms
+rep 2: witness 0.30 ms, trace 0.85 ms, prove (incl. trace) 187.96 ms
+rep 3: witness 0.31 ms, trace 0.92 ms, prove (incl. trace) 495.18 ms
+rep 4: witness 0.39 ms, trace 0.87 ms, prove (incl. trace) 877.77 ms
+proof size (bincode): 199425 bytes
+proof size (stwo size_estimate): 194316 bytes
+  breakdown: oods_samples 7888 | queries_values 117564 | fri_samples 5520 | fri_decommitments 19136 | trace_decommitments 44160
+sampled (column, point) pairs: 493
+verify: median 4.712 ms, min 4.201 ms, max 5.598 ms over 100 runs (deserialization excluded)
+prove: median 495.18 ms, min 187.96 ms over 5 reps (trace gen median 0.91 ms)
+	User time (seconds): 3.64
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.68
+	Maximum resident set size (kbytes): 11436
+=================== build=generic hash=blake2s log_blowup=4 queries=87 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 7.08 ms
+rep 0: witness 0.65 ms, trace 2.00 ms, prove (incl. trace) 415.68 ms
+rep 1: witness 0.37 ms, trace 0.92 ms, prove (incl. trace) 364.34 ms
+rep 2: witness 0.38 ms, trace 0.99 ms, prove (incl. trace) 378.85 ms
+rep 3: witness 0.38 ms, trace 0.97 ms, prove (incl. trace) 375.11 ms
+rep 4: witness 0.38 ms, trace 0.96 ms, prove (incl. trace) 334.07 ms
+proof size (bincode): 200233 bytes
+proof size (stwo size_estimate): 195124 bytes
+  breakdown: oods_samples 7888 | queries_values 105444 | fri_samples 6160 | fri_decommitments 26176 | trace_decommitments 49408
+sampled (column, point) pairs: 493
+verify: median 5.111 ms, min 4.381 ms, max 5.637 ms over 100 runs (deserialization excluded)
+prove: median 375.11 ms, min 334.07 ms over 5 reps (trace gen median 0.97 ms)
+	User time (seconds): 41.86
+	System time (seconds): 1.63
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:02.44
+	Maximum resident set size (kbytes): 26396
+=================== build=generic hash=blake2s log_blowup=4 queries=87 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 9.60 ms
+rep 0: witness 0.65 ms, trace 1.96 ms, prove (incl. trace) 1484.55 ms
+rep 1: witness 0.36 ms, trace 0.87 ms, prove (incl. trace) 423.52 ms
+rep 2: witness 0.35 ms, trace 0.91 ms, prove (incl. trace) 4120.18 ms
+rep 3: witness 0.31 ms, trace 0.83 ms, prove (incl. trace) 3738.10 ms
+rep 4: witness 0.31 ms, trace 0.84 ms, prove (incl. trace) 1252.94 ms
+proof size (bincode): 200233 bytes
+proof size (stwo size_estimate): 195124 bytes
+  breakdown: oods_samples 7888 | queries_values 105444 | fri_samples 6160 | fri_decommitments 26176 | trace_decommitments 49408
+sampled (column, point) pairs: 493
+verify: median 4.844 ms, min 4.195 ms, max 5.124 ms over 100 runs (deserialization excluded)
+prove: median 1484.55 ms, min 423.52 ms over 5 reps (trace gen median 0.87 ms)
+	User time (seconds): 11.52
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:11.56
+	Maximum resident set size (kbytes): 17188
+=================== build=generic hash=blake2s log_blowup=3 queries=107 pow=16 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash blake2s threads 36 real_inputs 2
+setup (preprocessed commitment): 4.78 ms
+rep 0: witness 0.65 ms, trace 2.12 ms, prove (incl. trace) 115.72 ms
+rep 1: witness 0.56 ms, trace 1.49 ms, prove (incl. trace) 112.99 ms
+rep 2: witness 0.43 ms, trace 1.09 ms, prove (incl. trace) 124.26 ms
+rep 3: witness 0.48 ms, trace 1.14 ms, prove (incl. trace) 122.95 ms
+rep 4: witness 0.65 ms, trace 1.53 ms, prove (incl. trace) 106.44 ms
+proof size (bincode): 218545 bytes
+proof size (stwo size_estimate): 213436 bytes
+  breakdown: oods_samples 7888 | queries_values 127260 | fri_samples 6400 | fri_decommitments 20640 | trace_decommitments 51200
+sampled (column, point) pairs: 493
+verify: median 5.605 ms, min 5.510 ms, max 13.329 ms over 100 runs (deserialization excluded)
+prove: median 115.72 ms, min 106.44 ms over 5 reps (trace gen median 1.49 ms)
+	User time (seconds): 8.24
+	System time (seconds): 1.40
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.25
+	Maximum resident set size (kbytes): 19896
+=================== build=generic hash=blake2s log_blowup=3 queries=107 pow=16 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 2
+setup (preprocessed commitment): 4.93 ms
+rep 0: witness 0.59 ms, trace 1.72 ms, prove (incl. trace) 122.93 ms
+rep 1: witness 0.62 ms, trace 1.78 ms, prove (incl. trace) 151.77 ms
+rep 2: witness 0.40 ms, trace 1.07 ms, prove (incl. trace) 85.93 ms
+rep 3: witness 0.66 ms, trace 1.87 ms, prove (incl. trace) 77.54 ms
+rep 4: witness 0.71 ms, trace 1.91 ms, prove (incl. trace) 112.74 ms
+proof size (bincode): 218545 bytes
+proof size (stwo size_estimate): 213436 bytes
+  breakdown: oods_samples 7888 | queries_values 127260 | fri_samples 6400 | fri_decommitments 20640 | trace_decommitments 51200
+sampled (column, point) pairs: 493
+verify: median 5.723 ms, min 5.547 ms, max 7.892 ms over 100 runs (deserialization excluded)
+prove: median 112.74 ms, min 77.54 ms over 5 reps (trace gen median 1.78 ms)
+	User time (seconds): 1.16
+	System time (seconds): 0.04
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.20
+	Maximum resident set size (kbytes): 11744
+=================== build=generic hash=p2wide log_blowup=2 queries=121 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 4.75 ms
+rep 0: witness 0.70 ms, trace 1.98 ms, prove (incl. trace) 368.87 ms
+rep 1: witness 0.45 ms, trace 0.96 ms, prove (incl. trace) 365.67 ms
+rep 2: witness 0.38 ms, trace 1.03 ms, prove (incl. trace) 389.65 ms
+rep 3: witness 0.39 ms, trace 0.96 ms, prove (incl. trace) 343.34 ms
+rep 4: witness 0.45 ms, trace 0.99 ms, prove (incl. trace) 431.64 ms
+proof size (bincode): 208493 bytes
+proof size (stwo size_estimate): 203384 bytes
+  breakdown: oods_samples 7888 | queries_values 133320 | fri_samples 4448 | fri_decommitments 13200 | trace_decommitments 44480
+sampled (column, point) pairs: 493
+verify: median 19.818 ms, min 17.949 ms, max 23.477 ms over 100 runs (deserialization excluded)
+prove: median 368.87 ms, min 343.34 ms over 5 reps (trace gen median 0.99 ms)
+	User time (seconds): 46.19
+	System time (seconds): 1.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.93
+	Maximum resident set size (kbytes): 15796
+=================== build=generic hash=p2wide log_blowup=2 queries=121 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 2 queries 121 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 10.07 ms
+rep 0: witness 0.65 ms, trace 2.17 ms, prove (incl. trace) 1944.31 ms
+rep 1: witness 0.35 ms, trace 0.98 ms, prove (incl. trace) 1897.16 ms
+rep 2: witness 0.33 ms, trace 1.04 ms, prove (incl. trace) 2545.00 ms
+rep 3: witness 0.31 ms, trace 0.99 ms, prove (incl. trace) 2161.77 ms
+rep 4: witness 0.35 ms, trace 1.03 ms, prove (incl. trace) 3845.43 ms
+proof size (bincode): 208493 bytes
+proof size (stwo size_estimate): 203384 bytes
+  breakdown: oods_samples 7888 | queries_values 133320 | fri_samples 4448 | fri_decommitments 13200 | trace_decommitments 44480
+sampled (column, point) pairs: 493
+verify: median 19.372 ms, min 18.445 ms, max 23.285 ms over 100 runs (deserialization excluded)
+prove: median 2161.77 ms, min 1897.16 ms over 5 reps (trace gen median 1.03 ms)
+	User time (seconds): 14.33
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:14.37
+	Maximum resident set size (kbytes): 7548
+=================== build=generic hash=p2wide log_blowup=3 queries=97 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 6.07 ms
+rep 0: witness 0.65 ms, trace 1.93 ms, prove (incl. trace) 399.06 ms
+rep 1: witness 0.36 ms, trace 0.92 ms, prove (incl. trace) 373.85 ms
+rep 2: witness 0.39 ms, trace 0.94 ms, prove (incl. trace) 364.66 ms
+rep 3: witness 0.41 ms, trace 0.94 ms, prove (incl. trace) 352.08 ms
+rep 4: witness 0.40 ms, trace 0.93 ms, prove (incl. trace) 621.41 ms
+proof size (bincode): 213377 bytes
+proof size (stwo size_estimate): 208268 bytes
+  breakdown: oods_samples 7888 | queries_values 115140 | fri_samples 5552 | fri_decommitments 24120 | trace_decommitments 55520
+sampled (column, point) pairs: 493
+verify: median 20.318 ms, min 19.105 ms, max 39.142 ms over 100 runs (deserialization excluded)
+prove: median 373.85 ms, min 352.08 ms over 5 reps (trace gen median 0.94 ms)
+	User time (seconds): 51.33
+	System time (seconds): 1.14
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.25
+	Maximum resident set size (kbytes): 18216
+=================== build=generic hash=p2wide log_blowup=3 queries=97 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 34.71 ms
+rep 0: witness 0.70 ms, trace 1.94 ms, prove (incl. trace) 387.43 ms
+rep 1: witness 0.36 ms, trace 0.93 ms, prove (incl. trace) 1271.38 ms
+rep 2: witness 0.37 ms, trace 0.78 ms, prove (incl. trace) 1576.95 ms
+rep 3: witness 0.34 ms, trace 0.89 ms, prove (incl. trace) 2672.37 ms
+rep 4: witness 0.35 ms, trace 0.90 ms, prove (incl. trace) 13057.01 ms
+proof size (bincode): 213377 bytes
+proof size (stwo size_estimate): 208268 bytes
+  breakdown: oods_samples 7888 | queries_values 115140 | fri_samples 5552 | fri_decommitments 24120 | trace_decommitments 55520
+sampled (column, point) pairs: 493
+verify: median 20.115 ms, min 19.179 ms, max 21.628 ms over 100 runs (deserialization excluded)
+prove: median 1576.95 ms, min 387.43 ms over 5 reps (trace gen median 0.90 ms)
+	User time (seconds): 21.00
+	System time (seconds): 0.03
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:21.05
+	Maximum resident set size (kbytes): 10964
+=================== build=generic hash=p2wide log_blowup=4 queries=87 pow=24 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 8.13 ms
+rep 0: witness 0.69 ms, trace 2.00 ms, prove (incl. trace) 417.50 ms
+rep 1: witness 0.37 ms, trace 0.92 ms, prove (incl. trace) 348.42 ms
+rep 2: witness 0.38 ms, trace 0.94 ms, prove (incl. trace) 384.51 ms
+rep 3: witness 0.38 ms, trace 1.06 ms, prove (incl. trace) 375.86 ms
+rep 4: witness 0.44 ms, trace 1.18 ms, prove (incl. trace) 366.32 ms
+proof size (bincode): 223505 bytes
+proof size (stwo size_estimate): 218396 bytes
+  breakdown: oods_samples 7888 | queries_values 103020 | fri_samples 6480 | fri_decommitments 36160 | trace_decommitments 64800
+sampled (column, point) pairs: 493
+verify: median 20.871 ms, min 18.892 ms, max 26.698 ms over 100 runs (deserialization excluded)
+prove: median 375.86 ms, min 348.42 ms over 5 reps (trace gen median 1.06 ms)
+	User time (seconds): 44.75
+	System time (seconds): 1.33
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.06
+	Maximum resident set size (kbytes): 25796
+=================== build=generic hash=p2wide log_blowup=4 queries=87 pow=24 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 4 queries 87 pow_bits 24 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 66.64 ms
+rep 0: witness 0.77 ms, trace 1.87 ms, prove (incl. trace) 1940.97 ms
+rep 1: witness 0.33 ms, trace 0.84 ms, prove (incl. trace) 2626.99 ms
+rep 2: witness 0.39 ms, trace 0.90 ms, prove (incl. trace) 2595.79 ms
+rep 3: witness 0.33 ms, trace 0.75 ms, prove (incl. trace) 2950.83 ms
+rep 4: witness 0.36 ms, trace 0.99 ms, prove (incl. trace) 3275.96 ms
+proof size (bincode): 223505 bytes
+proof size (stwo size_estimate): 218396 bytes
+  breakdown: oods_samples 7888 | queries_values 103020 | fri_samples 6480 | fri_decommitments 36160 | trace_decommitments 64800
+sampled (column, point) pairs: 493
+verify: median 21.454 ms, min 19.231 ms, max 26.766 ms over 100 runs (deserialization excluded)
+prove: median 2626.99 ms, min 1940.97 ms over 5 reps (trace gen median 0.90 ms)
+	User time (seconds): 15.54
+	System time (seconds): 0.06
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:15.62
+	Maximum resident set size (kbytes): 17020
+=================== build=generic hash=p2wide log_blowup=3 queries=107 pow=16 threads=0
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash p2wide threads 36 real_inputs 2
+setup (preprocessed commitment): 5.50 ms
+rep 0: witness 0.68 ms, trace 1.99 ms, prove (incl. trace) 135.57 ms
+rep 1: witness 0.42 ms, trace 1.14 ms, prove (incl. trace) 140.78 ms
+rep 2: witness 0.60 ms, trace 1.49 ms, prove (incl. trace) 137.23 ms
+rep 3: witness 0.60 ms, trace 1.44 ms, prove (incl. trace) 113.24 ms
+rep 4: witness 0.68 ms, trace 1.62 ms, prove (incl. trace) 128.40 ms
+proof size (bincode): 231889 bytes
+proof size (stwo size_estimate): 226780 bytes
+  breakdown: oods_samples 7888 | queries_values 124836 | fri_samples 6208 | fri_decommitments 25720 | trace_decommitments 62080
+sampled (column, point) pairs: 493
+verify: median 22.178 ms, min 20.778 ms, max 43.039 ms over 100 runs (deserialization excluded)
+prove: median 135.57 ms, min 113.24 ms over 5 reps (trace gen median 1.49 ms)
+	User time (seconds): 12.07
+	System time (seconds): 1.28
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.00
+	Maximum resident set size (kbytes): 18296
+=================== build=generic hash=p2wide log_blowup=3 queries=107 pow=16 threads=1
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 107 pow_bits 16 log_last_layer 0 fold_step 1 hash p2wide threads 1 real_inputs 2
+setup (preprocessed commitment): 35.27 ms
+rep 0: witness 0.79 ms, trace 1.89 ms, prove (incl. trace) 302.02 ms
+rep 1: witness 0.65 ms, trace 1.67 ms, prove (incl. trace) 260.53 ms
+rep 2: witness 0.64 ms, trace 1.60 ms, prove (incl. trace) 257.34 ms
+rep 3: witness 0.65 ms, trace 1.65 ms, prove (incl. trace) 241.68 ms
+rep 4: witness 0.67 ms, trace 1.64 ms, prove (incl. trace) 244.75 ms
+proof size (bincode): 231889 bytes
+proof size (stwo size_estimate): 226780 bytes
+  breakdown: oods_samples 7888 | queries_values 124836 | fri_samples 6208 | fri_decommitments 25720 | trace_decommitments 62080
+sampled (column, point) pairs: 493
+verify: median 22.398 ms, min 21.086 ms, max 41.229 ms over 100 runs (deserialization excluded)
+prove: median 257.34 ms, min 241.68 ms over 5 reps (trace gen median 1.65 ms)
+	User time (seconds): 3.60
+	System time (seconds): 0.06
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:03.67
+	Maximum resident set size (kbytes): 11368
+== deterministic proving cost (pow 0, 10 reps)
+=================== POW0 build=native hash=blake2s log_blowup=2 queries=121 pow=0 threads=0
+verify: median 4.901 ms, min 4.845 ms, max 5.820 ms over 20 runs (deserialization excluded)
+prove: median 39.28 ms, min 36.82 ms over 10 reps (trace gen median 1.19 ms)
+max RSS 15520 KB
+=================== POW0 build=native hash=blake2s log_blowup=2 queries=121 pow=0 threads=1
+verify: median 5.117 ms, min 4.932 ms, max 8.822 ms over 20 runs (deserialization excluded)
+prove: median 36.06 ms, min 35.02 ms over 10 reps (trace gen median 1.46 ms)
+max RSS 8024 KB
+=================== POW0 build=native hash=blake2s log_blowup=3 queries=97 pow=0 threads=0
+verify: median 5.221 ms, min 4.976 ms, max 6.529 ms over 20 runs (deserialization excluded)
+prove: median 42.53 ms, min 40.20 ms over 10 reps (trace gen median 1.21 ms)
+max RSS 20688 KB
+=================== POW0 build=native hash=blake2s log_blowup=3 queries=97 pow=0 threads=1
+verify: median 5.169 ms, min 4.962 ms, max 9.989 ms over 20 runs (deserialization excluded)
+prove: median 55.29 ms, min 51.81 ms over 10 reps (trace gen median 1.35 ms)
+max RSS 11136 KB
+=================== POW0 build=native hash=blake2s log_blowup=4 queries=87 pow=0 threads=0
+verify: median 5.447 ms, min 5.067 ms, max 8.710 ms over 20 runs (deserialization excluded)
+prove: median 50.48 ms, min 46.94 ms over 10 reps (trace gen median 0.89 ms)
+max RSS 26008 KB
+=================== POW0 build=native hash=blake2s log_blowup=4 queries=87 pow=0 threads=1
+verify: median 5.304 ms, min 5.018 ms, max 6.121 ms over 20 runs (deserialization excluded)
+prove: median 82.23 ms, min 79.87 ms over 10 reps (trace gen median 1.41 ms)
+max RSS 16776 KB
+=================== POW0 build=native hash=blake2s log_blowup=3 queries=107 pow=0 threads=0
+verify: median 5.215 ms, min 5.179 ms, max 5.508 ms over 20 runs (deserialization excluded)
+prove: median 42.31 ms, min 38.69 ms over 10 reps (trace gen median 1.02 ms)
+max RSS 19840 KB
+=================== POW0 build=native hash=blake2s log_blowup=3 queries=107 pow=0 threads=1
+verify: median 5.219 ms, min 5.167 ms, max 5.492 ms over 20 runs (deserialization excluded)
+prove: median 51.83 ms, min 51.60 ms over 10 reps (trace gen median 1.06 ms)
+max RSS 11060 KB
+=================== POW0 build=native hash=p2wide log_blowup=2 queries=121 pow=0 threads=0
+verify: median 21.585 ms, min 21.461 ms, max 22.084 ms over 20 runs (deserialization excluded)
+prove: median 44.71 ms, min 41.66 ms over 10 reps (trace gen median 1.42 ms)
+max RSS 16424 KB
+=================== POW0 build=native hash=p2wide log_blowup=2 queries=121 pow=0 threads=1
+verify: median 22.137 ms, min 21.861 ms, max 38.440 ms over 20 runs (deserialization excluded)
+prove: median 115.55 ms, min 114.57 ms over 10 reps (trace gen median 1.42 ms)
+max RSS 7760 KB
+=================== POW0 build=native hash=p2wide log_blowup=3 queries=97 pow=0 threads=0
+verify: median 21.555 ms, min 21.440 ms, max 26.995 ms over 20 runs (deserialization excluded)
+prove: median 49.09 ms, min 43.93 ms over 10 reps (trace gen median 1.29 ms)
+max RSS 20100 KB
+=================== POW0 build=native hash=p2wide log_blowup=3 queries=97 pow=0 threads=1
+verify: median 21.980 ms, min 21.861 ms, max 38.095 ms over 20 runs (deserialization excluded)
+prove: median 221.10 ms, min 217.29 ms over 10 reps (trace gen median 1.45 ms)
+max RSS 10940 KB
+=================== POW0 build=native hash=p2wide log_blowup=4 queries=87 pow=0 threads=0
+verify: median 23.372 ms, min 20.661 ms, max 24.162 ms over 20 runs (deserialization excluded)
+prove: median 54.84 ms, min 51.94 ms over 10 reps (trace gen median 0.93 ms)
+max RSS 27592 KB
+=================== POW0 build=native hash=p2wide log_blowup=4 queries=87 pow=0 threads=1
+verify: median 23.477 ms, min 22.807 ms, max 40.542 ms over 20 runs (deserialization excluded)
+prove: median 422.76 ms, min 409.25 ms over 10 reps (trace gen median 1.44 ms)
+max RSS 16508 KB
+=================== POW0 build=native hash=p2wide log_blowup=3 queries=107 pow=0 threads=0
+verify: median 23.917 ms, min 23.722 ms, max 24.191 ms over 20 runs (deserialization excluded)
+prove: median 46.92 ms, min 40.44 ms over 10 reps (trace gen median 0.94 ms)
+max RSS 17968 KB
+=================== POW0 build=native hash=p2wide log_blowup=3 queries=107 pow=0 threads=1
+verify: median 24.757 ms, min 24.298 ms, max 43.766 ms over 20 runs (deserialization excluded)
+prove: median 216.00 ms, min 213.60 ms over 10 reps (trace gen median 1.44 ms)
+max RSS 10980 KB
+== grinding cost: mean prove time with pow 24 over 30 reps (geometric PoW => use the mean)
+=================== GRIND build=native hash=blake2s log_blowup=3 queries=97 pow=24 threads=0
+mean prove (incl. pow 24) 218.1 ms over 30 reps
+=================== GRIND build=native hash=blake2s log_blowup=3 queries=97 pow=24 threads=1
+mean prove (incl. pow 24) 1363.9 ms over 30 reps
+== dummy-input variant (one real input), native, blake2s, set 3:97:24
+AIR: 615 constraints (incl. 2 LogUp), max constraint degree 3, mask points: 450 (main), max per column 7
+stwo-tx: 2->2 tx AIR, 2^8 rows, 264 main + 23 preprocessed + 8 interaction columns
+config: log_blowup 3 queries 97 pow_bits 24 log_last_layer 0 fold_step 1 hash blake2s threads 1 real_inputs 1
+setup (preprocessed commitment): 3.34 ms
+rep 0: witness 0.35 ms, trace 1.67 ms, prove (incl. trace) 1211.57 ms
+rep 1: witness 0.19 ms, trace 0.64 ms, prove (incl. trace) 1277.42 ms
+rep 2: witness 0.18 ms, trace 0.93 ms, prove (incl. trace) 494.05 ms
+proof size (bincode): 198409 bytes
+proof size (stwo size_estimate): 193300 bytes
+  breakdown: oods_samples 7888 | queries_values 115140 | fri_samples 5680 | fri_decommitments 19104 | trace_decommitments 45440
+sampled (column, point) pairs: 493
+verify: median 4.272 ms, min 4.002 ms, max 4.578 ms over 100 runs (deserialization excluded)
+prove: median 1211.57 ms, min 494.05 ms over 3 reps (trace gen median 0.93 ms)
+BENCH DONE
+EXIT 0

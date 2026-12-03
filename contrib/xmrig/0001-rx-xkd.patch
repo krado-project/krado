@@ -1,0 +1,386 @@
+Subject: [PATCH] Add RandomX algorithm rx/xkd (krado)
+
+Adds the algorithm "rx/xkd" (alias "randomx/xkd", id 0x72151262) to xmrig v6.26.0:
+
+* RandomX configuration: the RandomX v2 configuration of rx/2 (RandomX_ConfigurationMoneroV2:
+  program size 384, Tweak_V2_CFROUND, Tweak_V2_AES, Tweak_V2_PREFETCH and Tweak_V2_COMMITMENT)
+  with only ArgonSalt = "kradoRX\x01" (8 bytes). As for rx/2, the value compared with the target
+  and submitted as "result" is the commitment Blake2b-256(blob || hash), and the RandomX v2 hash
+  is submitted as "commitment" (JobResult).
+* Nonce: the blob is the krado block header (variable length, 183-186 bytes); its last 8
+  bytes are the header nonce. The miner writes its 4-byte nonce at blob_size - 8 and leaves the
+  last 4 bytes (the pool's per-job extra nonce) unchanged.
+* Fast mode only: in xmrig v6.26.0 only the fast-mode JIT implements RandomX v2 (the light-mode
+  JIT and the interpreter keep the v1 data flow and compute wrong v2 hashes), so rx/xkd always
+  uses a dataset ("auto" never falls back to light mode) and refuses "mode": "light".
+* Self-test: before the first rx/xkd dataset is built, two RandomX v2 hashes and their
+  commitments from the krado test vectors (crates/kd-pow/tests/vectors.json) are computed with a
+  fast-mode VM on a temporary dataset for the test key (about 2 s with all cores, freed before
+  the mining dataset is allocated); on a mismatch rx/xkd mining stays disabled ("rx/xkd
+  self-test FAILED").
+
+CPU backend only (the OpenCL and CUDA backends have no rx/xkd kernels: build with
+-DWITH_OPENCL=OFF -DWITH_CUDA=OFF).
+
+This patch is a derivative work of XMRig and is licensed under GPL-3.0-or-later
+(see contrib/xmrig/LICENSE-NOTE.md).
+
+Apply to xmrig v6.26.0 (commit b2ca72480c58d197e18c885d9fc1a0c8d517e60a) with
+`git apply 0001-rx-xkd.patch` or `patch -p1 < 0001-rx-xkd.patch`.
+---
+diff --git a/src/base/crypto/Algorithm.cpp b/src/base/crypto/Algorithm.cpp
+index 433697ad..2413bcb5 100644
+--- a/src/base/crypto/Algorithm.cpp
++++ b/src/base/crypto/Algorithm.cpp
+@@ -83,6 +83,7 @@ const char *Algorithm::kRX_ARQ          = "rx/arq";
+ const char *Algorithm::kRX_GRAFT        = "rx/graft";
+ const char *Algorithm::kRX_SFX          = "rx/sfx";
+ const char *Algorithm::kRX_YADA         = "rx/yada";
++const char *Algorithm::kRX_XKD           = "rx/xkd";
+ #endif
+ 
+ #ifdef XMRIG_ALGO_ARGON2
+@@ -150,6 +151,7 @@ static const std::map<uint32_t, const char *> kAlgorithmNames = {
+     ALGO_NAME(RX_GRAFT),
+     ALGO_NAME(RX_SFX),
+     ALGO_NAME(RX_YADA),
++    ALGO_NAME(RX_XKD),
+ #   endif
+ 
+ #   ifdef XMRIG_ALGO_ARGON2
+@@ -267,6 +269,7 @@ static const std::map<const char *, Algorithm::Id, aliasCompare> kAlgorithmAlias
+                                     ALGO_ALIAS(RX_SFX,          "randomsfx"),
+     ALGO_ALIAS_AUTO(RX_YADA),       ALGO_ALIAS(RX_YADA,         "randomx/yada"),
+                                     ALGO_ALIAS(RX_YADA,         "randomyada"),
++    ALGO_ALIAS_AUTO(RX_XKD),         ALGO_ALIAS(RX_XKD,           "randomx/xkd"),
+ #   endif
+ 
+ #   ifdef XMRIG_ALGO_ARGON2
+@@ -354,7 +357,7 @@ std::vector<xmrig::Algorithm> xmrig::Algorithm::all(const std::function<bool(con
+         CN_HEAVY_0, CN_HEAVY_TUBE, CN_HEAVY_XHV,
+         CN_PICO_0, CN_PICO_TLO,
+         CN_UPX2,
+-        RX_0, RX_V2, RX_WOW, RX_ARQ, RX_GRAFT, RX_SFX, RX_YADA,
++        RX_0, RX_V2, RX_WOW, RX_ARQ, RX_GRAFT, RX_SFX, RX_YADA, RX_XKD,
+         AR2_CHUKWA, AR2_CHUKWA_V2, AR2_WRKZ,
+         KAWPOW_RVN,
+         GHOSTRIDER_RTM
+diff --git a/src/base/crypto/Algorithm.h b/src/base/crypto/Algorithm.h
+index 1dc80526..4d7d9246 100644
+--- a/src/base/crypto/Algorithm.h
++++ b/src/base/crypto/Algorithm.h
+@@ -79,6 +79,7 @@ public:
+         RX_GRAFT        = 0x72151267,   // "rx/graft"         RandomGRAFT (Graft).
+         RX_SFX          = 0x72151273,   // "rx/sfx"           RandomSFX (Safex Cash).
+         RX_YADA         = 0x72151279,   // "rx/yada"          RandomYada (YadaCoin).
++        RX_XKD           = 0x72151262,   // "rx/xkd"            RandomX v2 (rx/2, with commitment) with the krado Argon2 salt.
+         AR2_CHUKWA      = 0x61130000,   // "argon2/chukwa"    Argon2id (Chukwa).
+         AR2_CHUKWA_V2   = 0x61140000,   // "argon2/chukwav2"  Argon2id (Chukwa v2).
+         AR2_WRKZ        = 0x61120000,   // "argon2/wrkz"      Argon2id (WRKZ)
+@@ -146,6 +147,7 @@ public:
+     static const char *kRX_GRAFT;
+     static const char *kRX_SFX;
+     static const char *kRX_YADA;
++    static const char *kRX_XKD;
+ #   endif
+ 
+ #   ifdef XMRIG_ALGO_ARGON2
+diff --git a/src/base/net/stratum/Job.cpp b/src/base/net/stratum/Job.cpp
+index c1527610..7bffd2d8 100644
+--- a/src/base/net/stratum/Job.cpp
++++ b/src/base/net/stratum/Job.cpp
+@@ -69,7 +69,8 @@ bool xmrig::Job::setBlob(const char *blob)
+ 
+     size /= 2;
+ 
+-    const size_t minSize = nonceOffset() + nonceSize();
++    // rx/xkd: the nonce offset depends on the blob size (see nonceOffset()), the blob must hold the 8-byte header nonce.
++    const size_t minSize = (algorithm() == Algorithm::RX_XKD) ? kRxXkdHeaderNonceSize : nonceOffset() + nonceSize();
+     if (size < minSize || size >= sizeof(m_blob)) {
+         return false;
+     }
+@@ -78,6 +79,8 @@ bool xmrig::Job::setBlob(const char *blob)
+         return false;
+     }
+ 
++    m_size = size;
++
+     if (readUnaligned(nonce()) != 0 && !m_nicehash) {
+         m_nicehash = true;
+     }
+@@ -87,7 +90,6 @@ bool xmrig::Job::setBlob(const char *blob)
+     memcpy(m_rawBlob, blob, size * 2);
+ #   endif
+ 
+-    m_size = size;
+     return true;
+ }
+ 
+@@ -169,6 +171,13 @@ size_t xmrig::Job::nonceOffset() const
+         return 147;
+     }
+ 
++    // krado: the blob is the block header (variable length, varint fields), its last field is the
++    // 8-byte little-endian header nonce. The miner writes its 4-byte nonce at size - 8 and leaves the last
++    // 4 bytes (the pool's per-job extra nonce) unchanged.
++    if (algorithm() == Algorithm::RX_XKD) {
++        return m_size >= kRxXkdHeaderNonceSize ? m_size - kRxXkdHeaderNonceSize : 0;
++    }
++
+     return 39;
+ }
+ 
+diff --git a/src/base/net/stratum/Job.h b/src/base/net/stratum/Job.h
+index d5967c7a..c475dde8 100644
+--- a/src/base/net/stratum/Job.h
++++ b/src/base/net/stratum/Job.h
+@@ -47,6 +47,7 @@ public:
+     // Round it up to 408 (136*3) for a convenient keccak calculation in OpenCL
+     static constexpr const size_t kMaxBlobSize = 408;
+     static constexpr const size_t kMaxSeedSize = 32;
++    static constexpr const size_t kRxXkdHeaderNonceSize = 8;   // rx/xkd: header nonce, the last 8 bytes of the blob
+ 
+     Job() = default;
+     Job(bool nicehash, const Algorithm &algorithm, const String &clientId);
+diff --git a/src/crypto/randomx/randomx.cpp b/src/crypto/randomx/randomx.cpp
+index 688a2d85..1ddeeb98 100644
+--- a/src/crypto/randomx/randomx.cpp
++++ b/src/crypto/randomx/randomx.cpp
+@@ -120,6 +120,22 @@ RandomX_ConfigurationYada::RandomX_ConfigurationYada()
+ 	ArgonIterations = 4;
+ }
+ 
++// krado (rx/xkd): the RandomX v2 configuration of rx/2 (RandomX_ConfigurationMoneroV2 above:
++// program size 384 and all four v2 tweaks, including the commitment as the value compared with
++// the target) with only the Argon2d salt changed: the 8 bytes "kradoRX" 0x01 (no NUL inside, so
++// the strlen() salt length used by dataset.cpp is correct). Every other parameter stays at the
++// base values below; do not change them.
++RandomX_ConfigurationKrado::RandomX_ConfigurationKrado()
++{
++	ArgonSalt = "kradoRX\x01";
++	ProgramSize = 384;
++
++	Tweak_V2_CFROUND = 1;
++	Tweak_V2_AES = 1;
++	Tweak_V2_PREFETCH = 1;
++	Tweak_V2_COMMITMENT = 1;
++}
++
+ RandomX_ConfigurationBase::RandomX_ConfigurationBase()
+ 	: ArgonIterations(3)
+ 	, ArgonLanes(1)
+@@ -388,6 +404,7 @@ RandomX_ConfigurationArqma RandomX_ArqmaConfig;
+ RandomX_ConfigurationGraft RandomX_GraftConfig;
+ RandomX_ConfigurationSafex RandomX_SafexConfig;
+ RandomX_ConfigurationYada RandomX_YadaConfig;
++RandomX_ConfigurationKrado RandomX_KradoConfig;
+ 
+ alignas(64) RandomX_ConfigurationBase RandomX_CurrentConfig;
+ 
+diff --git a/src/crypto/randomx/randomx.h b/src/crypto/randomx/randomx.h
+index 51998e29..890ff972 100644
+--- a/src/crypto/randomx/randomx.h
++++ b/src/crypto/randomx/randomx.h
+@@ -154,6 +154,7 @@ struct RandomX_ConfigurationArqma : public RandomX_ConfigurationBase { RandomX_C
+ struct RandomX_ConfigurationGraft : public RandomX_ConfigurationBase { RandomX_ConfigurationGraft(); };
+ struct RandomX_ConfigurationSafex : public RandomX_ConfigurationBase { RandomX_ConfigurationSafex(); };
+ struct RandomX_ConfigurationYada : public RandomX_ConfigurationBase { RandomX_ConfigurationYada(); };
++struct RandomX_ConfigurationKrado : public RandomX_ConfigurationBase { RandomX_ConfigurationKrado(); };
+ 
+ extern RandomX_ConfigurationMonero RandomX_MoneroConfig;
+ extern RandomX_ConfigurationMoneroV2 RandomX_MoneroConfigV2;
+@@ -162,6 +163,7 @@ extern RandomX_ConfigurationArqma RandomX_ArqmaConfig;
+ extern RandomX_ConfigurationGraft RandomX_GraftConfig;
+ extern RandomX_ConfigurationSafex RandomX_SafexConfig;
+ extern RandomX_ConfigurationYada RandomX_YadaConfig;
++extern RandomX_ConfigurationKrado RandomX_KradoConfig;
+ 
+ extern RandomX_ConfigurationBase RandomX_CurrentConfig;
+ 
+diff --git a/src/crypto/rx/Rx.cpp b/src/crypto/rx/Rx.cpp
+index 1d9fa293..26bbca11 100644
+--- a/src/crypto/rx/Rx.cpp
++++ b/src/crypto/rx/Rx.cpp
+@@ -21,12 +21,27 @@
+ #include "backend/cpu/Cpu.h"
+ #include "backend/cpu/CpuConfig.h"
+ #include "backend/cpu/CpuThreads.h"
++#include "crypto/rx/RxAlgo.h"
++#include "crypto/rx/RxCache.h"
+ #include "crypto/rx/RxConfig.h"
++#include "crypto/rx/RxDataset.h"
+ #include "crypto/rx/RxQueue.h"
++#include "crypto/rx/RxVm.h"
++#include "crypto/common/Assembly.h"
++#include "crypto/common/VirtualMemory.h"
++#include "base/crypto/Algorithm.h"
++#include "base/io/log/Log.h"
++#include "base/io/log/Tags.h"
++#include "base/tools/Buffer.h"
++#include "base/tools/Chrono.h"
+ #include "crypto/randomx/randomx.h"
+ #include "crypto/randomx/aes_hash.hpp"
+ 
+ 
++#include <cinttypes>
++#include <cstring>
++
++
+ #ifdef XMRIG_FEATURE_MSR
+ #   include "crypto/rx/RxFix.h"
+ #   include "crypto/rx/RxMsr.h"
+@@ -41,6 +56,89 @@ class RxPrivate;
+ 
+ static bool osInitialized   = false;
+ static RxPrivate *d_ptr     = nullptr;
++static int rxXkdSelfTest     = 0;    // rx/xkd self-test: 0 not run, 1 passed, -1 failed
++
++
++// rx/xkd self-test: hashes two test vectors of the krado project (crates/kd-pow/tests/vectors.json,
++// computed with the reference RandomX library at master a901d5b (v2.0.1 plus later fixes) with
++// RANDOMX_FLAG_V2 and RANDOMX_ARGON_SALT "kradoRX\x01") with a fast-mode VM built like the mining
++// VMs (same dataset initialization and JIT/AES/Blake2b selection), and checks both the RandomX v2
++// hash and the commitment (the proof-of-work value compared with the target). Fast mode, because
++// in xmrig v6.26.0 only the fast-mode JIT implements RandomX v2: its light-mode JIT and its
++// interpreter compute RandomX v1 data flow with the v2 configuration (wrong hashes), so rx/xkd
++// never mines in light mode (see Rx::init). It runs once, before the first rx/xkd dataset is
++// initialized (a temporary 2 GiB dataset for the test key, freed before the mining dataset is
++// allocated); on a mismatch rx/xkd mining stays disabled.
++static bool rxXkdVerify(bool softAes, uint32_t threads, int priority)
++{
++    static const uint8_t seed[32] = {
++        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
++        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
++    };
++
++    static const uint8_t expected[2][32] = {
++        {   // RandomX v2 hash of the bytes 0x00..0x4f (80 bytes)
++            0x7b, 0x98, 0x0c, 0x7a, 0x53, 0xa0, 0xc1, 0x3f, 0xff, 0x5c, 0x6c, 0xd8, 0x95, 0x72, 0x37, 0xdc,
++            0xb9, 0xf0, 0x50, 0x9d, 0xfe, 0xdb, 0x99, 0x69, 0x38, 0xed, 0xa1, 0x69, 0xdb, 0xfb, 0xa8, 0xaa
++        },
++        {   // RandomX v2 hash of the single byte 0xff
++            0x10, 0xb8, 0x4a, 0x7d, 0x58, 0xb7, 0xec, 0x8c, 0x09, 0xd7, 0x52, 0x1e, 0x82, 0xf3, 0x42, 0x67,
++            0x39, 0x0b, 0xb7, 0xd8, 0x5b, 0xcc, 0x70, 0x71, 0x66, 0xd5, 0x59, 0xa2, 0xb1, 0x85, 0x47, 0xd9
++        }
++    };
++
++    static const uint8_t expectedCommitment[2][32] = {
++        {   // commitment Blake2b-256(input || hash) of the bytes 0x00..0x4f
++            0xc3, 0xc7, 0x6a, 0x33, 0x6d, 0xee, 0x58, 0xc2, 0xf4, 0xe6, 0xff, 0x6a, 0x47, 0xc1, 0x61, 0xfd,
++            0xc1, 0xa8, 0xc2, 0x52, 0x5f, 0x46, 0x19, 0xee, 0xc1, 0x5d, 0x0e, 0x45, 0xae, 0xc4, 0x90, 0xaa
++        },
++        {   // commitment of the single byte 0xff
++            0xfa, 0xf6, 0x83, 0x43, 0xcd, 0xa2, 0x77, 0xb6, 0x16, 0x83, 0x45, 0xfa, 0xfe, 0x16, 0x1f, 0xab,
++            0xfc, 0xb1, 0xc5, 0xb6, 0x77, 0xef, 0xf0, 0x4b, 0x08, 0x10, 0x63, 0xca, 0xff, 0x9f, 0x6c, 0x76
++        }
++    };
++
++    uint8_t input[80];
++    for (size_t i = 0; i < sizeof(input); ++i) {
++        input[i] = static_cast<uint8_t>(i);
++    }
++
++    const uint8_t ff = 0xff;
++
++    RxAlgo::apply(Algorithm::RX_XKD);
++
++    RxDataset dataset(false, false, true, RxConfig::FastMode, 0);
++    if (!dataset.get() || !dataset.cache() || !dataset.cache()->get()) {
++        return false;
++    }
++
++    if (!dataset.init(Buffer(seed, seed + sizeof(seed)), threads, priority)) {
++        return false;
++    }
++
++    VirtualMemory scratchpad(Algorithm::l3(Algorithm::RX_XKD), false, false, false);
++
++    if (!scratchpad.scratchpad()) {
++        return false;
++    }
++
++    randomx_vm *vm = RxVm::create(&dataset, scratchpad.scratchpad(), softAes, Assembly::AUTO, 0);
++    if (!vm) {
++        return false;
++    }
++
++    uint8_t hash[2][32] = {};
++    uint8_t commitment[2][32] = {};
++    randomx_calculate_hash(vm, input, sizeof(input), hash[0]);
++    randomx_calculate_hash(vm, &ff, 1, hash[1]);
++    RxVm::destroy(vm);
++
++    randomx_calculate_commitment(input, sizeof(input), hash[0], commitment[0]);
++    randomx_calculate_commitment(&ff, 1, hash[1], commitment[1]);
++
++    return RandomX_CurrentConfig.Tweak_V2_COMMITMENT && memcmp(hash, expected, sizeof(hash)) == 0 &&
++           memcmp(commitment, expectedCommitment, sizeof(commitment)) == 0;
++}
+ 
+ 
+ class RxPrivate
+@@ -160,11 +258,36 @@ bool xmrig::Rx::init(const T &seed, const RxConfig &config, const CpuConfig &cpu
+         osInitialized = true;
+     }
+ 
++    if (seed.algorithm() == Algorithm::RX_XKD) {
++        if (config.mode() == RxConfig::LightMode) {
++            LOG_ERR("%s" RED_BOLD("rx/xkd needs RandomX fast mode: xmrig's light mode does not implement RandomX v2, rx/xkd mining disabled"), Tags::randomx());
++            return false;
++        }
++
++        if (rxXkdSelfTest == 0) {
++            const uint64_t ts = Chrono::steadyMSecs();
++            rxXkdSelfTest      = rxXkdVerify(!cpu.isHwAES(), config.threads(cpu.limit()), cpu.priority()) ? 1 : -1;
++
++            if (rxXkdSelfTest > 0) {
++                LOG_INFO("%s" GREEN_BOLD("rx/xkd self-test passed") BLACK_BOLD(" (%" PRIu64 " ms)"), Tags::randomx(), Chrono::steadyMSecs() - ts);
++            }
++            else {
++                LOG_ERR("%s" RED_BOLD("rx/xkd self-test FAILED: hashes differ from the krado test vectors (or no memory for the test dataset), rx/xkd mining disabled"), Tags::randomx());
++            }
++        }
++
++        if (rxXkdSelfTest < 0) {
++            return false;
++        }
++    }
++
+     if (isReady(seed)) {
+         return true;
+     }
+ 
+-    d_ptr->queue.enqueue(seed, config.nodeset(), config.threads(cpu.limit()), cpu.isHugePages(), config.isOneGbPages(), config.mode(), cpu.priority());
++    // rx/xkd: always fast mode (never the light-mode fallback of "auto", see rxXkdVerify).
++    const RxConfig::Mode mode = (seed.algorithm() == Algorithm::RX_XKD) ? RxConfig::FastMode : config.mode();
++    d_ptr->queue.enqueue(seed, config.nodeset(), config.threads(cpu.limit()), cpu.isHugePages(), config.isOneGbPages(), mode, cpu.priority());
+ 
+     return false;
+ }
+diff --git a/src/crypto/rx/RxAlgo.cpp b/src/crypto/rx/RxAlgo.cpp
+index cd526283..1ceeb8cb 100644
+--- a/src/crypto/rx/RxAlgo.cpp
++++ b/src/crypto/rx/RxAlgo.cpp
+@@ -50,6 +50,9 @@ const RandomX_ConfigurationBase *xmrig::RxAlgo::base(Algorithm::Id algorithm)
+     case Algorithm::RX_YADA:
+         return &RandomX_YadaConfig;
+ 
++    case Algorithm::RX_XKD:
++        return &RandomX_KradoConfig;
++
+     default:
+         break;
+     }
+diff --git a/src/net/JobResult.h b/src/net/JobResult.h
+index 2f54d8be..7a01c0d4 100644
+--- a/src/net/JobResult.h
++++ b/src/net/JobResult.h
+@@ -65,7 +65,7 @@ public:
+         }
+ 
+         if (extra_data) {
+-            if (algorithm == Algorithm::RX_V2) {
++            if (algorithm == Algorithm::RX_V2 || algorithm == Algorithm::RX_XKD) {   // rx/xkd: RandomX v2 commitment, as rx/2
+                 m_hasCommitment = true;
+                 memcpy(m_extraData, extra_data, RANDOMX_HASH_SIZE);
+             }

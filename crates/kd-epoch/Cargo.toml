@@ -1,0 +1,59 @@
+[package]
+name = "kd-epoch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Epoch circuits (spec 04 §4.5): transition tree T_E over the item stream and the cyclic chain proof C_E"
+
+[features]
+default = ["parallel"]
+# Multithreaded proving (rayon inside Plonky3 and Plonky3-recursion).
+parallel = [
+    "p3-maybe-rayon/parallel",
+    "p3-circuit/parallel",
+    "p3-circuit-prover/parallel",
+    "p3-recursion/parallel",
+    "kd-circuit/parallel",
+]
+
+[dependencies]
+# Global allocator of the release programs (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-circuit = { path = "../kd-circuit", default-features = false }
+kd-consensus = { path = "../kd-consensus" }
+kd-core = { path = "../kd-core" }
+kd-crypto = { path = "../kd-crypto" }
+p3-air.workspace = true
+p3-batch-stark.workspace = true
+p3-challenger.workspace = true
+p3-circuit.workspace = true
+p3-circuit-prover.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-koala-bear.workspace = true
+p3-lookup.workspace = true
+p3-matrix.workspace = true
+p3-maybe-rayon.workspace = true
+p3-merkle-tree.workspace = true
+p3-recursion.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+rand.workspace = true
+rayon = "=1.12.0"
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Differential test of packing v1 against the aggregator overlay's copy (non-consensus).
+kd-agg-net = { path = "../kd-agg-net" }
+hex.workspace = true
+# The vendored Poseidon1 table's constants are compared with `π`'s (tests/patches.rs).
+p3-poseidon1-circuit-air.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

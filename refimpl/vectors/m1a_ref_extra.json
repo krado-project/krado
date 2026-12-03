@@ -1,0 +1,529 @@
+{
+ "canonical": [
+  {
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2130706433,
+   "canonical": true
+  },
+  {
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2130706433,
+   "canonical": true
+  },
+  {
+   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "p": 2147483647,
+   "canonical": false
+  },
+  {
+   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
+   "p": 2130706433,
+   "canonical": true
+  },
+  {
+   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000",
+   "p": 2147483647,
+   "canonical": false
+  },
+  {
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000100007f",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000100007f",
+   "p": 2147483647,
+   "canonical": true
+  },
+  {
+   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
+   "p": 2130706433,
+   "canonical": false
+  },
+  {
+   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
+   "p": 2147483647,
+   "canonical": true
+  }
+ ],
+ "varint_invalid_exact_hex": [
+  "0000",
+  "0100",
+  "ac0200",
+  "ffffffffffffffffff0100"
+ ],
+ "seed_features": [
+  {
+   "entropy_hex": "e667c0088ea6dc6609720001dec535fae5629d96914b17c5bb0d8f2f04a1",
+   "birthday": 3,
+   "features": 1,
+   "words": [
+    "toy",
+    "dignity",
+    "acquire",
+    "bubble",
+    "horse",
+    "credit",
+    "chair",
+    "divorce",
+    "achieve",
+    "wage",
+    "estate",
+    "volume",
+    "file",
+    "excite",
+    "fog",
+    "city",
+    "blind",
+    "column",
+    "sell",
+    "bundle",
+    "utility",
+    "explain",
+    "add",
+    "basic"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "ab32aaaffd6299e70485a0ed159965c4a694dd8990a8ccb29bf670b508cb",
+   "birthday": 3,
+   "features": 2,
+   "words": [
+    "private",
+    "next",
+    "program",
+    "width",
+    "civil",
+    "vicious",
+    "bamboo",
+    "reduce",
+    "unfair",
+    "proud",
+    "floor",
+    "matter",
+    "harsh",
+    "human",
+    "chaos",
+    "bench",
+    "smile",
+    "network",
+    "work",
+    "thumb",
+    "explain",
+    "grain",
+    "addict",
+    "yard"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "daf9e0200094f1cfaa0ef48787d3ef1bd99f9b0290190a8866e340968c26",
+   "birthday": 3,
+   "features": 3,
+   "words": [
+    "sustain",
+    "someone",
+    "amount",
+    "abuse",
+    "excuse",
+    "treat",
+    "popular",
+    "teach",
+    "maple",
+    "direct",
+    "wink",
+    "dash",
+    "okay",
+    "snow",
+    "apart",
+    "add",
+    "appear",
+    "drip",
+    "rhythm",
+    "license",
+    "hand",
+    "basic",
+    "address",
+    "unfold"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "b6f54df084ebc5683a6011e0067b0788c2d3c3317d8228be724707c415c5",
+   "birthday": 3,
+   "features": 4,
+   "words": [
+    "report",
+    "price",
+    "label",
+    "antenna",
+    "rough",
+    "reduce",
+    "trumpet",
+    "acquire",
+    "theme",
+    "critic",
+    "sea",
+    "bag",
+    "coffee",
+    "thunder",
+    "shine",
+    "raccoon",
+    "chunk",
+    "vicious",
+    "mushroom",
+    "auto",
+    "donor",
+    "tip",
+    "adjust",
+    "pistol"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "3b15294945064049a4db0009269425fd58bb0608934e58ca583295e27b7d",
+   "birthday": 3,
+   "features": 5,
+   "words": [
+    "deposit",
+    "power",
+    "false",
+    "meat",
+    "goat",
+    "cave",
+    "nature",
+    "gas",
+    "ankle",
+    "cruise",
+    "annual",
+    "wide",
+    "merry",
+    "loan",
+    "car",
+    "hawk",
+    "flee",
+    "fan",
+    "arrow",
+    "cloth",
+    "chicken",
+    "salon",
+    "admit",
+    "rich"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "ff9877c4564442d05fcca5fedd587f33296d32cd8e6e6b7f98201289b169",
+   "birthday": 3,
+   "features": 6,
+   "words": [
+    "zebra",
+    "senior",
+    "valve",
+    "prosper",
+    "during",
+    "habit",
+    "left",
+    "net",
+    "yard",
+    "turn",
+    "cabin",
+    "green",
+    "nothing",
+    "offer",
+    "curtain",
+    "soccer",
+    "hidden",
+    "wolf",
+    "amount",
+    "celery",
+    "only",
+    "region",
+    "adult",
+    "feature"
+   ],
+   "decode_error": "UnsupportedVersion"
+  },
+  {
+   "entropy_hex": "6b7f62f20b67bcc3b9c592ced829dc44900a0ef099cc11748853d8c61619",
+   "birthday": 3,
+   "features": 7,
+   "words": [
+    "hidden",
+    "wild",
+    "route",
+    "bitter",
+    "knock",
+    "gift",
+    "train",
+    "rather",
+    "solution",
+    "scout",
+    "jacket",
+    "matrix",
+    "absent",
+    "alter",
+    "second",
+    "define",
+    "badge",
+    "picture",
+    "belt",
+    "ranch",
+    "gesture",
+    "arrive",
+    "advance",
+    "rose"
+   ],
+   "decode_error": "UnsupportedVersion"
+  }
+ ],
+ "seed_invalid": [
+  {
+   "words": [
+    "grit",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha",
+    "wool"
+   ],
+   "reason": "checksum"
+  },
+  {
+   "words": [
+    "grit",
+    "eager",
+    "round",
+    "host",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha",
+    "wood"
+   ],
+   "reason": "checksum"
+  },
+  {
+   "words": [
+    "grit",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha"
+   ],
+   "reason": "23 words"
+  },
+  {
+   "words": [
+    "grit",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha",
+    "wood",
+    "grit"
+   ],
+   "reason": "25 words"
+  },
+  {
+   "words": [
+    "GRIT",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha",
+    "wood"
+   ],
+   "reason": "upper-case word"
+  },
+  {
+   "words": [
+    "notaword",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "arrive",
+    "alpha",
+    "wood"
+   ],
+   "reason": "unknown word"
+  }
+ ],
+ "f4jumble_below_address_threshold": [
+  {
+   "in_hex": "8e9901dbc2812e0a9a3c1749b2cb436b9122c2b5f1123c7e534bb30a6a4be8384028844c0c67",
+   "out_hex": "6a6b1fa80801b7a488dc33c166d0fb2671ef63e54baea2b842f84c814feea563343294748a4d"
+  },
+  {
+   "in_hex": "81edb7d5184a6015a3427e6e1926d8706bed8ed794dba77e2116253f98c8ceee9726ad26c29768",
+   "out_hex": "991aa23d80257881a6e2ffea50a3061a6caaf6b20b62b42ad69279b190d6d74e42b86423527aa5"
+  },
+  {
+   "in_hex": "06192cb41c491fa8e57dccca7b6ae61672f3df06867e0a96318cb0d0a2a98ffb40d2e30b890f8872b7fe0ad6a35504",
+   "out_hex": "ea0f4d19d90f3ea002f46ed86c98692b3609e3b42dc421b225dc331760e5270ff98154c62e2bc4e5543d551861c20a"
+  }
+ ],
+ "f4jumble_invalid_len": [
+  0,
+  1,
+  37
+ ],
+ "address_valid_uppercase": [
+  {
+   "kind": "deposit",
+   "network": "testnet",
+   "encoded": "KDDT1753QDM6MD6T82X0QNN39RWTUUUTESHXT32N0HVSFEPQQ0603YHLKSC3ZH9X4FVD4H7LE2DRLZ2CH4QYQT729R3HRFNXDDMY2AVDXKHMXW9G502H04LES4PD0UK",
+   "payload_hex": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+  }
+ ]
+}

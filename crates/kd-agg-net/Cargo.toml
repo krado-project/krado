@@ -1,0 +1,27 @@
+[package]
+name = "kd-agg-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Aggregator overlay (non-consensus): canonical epoch work units, claims and exchange of node proofs between kd-aggregator processes (spec 06 §6.10)"
+
+[dependencies]
+kd-consensus = { path = "../kd-consensus" }
+kd-core = { path = "../kd-core" }
+kd-p2p = { path = "../kd-p2p" }
+getrandom.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+# Same pin as kd-crypto (labelled SHA3-256 of the overlay ids).
+sha3 = "=0.12.0"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,32 @@
+[package]
+name = "kd-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The post-quantum TLS profile of krado (P2P and the node RPC), node key fingerprints and pinning"
+
+[features]
+default = []
+# The node side of the RPC TLS (06 §6.11): ML-DSA-65 key files and the self-signed certificate
+# (rcgen). Wallets build without it.
+server = ["dep:rcgen"]
+
+[dependencies]
+# TLS 1.3 only (no `tls12` feature), aws-lc-rs provider: X25519MLKEM768, ML-DSA (06 §6.1, §6.11).
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+# The cryptographic provider behind rustls; SHA-256 of fingerprints, ML-DSA-65 node keys.
+aws-lc-rs = { version = "=1.18.1", default-features = false, features = ["aws-lc-sys"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"], optional = true }
+# The `kdn1…` text form of fingerprints (bech32m, 06 §6.11, D160).
+bech32 = "=0.11.1"
+thiserror.workspace = true
+
+[dev-dependencies]
+kd-tls = { path = ".", features = ["server"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

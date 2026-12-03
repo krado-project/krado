@@ -1,0 +1,46 @@
+[package]
+name = "kd-pow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "RandomX v2 proof of work with the krado configuration (spec 05 §5.5)"
+build = "build.rs"
+links = "randomx"
+
+[features]
+# TEST ONLY: build RandomX with the upstream Argon2 salt "RandomX\x03" instead
+# of the project salt, to check the official upstream test vectors:
+#     cargo test -p kd-pow --features upstream-salt
+# Hashes produced with this feature are NOT valid krado proofs of work.
+# Never enable it from another crate (cargo feature unification would switch
+# the whole build to the upstream salt).
+upstream-salt = []
+
+[dependencies]
+thiserror.workspace = true
+[build-dependencies]
+cmake = "=0.1.58"
+
+[dev-dependencies]
+# The benchmark examples use the release programs' allocator (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-consensus = { path = "../kd-consensus" }
+serde_json.workspace = true
+# Independent Blake2b for the commitment test (tests/project.rs); already in the
+# lock file through `argon2` (docs/dependencies.md).
+blake2 = "=0.11.0"
+# Same as the workspace lints, except that `unsafe_code` is `deny` instead of
+# `forbid`, so that the FFI module and its safe wrapper can opt in with
+# `#[allow(unsafe_code)]`. Every other module stays unsafe-free.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+float_arithmetic = "deny"
+cast_possible_truncation = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

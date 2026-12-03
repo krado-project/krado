@@ -1,0 +1,152 @@
+# ASERT simulation (Q5)
+
+Reference hash rate H = 2^21 / 120 s ≈ 17.5 kH/s; 150 runs per cell (median, p90).
+Half-lives in blocks (× 120 s); the current value is 144 (17 280 s).
+
+## 1. Steady state (20 000 blocks, constant hash rate)
+
+| half-life | mean interval | sd | p99 | > 20 min | sd of log2(difficulty) |
+|---|---|---|---|---|---|
+| 36 (1.2 h) | 120.0 s | 122.1 s | 558 s | 0.011 % | 0.142 (±10.3 %) |
+| 72 (2.4 h) | 120.0 s | 121.5 s | 550 s | 0.011 % | 0.097 (±7.0 %) |
+| 144 (4.8 h) | 120.0 s | 121.3 s | 554 s | 0.011 % | 0.065 (±4.6 %) |
+| 288 (9.6 h) | 120.0 s | 121.1 s | 552 s | 0.011 % | 0.041 (±2.9 %) |
+| 576 (19.2 h) | 119.9 s | 120.9 s | 552 s | 0.011 % | 0.025 (±1.7 %) |
+
+A pure exponential process has sd = 120 s, p99 = 553 s, > 20 min = 0.005 %.
+
+## 2. Hash-rate steps (at t0, after 1 500 blocks at H)
+
+recovery = time from t0 until the difficulty is within ±20 % of the new equilibrium; max gap = longest block interval after t0 (96 h window).
+
+| scenario | half-life | recovery median / p90 | first block after t0 | max gap median / p90 |
+|---|---|---|---|---|
+| ×10 up | 36 | 2.9 h / 3.7 h | 8 s | 17 / 21 min |
+| ×10 up | 72 | 5.7 h / 7.2 h | 8 s | 16 / 20 min |
+| ×10 up | 144 | 11.6 h / 13.8 h | 8 s | 16 / 20 min |
+| ×10 up | 288 | 23.5 h / 26.4 h | 8 s | 15 / 19 min |
+| ×10 up | 576 | 45.6 h / 51.2 h | 8 s | 14 / 19 min |
+| ×10 down (90 % leaves) | 36 | 6.3 h / 7.4 h | 782 s | 37 / 60 min |
+| ×10 down (90 % leaves) | 72 | 12.8 h / 14.3 h | 765 s | 45 / 69 min |
+| ×10 down (90 % leaves) | 144 | 25.7 h / 28.2 h | 779 s | 54 / 79 min |
+| ×10 down (90 % leaves) | 288 | 52.1 h / 55.6 h | 775 s | 65 / 92 min |
+| ×10 down (90 % leaves) | 576 | inf h / inf h | 775 s | 77 / 106 min |
+| big miner leaves (−50 %) | 36 | 2.7 h / 3.8 h | 156 s | 18 / 23 min |
+| big miner leaves (−50 %) | 72 | 5.4 h / 7.2 h | 153 s | 19 / 24 min |
+| big miner leaves (−50 %) | 144 | 10.8 h / 13.2 h | 156 s | 20 / 26 min |
+| big miner leaves (−50 %) | 288 | 22.0 h / 25.0 h | 155 s | 22 / 28 min |
+| big miner leaves (−50 %) | 576 | 43.9 h / 49.2 h | 155 s | 23 / 31 min |
+| ×2 up | 36 | 1.8 h / 2.8 h | 39 s | 17 / 21 min |
+| ×2 up | 72 | 3.7 h / 5.2 h | 38 s | 16 / 21 min |
+| ×2 up | 144 | 7.4 h / 9.7 h | 39 s | 16 / 20 min |
+| ×2 up | 288 | 15.1 h / 18.5 h | 39 s | 16 / 20 min |
+| ×2 up | 576 | 30.4 h / 35.0 h | 39 s | 15 / 19 min |
+
+## 3. Outage: no hash rate for 72 h, then the same hash rate again
+
+| half-life | POW_LIMIT | blocks in first 10 min / 1 h / 6 h / 24 h after restart | peak blocks per minute | lag < 1 h after |
+|---|---|---|---|---|
+| 36 | none | 2035 / 2147 / 2338 / 2881 | 1924 | 1.5 h |
+| 72 | none | 1831 / 2045 / 2320 / 2880 | 1611 | 4.8 h |
+| 144 | none | 1358 / 1768 / 2227 / 2874 | 911 | 14.2 h |
+| 288 | none | 434 / 1101 / 1914 / 2799 | 88 | 35.1 h |
+| 576 | none | 57 / 325 / 1199 / 2470 | 14 | inf h |
+| 144 | T_A · 2^2 | 18 / 119 / 717 / 2746 | 9 | 32.0 h |
+| 144 | T_A · 2^4 | 68 / 465 / 2114 / 2871 | 19 | 16.9 h |
+| 144 | T_A · 2^6 | 273 / 1589 / 2211 / 2873 | 49 | 14.4 h |
+| 144 | T_A · 2^8 | 1086 / 1745 / 2225 / 2874 | 152 | 14.2 h |
+
+72 h at 120 s = 2 160 blocks behind schedule.
+
+## 4. On-off mining (greedy hash rate G × H joins below the threshold difficulty)
+
+adv = greedy blocks per hash / loyal blocks per hash (1.00 = no advantage).
+
+| G | half-life | greedy on | mean interval | p95 | p99 | > 20 min | adv |
+|---|---|---|---|---|---|---|---|
+| 2 | 36 | 48 % | 120 s | 418 s | 799 s | 0.18 % | 1.032 |
+| 2 | 72 | 49 % | 120 s | 413 s | 775 s | 0.17 % | 1.011 |
+| 2 | 144 | 49 % | 120 s | 415 s | 780 s | 0.18 % | 1.010 |
+| 2 | 288 | 49 % | 120 s | 410 s | 760 s | 0.16 % | 0.996 |
+| 2 | 576 | 50 % | 119 s | 406 s | 768 s | 0.16 % | 1.005 |
+| 10 | 36 | 46 % | 120 s | 430 s | 1612 s | 1.73 % | 1.070 |
+| 10 | 72 | 48 % | 120 s | 405 s | 1572 s | 1.63 % | 1.039 |
+| 10 | 144 | 49 % | 120 s | 410 s | 1551 s | 1.63 % | 1.012 |
+| 10 | 288 | 50 % | 120 s | 395 s | 1540 s | 1.62 % | 1.018 |
+| 10 | 576 | 52 % | 113 s | 346 s | 1486 s | 1.51 % | 1.037 |
+
+## 5. Timestamp manipulation: a miner stamps real time + FTL
+
+| FTL | half-life | attacker share | mean interval | attacker block share | timestamps ahead of real time |
+|---|---|---|---|---|---|
+| 300 s | 72 | 30 % | 120.1 s | 30.2 % | 90 s |
+| 300 s | 72 | 60 % | 120.1 s | 60.2 % | 180 s |
+| 300 s | 144 | 30 % | 120.0 s | 30.2 % | 90 s |
+| 300 s | 144 | 60 % | 120.0 s | 60.2 % | 180 s |
+| 300 s | 288 | 30 % | 120.0 s | 30.2 % | 90 s |
+| 300 s | 288 | 60 % | 120.0 s | 60.2 % | 180 s |
+| 900 s | 72 | 30 % | 120.1 s | 30.2 % | 274 s |
+| 900 s | 72 | 60 % | 120.1 s | 60.2 % | 567 s |
+| 900 s | 144 | 30 % | 120.0 s | 30.2 % | 274 s |
+| 900 s | 144 | 60 % | 120.0 s | 60.2 % | 567 s |
+| 900 s | 288 | 30 % | 120.0 s | 30.2 % | 274 s |
+| 900 s | 288 | 60 % | 120.0 s | 60.2 % | 567 s |
+| 7200 s | 72 | 30 % | 120.1 s | 30.2 % | 3931 s |
+| 7200 s | 72 | 60 % | 120.1 s | 60.2 % | 6686 s |
+| 7200 s | 144 | 30 % | 120.1 s | 30.2 % | 3859 s |
+| 7200 s | 144 | 60 % | 120.0 s | 60.2 % | 6686 s |
+| 7200 s | 288 | 30 % | 120.0 s | 30.2 % | 3821 s |
+| 7200 s | 288 | 60 % | 119.9 s | 60.2 % | 6686 s |
+
+Easing of the next target by a timestamp FTL ahead: 2^(FTL / half-life):
+- FTL 300 s: hl 36 → 4.9 %, hl 72 → 2.4 %, hl 144 → 1.2 %, hl 288 → 0.6 %, hl 576 → 0.3 %
+- FTL 900 s: hl 36 → 15.5 %, hl 72 → 7.5 %, hl 144 → 3.7 %, hl 288 → 1.8 %, hl 576 → 0.9 %
+- FTL 1800 s: hl 36 → 33.5 %, hl 72 → 15.5 %, hl 144 → 7.5 %, hl 288 → 3.7 %, hl 576 → 1.8 %
+- FTL 7200 s: hl 36 → 217.5 %, hl 72 → 78.2 %, hl 144 → 33.5 %, hl 288 → 15.5 %, hl 576 → 7.5 %
+
+## 6. Launch: T_A set for H, actual hash rate r × H
+
+Schedule: 30 blocks in 1 h, 180 in 6 h, 720 in 24 h, 1 440 in 48 h.
+
+| r | half-life | first block | blocks 1 h / 6 h / 24 h / 48 h | difficulty within ±20 % after |
+|---|---|---|---|---|
+| 1/16 | 72 | 866 s | 2 / 25 / 434 / 1151 | 14.4 h |
+| 1/16 | 144 | 866 s | 2 / 16 / 224 / 866 | 29.8 h |
+| 1/16 | 288 | 866 s | 2 / 13 / 102 / 444 | inf h |
+| 1/4 | 72 | 216 s | 8 / 78 / 575 / 1294 | 9.1 h |
+| 1/4 | 144 | 216 s | 8 / 61 / 449 / 1153 | 18.3 h |
+| 1/4 | 288 | 216 s | 7 / 53 / 322 / 899 | 37.3 h |
+| 1/2 | 72 | 108 s | 15 / 124 / 648 / 1366 | 5.3 h |
+| 1/2 | 144 | 108 s | 15 / 108 / 580 / 1295 | 11.2 h |
+| 1/2 | 288 | 108 s | 15 / 97 / 498 / 1169 | 21.9 h |
+| 1 | 72 | 54 s | 30 / 180 / 717 / 1437 | 0.1 h |
+| 1 | 144 | 54 s | 31 / 180 / 717 / 1436 | 0.1 h |
+| 1 | 288 | 54 s | 31 / 180 / 717 / 1437 | 0.1 h |
+| 2 | 72 | 27 s | 54 / 243 / 793 / 1508 | 3.7 h |
+| 2 | 144 | 27 s | 57 / 274 / 859 / 1585 | 7.2 h |
+| 2 | 288 | 27 s | 59 / 306 / 969 / 1718 | 15.1 h |
+| 4 | 72 | 14 s | 87 / 309 / 864 / 1585 | 4.8 h |
+| 4 | 144 | 14 s | 98 / 388 / 1004 / 1727 | 9.7 h |
+| 4 | 288 | 14 s | 108 / 477 / 1241 / 2003 | 20.2 h |
+| 16 | 72 | 3 s | 194 / 448 / 1009 / 1727 | 5.5 h |
+| 16 | 144 | 3 s | 261 / 651 / 1287 / 2011 | 11.5 h |
+| 16 | 288 | 3 s | 328 / 941 / 1791 / 2576 | 24.4 h |
+
+## 7. Launch: correct T_A, miners start late
+
+Counted from the start of mining; block 1 has T_A, block 2 the target eased by the delay. lag < 1 h = first block at most 1 h behind the 120 s schedule.
+
+| start after GENESIS_TIME | half-life | POW_LIMIT | blocks 10 min / 1 h / 6 h / 24 h | peak per minute | lag < 1 h after |
+|---|---|---|---|---|---|
+| 1.0 h | 72 | none | 7 / 38 / 206 / 748 | 5 | 0.0 h |
+| 1.0 h | 144 | none | 6 / 34 / 198 / 747 | 5 | 0.0 h |
+| 1.0 h | 288 | none | 5 / 32 / 191 / 744 | 5 | 0.0 h |
+| 1.0 h | 144 | T_A · 2^4 | 6 / 34 / 198 / 747 | 5 | 0.0 h |
+| 6.0 h | 72 | none | 22 / 108 / 344 / 897 | 7 | 3.9 h |
+| 6.0 h | 144 | none | 10 / 65 / 305 / 893 | 5 | 9.3 h |
+| 6.0 h | 288 | none | 7 / 44 / 254 / 869 | 5 | 20.7 h |
+| 6.0 h | 144 | T_A · 2^4 | 10 / 65 / 305 / 893 | 5 | 9.3 h |
+| 24.0 h | 72 | none | 396 / 603 / 878 / 1441 | 185 | 4.9 h |
+| 24.0 h | 144 | none | 105 / 368 / 790 / 1435 | 21 | 13.8 h |
+| 24.0 h | 288 | none | 22 / 145 / 583 / 1373 | 8 | inf h |
+| 24.0 h | 144 | T_A · 2^4 | 67 / 352 / 788 / 1435 | 16 | 13.8 h |

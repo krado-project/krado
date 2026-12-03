@@ -1,0 +1,179 @@
+######## log_blowup 2 queries 121 grinding 24, Blake2s (kappa 256)
+Regime: unique decoding; list size 1; per-query acceptance alpha = (1+rho+)/2 = 0.62842 (selected)
+  round-by-round term                                raw  grind    bits  source
+  ALI (constraint combination)                    114.74    0.0  114.74  ethSTARK Thm 5 item 1 + Remark 6 (powers): ell*(C-1)/|K|
+  DEEP (out-of-domain point)                      114.41    0.0  114.41  ethSTARK Thm 5 item 2: ell^2 (d_max+N+a)/(|K|-(a|D|+N)), d_max=a*N
+  LogUp lookups (M=3, T=256)                      114.00    0.0  114.00  Schwartz-Zippel on the LogUp identity (Hab22b), x ell for the list of trace candidates
+  FRI batching (N_b=493, powers)                  105.06    0.0  105.06  BCIKS20 Thm 1.2 Eq.(1.1) / Thm 6.1: l*n/q
+  FRI fold round 1 (arity 2, |D|=2^9)             108.46    0.0  108.46  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 2 (arity 2, |D|=2^8)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 3 (arity 2, |D|=2^7)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 4 (arity 2, |D|=2^6)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 5 (arity 2, |D|=2^5)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 6 (arity 2, |D|=2^4)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 7 (arity 2, |D|=2^3)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 8 (arity 2, |D|=2^2)             108.47    0.0  108.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI query phase (s=121)                          81.09   24.0  105.09  ((1+rho+)/2)^s, unique-decoding radius
+  -> max round error 2^-105.06 (bottleneck: FRI batching (N_b=493, powers)); lambda_rbr = 104.06 (ethSTARK Cor. 3: -log2 max - 1)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 126.50
+  => proven security 104.06 bits
+  pre-query rounds above 2^-129; total grinding each would need:
+     ALI (constraint combination)                   >=  14.26 bits
+     DEEP (out-of-domain point)                     >=  14.59 bits
+     LogUp lookups (M=3, T=256)                     >=  15.00 bits
+     FRI batching (N_b=493, powers)                 >=  23.94 bits
+     FRI fold round 1 (arity 2, |D|=2^9)            >=  20.54 bits
+     FRI fold round 2 (arity 2, |D|=2^8)            >=  20.53 bits
+     FRI fold round 3 (arity 2, |D|=2^7)            >=  20.53 bits
+     FRI fold round 4 (arity 2, |D|=2^6)            >=  20.53 bits
+     FRI fold round 5 (arity 2, |D|=2^5)            >=  20.53 bits
+     FRI fold round 6 (arity 2, |D|=2^4)            >=  20.53 bits
+     FRI fold round 7 (arity 2, |D|=2^3)            >=  20.53 bits
+     FRI fold round 8 (arity 2, |D|=2^2)            >=  20.53 bits
+
+Fiat-Shamir query budget (ethSTARK Thm 8: eps(T) <= T*max_i eps_i 2^-z_i + 3(T^2+1)/2^kappa)
+  T = 2^60: RO-query term 2^-45.06, collision term 2^-134.42, total success probability <= 2^-45.06
+
+Quantum (QROM), Chiesa-Manohar-Spooner 2019: eps_q(t) = O(t^2 eps_rbr + t^3/2^kappa)
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 52.5 bits (eps_rbr = 2^-105.06)
+  t = 2^60 quantum queries: success <= ~2^0.00 (O(1) constant taken as 1)
+
+TOTAL proven classical security: 104.06 bits [unique] -> DOES NOT MEET target 128
+## same, Poseidon2 wide digest (10 elems)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 52.5 bits (eps_rbr = 2^-105.06)
+TOTAL proven classical security: 104.06 bits [unique] -> DOES NOT MEET target 128
+######## log_blowup 3 queries 97 grinding 24, Blake2s (kappa 256)
+Regime: unique decoding; list size 1; per-query acceptance alpha = (1+rho+)/2 = 0.56421 (selected)
+  round-by-round term                                raw  grind    bits  source
+  ALI (constraint combination)                    114.74    0.0  114.74  ethSTARK Thm 5 item 1 + Remark 6 (powers): ell*(C-1)/|K|
+  DEEP (out-of-domain point)                      114.41    0.0  114.41  ethSTARK Thm 5 item 2: ell^2 (d_max+N+a)/(|K|-(a|D|+N)), d_max=a*N
+  LogUp lookups (M=3, T=256)                      114.00    0.0  114.00  Schwartz-Zippel on the LogUp identity (Hab22b), x ell for the list of trace candidates
+  FRI batching (N_b=493, powers)                  104.06    0.0  104.06  BCIKS20 Thm 1.2 Eq.(1.1) / Thm 6.1: l*n/q
+  FRI fold round 1 (arity 2, |D|=2^10)            106.96    0.0  106.96  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 2 (arity 2, |D|=2^9)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 3 (arity 2, |D|=2^8)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 4 (arity 2, |D|=2^7)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 5 (arity 2, |D|=2^6)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 6 (arity 2, |D|=2^5)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 7 (arity 2, |D|=2^4)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 8 (arity 2, |D|=2^3)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI query phase (s=97)                           80.09   24.0  104.09  ((1+rho+)/2)^s, unique-decoding radius
+  -> max round error 2^-104.06 (bottleneck: FRI batching (N_b=493, powers)); lambda_rbr = 103.06 (ethSTARK Cor. 3: -log2 max - 1)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 126.50
+  => proven security 103.06 bits
+  pre-query rounds above 2^-129; total grinding each would need:
+     ALI (constraint combination)                   >=  14.26 bits
+     DEEP (out-of-domain point)                     >=  14.59 bits
+     LogUp lookups (M=3, T=256)                     >=  15.00 bits
+     FRI batching (N_b=493, powers)                 >=  24.94 bits
+     FRI fold round 1 (arity 2, |D|=2^10)           >=  22.04 bits
+     FRI fold round 2 (arity 2, |D|=2^9)            >=  22.03 bits
+     FRI fold round 3 (arity 2, |D|=2^8)            >=  22.03 bits
+     FRI fold round 4 (arity 2, |D|=2^7)            >=  22.03 bits
+     FRI fold round 5 (arity 2, |D|=2^6)            >=  22.02 bits
+     FRI fold round 6 (arity 2, |D|=2^5)            >=  22.02 bits
+     FRI fold round 7 (arity 2, |D|=2^4)            >=  22.02 bits
+     FRI fold round 8 (arity 2, |D|=2^3)            >=  22.02 bits
+
+Fiat-Shamir query budget (ethSTARK Thm 8: eps(T) <= T*max_i eps_i 2^-z_i + 3(T^2+1)/2^kappa)
+  T = 2^60: RO-query term 2^-44.06, collision term 2^-134.42, total success probability <= 2^-44.06
+
+Quantum (QROM), Chiesa-Manohar-Spooner 2019: eps_q(t) = O(t^2 eps_rbr + t^3/2^kappa)
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 52.0 bits (eps_rbr = 2^-104.06)
+  t = 2^60 quantum queries: success <= ~2^0.00 (O(1) constant taken as 1)
+
+TOTAL proven classical security: 103.06 bits [unique] -> DOES NOT MEET target 128
+## same, Poseidon2 wide digest (10 elems)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 52.0 bits (eps_rbr = 2^-104.06)
+TOTAL proven classical security: 103.06 bits [unique] -> DOES NOT MEET target 128
+######## log_blowup 4 queries 87 grinding 24, Blake2s (kappa 256)
+Regime: unique decoding; list size 1; per-query acceptance alpha = (1+rho+)/2 = 0.53210 (selected)
+  round-by-round term                                raw  grind    bits  source
+  ALI (constraint combination)                    114.74    0.0  114.74  ethSTARK Thm 5 item 1 + Remark 6 (powers): ell*(C-1)/|K|
+  DEEP (out-of-domain point)                      114.41    0.0  114.41  ethSTARK Thm 5 item 2: ell^2 (d_max+N+a)/(|K|-(a|D|+N)), d_max=a*N
+  LogUp lookups (M=3, T=256)                      114.00    0.0  114.00  Schwartz-Zippel on the LogUp identity (Hab22b), x ell for the list of trace candidates
+  FRI batching (N_b=493, powers)                  103.06    0.0  103.06  BCIKS20 Thm 1.2 Eq.(1.1) / Thm 6.1: l*n/q
+  FRI fold round 1 (arity 2, |D|=2^11)            105.47    0.0  105.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 2 (arity 2, |D|=2^10)            105.47    0.0  105.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 3 (arity 2, |D|=2^9)             105.47    0.0  105.47  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 4 (arity 2, |D|=2^8)             105.48    0.0  105.48  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 5 (arity 2, |D|=2^7)             105.48    0.0  105.48  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 6 (arity 2, |D|=2^6)             105.48    0.0  105.48  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 7 (arity 2, |D|=2^5)             105.48    0.0  105.48  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 8 (arity 2, |D|=2^4)             105.48    0.0  105.48  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI query phase (s=87)                           79.19   24.0  103.19  ((1+rho+)/2)^s, unique-decoding radius
+  -> max round error 2^-103.06 (bottleneck: FRI batching (N_b=493, powers)); lambda_rbr = 102.06 (ethSTARK Cor. 3: -log2 max - 1)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 126.50
+  => proven security 102.06 bits
+  pre-query rounds above 2^-129; total grinding each would need:
+     ALI (constraint combination)                   >=  14.26 bits
+     DEEP (out-of-domain point)                     >=  14.59 bits
+     LogUp lookups (M=3, T=256)                     >=  15.00 bits
+     FRI batching (N_b=493, powers)                 >=  25.94 bits
+     FRI fold round 1 (arity 2, |D|=2^11)           >=  23.53 bits
+     FRI fold round 2 (arity 2, |D|=2^10)           >=  23.53 bits
+     FRI fold round 3 (arity 2, |D|=2^9)            >=  23.53 bits
+     FRI fold round 4 (arity 2, |D|=2^8)            >=  23.52 bits
+     FRI fold round 5 (arity 2, |D|=2^7)            >=  23.52 bits
+     FRI fold round 6 (arity 2, |D|=2^6)            >=  23.52 bits
+     FRI fold round 7 (arity 2, |D|=2^5)            >=  23.52 bits
+     FRI fold round 8 (arity 2, |D|=2^4)            >=  23.52 bits
+
+Fiat-Shamir query budget (ethSTARK Thm 8: eps(T) <= T*max_i eps_i 2^-z_i + 3(T^2+1)/2^kappa)
+  T = 2^60: RO-query term 2^-43.06, collision term 2^-134.42, total success probability <= 2^-43.06
+
+Quantum (QROM), Chiesa-Manohar-Spooner 2019: eps_q(t) = O(t^2 eps_rbr + t^3/2^kappa)
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 51.5 bits (eps_rbr = 2^-103.06)
+  t = 2^60 quantum queries: success <= ~2^0.00 (O(1) constant taken as 1)
+
+TOTAL proven classical security: 102.06 bits [unique] -> DOES NOT MEET target 128
+## same, Poseidon2 wide digest (10 elems)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 153.50
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 51.5 bits (eps_rbr = 2^-103.06)
+TOTAL proven classical security: 102.06 bits [unique] -> DOES NOT MEET target 128
+######## set D: log_blowup 3 queries 107 grinding 16, Blake2s (kappa 256)
+Regime: unique decoding; list size 1; per-query acceptance alpha = (1+rho+)/2 = 0.56421 (selected)
+  round-by-round term                                raw  grind    bits  source
+  ALI (constraint combination)                    114.74    0.0  114.74  ethSTARK Thm 5 item 1 + Remark 6 (powers): ell*(C-1)/|K|
+  DEEP (out-of-domain point)                      114.41    0.0  114.41  ethSTARK Thm 5 item 2: ell^2 (d_max+N+a)/(|K|-(a|D|+N)), d_max=a*N
+  LogUp lookups (M=3, T=256)                      114.00    0.0  114.00  Schwartz-Zippel on the LogUp identity (Hab22b), x ell for the list of trace candidates
+  FRI batching (N_b=493, powers)                  104.06    0.0  104.06  BCIKS20 Thm 1.2 Eq.(1.1) / Thm 6.1: l*n/q
+  FRI fold round 1 (arity 2, |D|=2^10)            106.96    0.0  106.96  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 2 (arity 2, |D|=2^9)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 3 (arity 2, |D|=2^8)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 4 (arity 2, |D|=2^7)             106.97    0.0  106.97  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 5 (arity 2, |D|=2^6)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 6 (arity 2, |D|=2^5)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 7 (arity 2, |D|=2^4)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI fold round 8 (arity 2, |D|=2^3)             106.98    0.0  106.98  BCIKS20 Thm 7.1 + Thm 1.2 (UDR), Lemma 8.2 structure
+  FRI query phase (s=107)                          88.35   16.0  104.35  ((1+rho+)/2)^s, unique-decoding radius
+  -> max round error 2^-104.06 (bottleneck: FRI batching (N_b=493, powers)); lambda_rbr = 103.06 (ethSTARK Cor. 3: -log2 max - 1)
+  -> Merkle/hash collisions (BCS16 Thm 7.1): lambda_hash = (kappa-3)/2 = 126.50
+  => proven security 103.06 bits
+  pre-query rounds above 2^-129; total grinding each would need:
+     ALI (constraint combination)                   >=  14.26 bits
+     DEEP (out-of-domain point)                     >=  14.59 bits
+     LogUp lookups (M=3, T=256)                     >=  15.00 bits
+     FRI batching (N_b=493, powers)                 >=  24.94 bits
+     FRI fold round 1 (arity 2, |D|=2^10)           >=  22.04 bits
+     FRI fold round 2 (arity 2, |D|=2^9)            >=  22.03 bits
+     FRI fold round 3 (arity 2, |D|=2^8)            >=  22.03 bits
+     FRI fold round 4 (arity 2, |D|=2^7)            >=  22.03 bits
+     FRI fold round 5 (arity 2, |D|=2^6)            >=  22.02 bits
+     FRI fold round 6 (arity 2, |D|=2^5)            >=  22.02 bits
+     FRI fold round 7 (arity 2, |D|=2^4)            >=  22.02 bits
+     FRI fold round 8 (arity 2, |D|=2^3)            >=  22.02 bits
+
+Fiat-Shamir query budget (ethSTARK Thm 8: eps(T) <= T*max_i eps_i 2^-z_i + 3(T^2+1)/2^kappa)
+  T = 2^60: RO-query term 2^-44.06, collision term 2^-134.42, total success probability <= 2^-44.06
+
+Quantum (QROM), Chiesa-Manohar-Spooner 2019: eps_q(t) = O(t^2 eps_rbr + t^3/2^kappa)
+  quadratic degradation in the query term (Grover-type, tight up to small factors): work-normalised ~ min(-log2 eps_rbr / 2, kappa/3) = 52.0 bits (eps_rbr = 2^-104.06)
+  t = 2^60 quantum queries: success <= ~2^0.00 (O(1) constant taken as 1)
+
+TOTAL proven classical security: 103.06 bits [unique] -> DOES NOT MEET target 128

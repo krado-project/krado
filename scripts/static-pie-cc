@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Linker driver for static PIE executables on a musl target whose Rust target specification
+# does not enable static PIE (D188): `aarch64-unknown-linux-musl` in Rust 1.96. With
+# `-C target-feature=+crt-static` rustc links such a target as a static non-PIE executable
+# (`-static -no-pie`, the C runtime start files crt1.o, crtbegin.o, crtend.o), although the
+# code is position-independent: Rust compiles for `-C relocation-model=pic` on Linux, cc-rs
+# compiles C/C++ with -fPIC. This wrapper turns that link into the one rustc makes for
+# `x86_64-unknown-linux-musl`, whose target enables static PIE: `-static-pie` (the GCC driver
+# then passes `-static -pie --no-dynamic-linker -z text` to the linker, so a text relocation
+# fails the link) and the self-contained start files rcrt1.o (musl's start code that applies
+# the executable's own relocations), crtbeginS.o and crtendS.o of the Rust sysroot. The
+# executable is then of ELF type DYN without a program interpreter or a shared library, and
+# the kernel loads it at a random address (ASLR); scripts/release.sh checks all three.
+#
+#   CARGO_TARGET_<TRIPLE>_LINKER=scripts/static-pie-cc KRADO_STATIC_PIE_CC=<the C compiler>
+#
+# KRADO_STATIC_PIE_CC is the musl cross toolchain's gcc. A command that already is a static
+# PIE link (`-static-pie`, a later Rust whose target enables it) is passed on unchanged; any
+# other command than rustc's static non-PIE link of a musl executable fails, so that a change
+# in rustc's link command cannot silently produce a non-PIE executable.
+set -euo pipefail
+
+cc="${KRADO_STATIC_PIE_CC:?static-pie-cc: set KRADO_STATIC_PIE_CC to the C compiler}"
+
+for a in "$@"; do
+    [ "$a" != -static-pie ] || exec "$cc" "$@"
+done
+
+args=()
+n_static=0 n_crt1=0 n_begin=0 n_end=0
+for a in "$@"; do
+    case "$a" in
+        -static) args+=(-static-pie); n_static=$((n_static + 1)) ;;
+        -no-pie) ;;
+        */self-contained/crt1.o) args+=("${a%crt1.o}rcrt1.o"); n_crt1=$((n_crt1 + 1)) ;;
+        */self-contained/crtbegin.o) args+=("${a%crtbegin.o}crtbeginS.o"); n_begin=$((n_begin + 1)) ;;
+        */self-contained/crtend.o) args+=("${a%crtend.o}crtendS.o"); n_end=$((n_end + 1)) ;;
+        @*) echo "static-pie-cc: response file $a not supported" >&2; exit 1 ;;
+        *) args+=("$a") ;;
+    esac
+done
+if [ "$n_static$n_crt1$n_begin$n_end" != 1111 ]; then
+    echo "static-pie-cc: not rustc's static non-PIE musl link (-static $n_static, crt1.o $n_crt1," \
+        "crtbegin.o $n_begin, crtend.o $n_end; each expected once): $*" >&2
+    exit 1
+fi
+exec "$cc" "${args[@]}"

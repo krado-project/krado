@@ -1,0 +1,46 @@
+Backport of upstream Plonky3 PR #2447 (commit a740421411eb559b03d40899eafd05bb26d62288,
+"fix(verifier)!: validate helper shapes and batch Circle quotient inversions"), only its
+uni-stark `verify_constraints` hunk: the public helper rejects an out-of-domain point on the
+trace domain with `VerificationError::OodPointInDomain` instead of dividing by zero in the
+selectors. `verify` already checked this point before calling the helper, so verification of
+any proof is unchanged; the helper's signature is unchanged (the upstream extra
+`preprocessed_width` argument is not taken). Test: upstream
+`a_constraint_point_on_the_trace_domain_is_rejected`, without that argument.
+
+--- a/p3-uni-stark/src/verifier.rs
++++ b/p3-uni-stark/src/verifier.rs
+@@ -178,6 +178,9 @@
+         return Err(InvalidProofShapeError::OpenedValuesDimensionMismatch.into());
+     }
+ 
++    if trace_domain.vanishing_poly_at_point(zeta).is_zero() {
++        return Err(VerificationError::OodPointInDomain);
++    }
+     let sels = trace_domain.selectors_at_point(zeta);
+ 
+     let main = VerticalPair::new(
+--- a/p3-uni-stark/tests/verifier_helper_shapes.rs
++++ b/p3-uni-stark/tests/verifier_helper_shapes.rs
+@@ -182,3 +182,22 @@
+         Ok(value) if value == Challenge::ONE
+     ));
+ }
++
++#[test]
++fn a_constraint_point_on_the_trace_domain_is_rejected() {
++    let row = [Challenge::ONE; 2];
++    let result = verify_constraints::<MyConfig, Fib, ()>(
++        &Fib,
++        &row,
++        &row,
++        None,
++        None,
++        &[],
++        &PIS,
++        trace_domain(),
++        Challenge::ONE,
++        Challenge::ONE,
++        Challenge::ZERO,
++    );
++    assert!(matches!(result, Err(VerificationError::OodPointInDomain)));
++}

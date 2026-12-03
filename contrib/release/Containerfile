@@ -1,0 +1,33 @@
+# Build only from the small context prepared by scripts/release-build-context.sh.
+# The final tested image must be recorded by its own manifest digest before use.
+FROM --platform=linux/amd64 docker.io/library/debian:13-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392
+
+ENV LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
+COPY contrib/release/apt-pins.sha256 /opt/release/apt-pins.sha256
+RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf '%s\n' \
+      'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261123T000000Z trixie main' \
+      'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261123T000000Z trixie-security main' \
+      > /etc/apt/sources.list && \
+    apt-get update && \
+    sha256sum -c /opt/release/apt-pins.sha256 && \
+    apt-get install -y --no-install-recommends \
+      build-essential ca-certificates clang cmake curl git gzip lld llvm openssh-client openssl patch pkg-config python3 qemu-user tar wine xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY contrib/release/inputs.lock.json contrib/release/install-inputs.py /opt/release/
+RUN python3 -I /opt/release/install-inputs.py /opt/release/inputs.lock.json /opt/toolchains
+ENV PATH=/opt/rust/bin:/opt/toolchains/llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY scripts/glibc-sysroot.sh /opt/release/glibc-sysroot.sh
+RUN DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/20250809T000000Z \
+      bash /opt/release/glibc-sysroot.sh amd64 /opt/toolchains/glibc-amd64 && \
+    DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/20250809T000000Z \
+      bash /opt/release/glibc-sysroot.sh arm64 /opt/toolchains/glibc-arm64
+
+ENV X86_64_MUSL_CROSS=/opt/toolchains/x86-64--musl--stable-2024.05-1/bin/x86_64-buildroot-linux-musl-
+ENV AARCH64_MUSL_CROSS=/opt/toolchains/aarch64--musl--stable-2024.05-1/bin/aarch64-buildroot-linux-musl-
+ENV X86_64_GLIBC_SYSROOT=/opt/toolchains/glibc-amd64 AARCH64_GLIBC_SYSROOT=/opt/toolchains/glibc-arm64
+ENV LLVM_MINGW=/opt/toolchains/llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64
+COPY contrib/release/build-entry.sh /opt/release/build-entry.sh
+COPY scripts/prepare-build-source.py /opt/release/prepare-build-source.py
+ENTRYPOINT ["bash", "/opt/release/build-entry.sh"]

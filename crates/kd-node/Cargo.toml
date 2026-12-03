@@ -1,0 +1,60 @@
+[package]
+name = "kd-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kradod"
+path = "src/main.rs"
+
+[dependencies]
+# Global allocator of the release programs (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-core = { path = "../kd-core" }
+kd-epoch = { path = "../kd-epoch" }
+# The overlay manifest (packing v1, manifest_id) of the RPC get_epoch_manifest (06 §6.10).
+kd-agg-net = { path = "../kd-agg-net" }
+kd-consensus = { path = "../kd-consensus" }
+kd-circuit = { path = "../kd-circuit" }
+kd-crypto = { path = "../kd-crypto" }
+kd-pow = { path = "../kd-pow" }
+kd-storage = { path = "../kd-storage" }
+kd-p2p = { path = "../kd-p2p" }
+# The RPC TLS of 06 §6.11: the node keys, certificates and the PQ-only server profile.
+kd-tls = { path = "../kd-tls", features = ["server"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# curl's form of the RPC key fingerprint (`--print-rpc-fingerprint`).
+base64.workspace = true
+# Reuse the TLS provider's SHA-256 for the offline archive receipt (D291).
+aws-lc-rs = { version = "=1.18.1", default-features = false, features = ["aws-lc-sys"] }
+# The P2Pool payout split of the template option `miner_split` (06 §6.12.5, D164).
+kd-split = { path = "../kd-split" }
+thiserror.workspace = true
+ruint.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+jsonrpsee.workspace = true
+tower.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+getrandom.workspace = true
+
+[build-dependencies]
+# `--version` with the git commit; the Windows icon (build.rs).
+kd-buildinfo = { path = "../kd-buildinfo" }
+
+[dev-dependencies]
+jsonrpsee-http-client.workspace = true
+kd-wallet = { path = "../kd-wallet" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

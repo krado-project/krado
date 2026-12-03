@@ -1,0 +1,195 @@
+krado patch (D191 step 2): the Poseidon1 AIR multiplies its full rounds by the dense matrix.
+
+`p3-poseidon1-air` 0.9.0-rc.2 evaluates (constraints) and generates (trace) the full-round MDS
+layer of widths 16 and 24 with the circulant Karatsuba convolution of `circ_col`, the first
+column of `FullRoundConstants::dense_mds`. That is the full-round matrix only when it is
+circulant. krado's permutation (the Poseidon authors' reference instance for KoalaBear, t = 24)
+uses their Grain Cauchy matrix, which is not circulant; Plonky3's own width-24 circulant is not
+MDS over KoalaBear. `mds_dispatch` therefore always multiplies by `dense_mds` (equal to the
+convolution whenever the matrix is circulant; the partial rounds already used the dense /
+sparse forms derived from `dense_mds`). The parameter `circ_col` is kept unused so that no
+signature changes. Also restores the path-only dev-dependencies `cargo publish` strips (as exact
+`=0.9.0-rc.2` registry versions, as `0001-dev-dependencies-for-vendored-tests.patch`), so the
+crate's tests build in the vendored copy. Test
+`dense_non_circulant_matrix_matches_textbook_permutation` (a width-24 KoalaBear Cauchy matrix:
+the trace equals a straight-line textbook evaluation and satisfies the AIR; it fails with the
+upstream dispatch).
+
+--- a/p3-poseidon1-air/Cargo.toml
++++ b/p3-poseidon1-air/Cargo.toml
+@@ -81,6 +81,39 @@
+ version = "0.8"
+ features = ["html_reports"]
+ 
++[dev-dependencies.p3-baby-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-challenger]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-commit]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-dft]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-fri]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-keccak]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-koala-bear]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-merkle-tree]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-monty-31]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-symmetric]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-uni-stark]
++version = "=0.9.0-rc.2"
++
+ [dev-dependencies.tracing-forest]
+ version = "0.3.1"
+ features = [
+--- a/p3-poseidon1-air/src/lib.rs
++++ b/p3-poseidon1-air/src/lib.rs
+@@ -323,4 +323,83 @@
+         // Verify: check the proof against the same AIR and config.
+         verify(&config, &air, &proof, &[]).expect("Verification failed");
+     }
++
++    /// krado patch: a dense, non-circulant full-round matrix (a width-24 Cauchy matrix over
++    /// KoalaBear, as in krado's instance). The trace equals a straight-line textbook evaluation
++    /// and satisfies the AIR; upstream's circulant dispatch would have multiplied by the
++    /// circulant of the matrix's first column instead.
++    #[test]
++    fn dense_non_circulant_matrix_matches_textbook_permutation() {
++        use p3_field::{Field, PrimeCharacteristicRing, PrimeField32};
++        use p3_koala_bear::{KOALABEAR_POSEIDON1_RC_24, KoalaBear};
++
++        type K = KoalaBear;
++        const W: usize = 24;
++        const HALF: usize = 4;
++        const RP: usize = 23;
++        // Cauchy matrix 1/(x_i + y_j) with x_i = i + 1, y_j = W + j + 1: every minor non-zero.
++        let mds: [[K; W]; W] = core::array::from_fn(|i| {
++            core::array::from_fn(|j| K::from_usize(i + 1 + W + j + 1).inverse())
++        });
++        let circulant = (0..W).all(|i| (0..W).all(|j| mds[i][j] == mds[(W + i - j) % W][0]));
++        assert!(!circulant, "the test matrix must not be circulant");
++
++        let rc = KOALABEAR_POSEIDON1_RC_24;
++        let partial_rc = &rc[HALF..HALF + RP];
++        let (first_round_constants, round_constants, m_i, v, sparse_first_row) =
++            p3_poseidon1::utils::compute_optimized_constants::<K, W>(&mds, RP, partial_rc);
++        let (textbook_scalar_constants, textbook_residual) =
++            p3_poseidon1::utils::forward_constant_substitution::<K, W>(&mds, partial_rc);
++        let full = crate::FullRoundConstants {
++            initial: rc[..HALF].to_vec(),
++            terminal: rc[HALF + RP..].to_vec(),
++            dense_mds: mds,
++        };
++        let partial = crate::PartialRoundConstants {
++            first_round_constants,
++            m_i,
++            sparse_first_row,
++            v,
++            round_constants,
++            textbook_scalar_constants,
++            textbook_residual,
++        };
++
++        let textbook = |mut x: [K; W]| -> [K; W] {
++            for (r, c) in rc.iter().enumerate() {
++                for (xi, &k) in x.iter_mut().zip(c) {
++                    *xi += k;
++                }
++                if (HALF..HALF + RP).contains(&r) {
++                    x[0] = x[0].cube();
++                } else {
++                    for xi in &mut x {
++                        *xi = xi.cube();
++                    }
++                }
++                x = core::array::from_fn(|i| {
++                    (0..W).fold(K::ZERO, |acc, j| acc + mds[i][j] * x[j])
++                });
++            }
++            x
++        };
++
++        let inputs: vec::Vec<[K; W]> = (0..8u32)
++            .map(|s| {
++                core::array::from_fn(|i| {
++                    K::new((s * 7919 + i as u32 * 104_729 + 1) % K::ORDER_U32)
++                })
++            })
++            .collect();
++        let air: Poseidon1Air<K, W, 3, 0, HALF, RP> =
++            Poseidon1Air::new(full.clone(), partial.clone());
++        let trace =
++            generate_trace_rows::<_, W, 3, 0, HALF, RP>(inputs.clone(), &full, &partial, 0);
++        for (row, input) in inputs.iter().enumerate() {
++            let local = trace.row_slice(row).expect("row");
++            let cols: &Poseidon1Cols<K, W, 3, 0, HALF, RP> = (*local).borrow();
++            assert_eq!(cols.ending_full_rounds[HALF - 1].post, textbook(*input), "row {row}");
++        }
++        p3_air::check_constraints(&air, &trace, &[]);
++    }
+ }
+--- a/p3-poseidon1-air/src/mds_dispatch.rs
++++ b/p3-poseidon1-air/src/mds_dispatch.rs
+@@ -1,33 +1,27 @@
+-//! Shared circulant-Karatsuba dispatch for the dense Poseidon1 full-round MDS matrix.
++//! Full-round MDS multiplication of the Poseidon1 AIR.
+ //!
+ //! Used by both constraint evaluation ([`crate::air`]) and trace generation
+-//! ([`crate::generation`]), so the two share the same width-16/24 fast path.
++//! ([`crate::generation`]), so the two compute the same linear layer.
++//!
++//! krado patch: upstream multiplied widths 16 and 24 by the circulant Karatsuba convolution of
++//! `circ_col` (the first column of `dense_mds`), which is the full-round matrix only when that
++//! matrix is circulant. krado's width-24 instance (the Poseidon authors' reference instance for
++//! KoalaBear) uses a dense Cauchy matrix, so the product is always the dense one of
++//! `dense_mds`, which equals the circulant convolution whenever the matrix is circulant.
+ 
+ use p3_field::{Algebra, PrimeCharacteristicRing};
+-use p3_mds::karatsuba_convolution::{mds_circulant_karatsuba_16, mds_circulant_karatsuba_24};
+ use p3_poseidon1::external::mds_multiply;
+ 
+-/// Multiply `state` by the dense MDS matrix.
++/// Multiply `state` by the dense MDS matrix `dense_mds`.
+ ///
+-/// Dispatches to a circulant Karatsuba convolution for supported widths (16, 24),
+-/// falling back to the dense `O(WIDTH^2)` multiply otherwise.
++/// `_circ_col` (the matrix's first column, from which upstream rebuilt a circulant) is unused;
++/// the parameter is kept so the callers and the public trace-generation signatures are
++/// unchanged.
+ #[inline]
+ pub(crate) fn mds_dispatch<F: PrimeCharacteristicRing, A: Algebra<F>, const WIDTH: usize>(
+     state: &mut [A; WIDTH],
+-    circ_col: &[F; WIDTH],
++    _circ_col: &[F; WIDTH],
+     dense_mds: &[[F; WIDTH]; WIDTH],
+ ) {
+-    match WIDTH {
+-        16 => {
+-            let state_16: &mut [A; 16] = state.as_mut_slice().try_into().unwrap();
+-            let col_16: &[F; 16] = circ_col.as_slice().try_into().unwrap();
+-            mds_circulant_karatsuba_16(state_16, col_16);
+-        }
+-        24 => {
+-            let state_24: &mut [A; 24] = state.as_mut_slice().try_into().unwrap();
+-            let col_24: &[F; 24] = circ_col.as_slice().try_into().unwrap();
+-            mds_circulant_karatsuba_24(state_24, col_24);
+-        }
+-        _ => mds_multiply(state, dense_mds),
+-    }
++    mds_multiply(state, dense_mds);
+ }

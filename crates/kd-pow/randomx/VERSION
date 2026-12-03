@@ -1,0 +1,49 @@
+Upstream:        https://github.com/tevador/RandomX
+Version:         master after release v2.0.1 (v2.0.1 = commit
+                 aaafe71322df6602c21a5c72937ac284724ae561, 2026-05-10)
+Commit:          a901d5bff16517ecf5c98c92c233e8480e259fc4
+                 "Fix ARM64 JIT template reads on execute-only systems (#363)",
+                 2026-10-19 (the newest master commit on 2026-10-23)
+Tree:            1e1589369e5e876c5219a1bebc9166e95de1ab32 (git tree id of that commit)
+License:         BSD-3-Clause, see LICENSE in this directory (unchanged upstream file)
+
+The tree is `git archive a901d5bff16517ecf5c98c92c233e8480e259fc4` extracted
+verbatim (upstream's `.gitattributes` export-ignores `audits/`, `.gitignore`
+and `.gitattributes`). This VERSION file is added. The public README audit link points to the upstream directory omitted from the archive; executable code is unchanged by that documentation edit. Reproduce:
+
+    git clone https://github.com/tevador/RandomX && cd RandomX
+    git archive --prefix=randomx/ a901d5bff16517ecf5c98c92c233e8480e259fc4 | tar -x -C <dir>
+    cd <dir>/randomx && git apply <krado>/crates/kd-pow/randomx-config.patch
+
+The library implements both RandomX v1 and RandomX v2. krado always uses v2:
+every VM is created with RANDOMX_FLAG_V2 (crates/kd-pow/src/rx.rs). The flag
+only affects the VM (program size 384, CFROUND tweak, AES mixing of the F/E
+registers, dataset prefetch distance); caches and datasets are the same for
+both versions. The proof-of-work value is the v2 commitment
+randomx_calculate_commitment(input, hash) = Blake2b-256(input || hash)
+(spec/05-consensus.md §5.5, decisions D39 and D133).
+
+Commits after v2.0.1 included (oldest first): cmake minimum 3.10 (#331);
+x86 JIT v2 code-size fix (#340: v2.0.1 advanced the code position by the v1
+read-dataset size after copying the v2 block); GNU-stack notes for the
+assembly (#341); x86 JIT template reads on execute-only systems (#343); cmake
+include directories (#342); v2 hashes on big-endian PPC64/VSX (#345); RISC-V
+CPU feature detection crashes (#346); use-after-free in randomx_vm_set_cache
+(#348); RANDOMX_FLAG_HARD_AES on RISC-V (#349); specs.md v2 corrections (#351);
+RISC-V shared library build (#354); HAVE_POSIX_MEMALIGN (#355); misaligned
+stores in the RISC-V vector JIT (#356); misaligned allocations on PPC64 (#357);
+CI (#358); JIT page-protection errors reported instead of ignored (#359:
+mprotect failures now throw, so cache and VM creation fail cleanly on
+W^X-restricted hosts); undefined behaviour in the portable smulh (#362);
+ARM64 JIT template reads on execute-only systems (#363). The ISUB_R JIT fix of
+v1.2.2/v1.2.3 is on master as 0dea273 (#326).
+
+Local executable-code modification (exactly one): RANDOMX_ARGON_SALT in src/configuration.h
+is "kradoRX\x01" (8 bytes) instead of "RandomX\x03"
+(spec/05-consensus.md §5.5, decision D39). The diff is kept in
+../randomx-config.patch. The cargo feature `upstream-salt` of kd-pow builds a
+copy with the original salt (test-only, for the upstream test vectors).
+
+Note: src/asm/configuration.asm also contains the salt string, but it is only
+used by MSVC builds, which regenerate it from configuration.h (h2inc.ps1); it is
+left unmodified.

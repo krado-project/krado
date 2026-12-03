@@ -1,0 +1,100 @@
+# cargo-deny configuration (register item T8): RustSec advisories, the licence allow-list of
+# docs/dependencies.md "Licences (D187)", duplicate versions as warnings, crates.io as the only
+# registry. Used for the three workspaces with their own lock files (root, `wallet-lite/`,
+# `fuzz/`) by `scripts/deny.sh` (docs/testing.md "Dependency audit"). Not part of
+# `scripts/check.sh`: the advisory database is fetched from GitHub.
+
+[graph]
+# The release targets (docs/testnet.md §1, D188) and the build host. Crates compiled only for
+# other targets (UEFI, WASM, other BSDs, ...) are not checked.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-gnullvm",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+# Dev-dependencies are checked too (advisories and sources matter for the test builds); the
+# licence exceptions below name the crates that only they bring in.
+all-features = false
+
+[advisories]
+version = 2
+# Every advisory, unmaintained and unsound notice fails the check unless it is listed here with
+# a reason; yanked versions are reported as warnings. The accepted notices are also listed in
+# docs/dependencies.md "Dependency audit"; remove an entry as soon as its crate leaves the graph.
+yanked = "warn"
+# Unmaintained notices for every crate in the graph, not only direct dependencies of the
+# workspace members (newer cargo-deny defaults differ).
+unmaintained = "all"
+ignore = [
+    # bincode 1.3.3 unmaintained (development ceased; the authors call 1.3.3 complete). Since
+    # D199 the proof encoding is the project's own (`kd-circuit::codec::wire`, spec 04 §4.1);
+    # bincode is only the oracle of its differential tests (dev-dependency of `kd-circuit`) and
+    # fuzz targets (`fuzz/`), linked by no shipped program.
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is only the test/fuzz oracle of the proof codec (D199); no shipped program links it" },
+    # paste 1.0.15 unmaintained (archived): a proc-macro of Plonky3's p3-field 0.9.0-rc.2, no
+    # run-time code. Plonky3-recursion's own deny.toml ignores it as well.
+    { id = "RUSTSEC-2024-0436", reason = "compile-time macro of p3-field (Plonky3); no run-time code" },
+    # ttf-parser 0.25.1 unmaintained, no safe upgrade: krado-lite only, through winit's
+    # client-side decorations (sctk-adwaita, ab_glyph); it parses the fonts bundled with the
+    # program, not untrusted input.
+    { id = "RUSTSEC-2026-0192", reason = "krado-lite window decorations; parses bundled fonts only" },
+]
+
+[licenses]
+version = 2
+# docs/dependencies.md "Licences (D187)": permissive licences compatible with BSD-3-Clause.
+# Copyleft is accepted only as an alternative (`OR`), which cargo-deny resolves to the
+# permissive choice.
+allow = [
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    # Fonts bundled by egui (krado-lite).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+# One configuration for three workspaces: a licence allowed for one of them (the egui fonts in
+# krado-lite) is not an error in the others.
+unused-allowed-license = "allow"
+exceptions = [
+    # The libFuzzer runtime (LLVM sources under NCSA) of the fuzz workspace only; never in a
+    # shipped program (docs/dependencies.md "Fuzzing").
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[licenses.private]
+# The workspace crates (`publish = false`) are BSD-3-Clause and checked like any other crate.
+ignore = false
+
+[bans]
+# Two versions of one crate are reported, not refused: they come from upstream dependencies
+# (jsonrpsee, the GUI stack, Plonky3) and cannot be unified without upstream releases. The
+# duplicates of cryptographic crates (`digest`, `rand`, `getrandom`, ...) are listed in
+# docs/dependencies.md "Dependency audit".
+multiple-versions = "warn"
+# Workspace path dependencies carry no version; they are private (`publish = false`).
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only; the vendored Plonky3 crates (`vendor/`) are path dependencies, which need no
+# entry. No git dependency is allowed.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,33 @@
+[package]
+name = "kd-p2p"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kd-core = { path = "../kd-core" }
+kd-crypto = { path = "../kd-crypto" }
+# The PQ-only TLS profile shared with the node RPC (06 §6.1, §6.11).
+kd-tls = { path = "../kd-tls" }
+# TLS 1.3 only (no `tls12` feature), aws-lc-rs provider for X25519MLKEM768.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+# Pinned explicitly: it is the cryptographic provider behind rustls.
+aws-lc-rs = { version = "=1.18.1", default-features = false, features = ["aws-lc-sys"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tokio = { version = "=1.53.3", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-socks = { version = "=0.5.3", default-features = false, features = ["tokio"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The genesis ids that the network-id vectors cover (06 §6.7, D134).
+kd-consensus = { path = "../kd-consensus" }
+hex.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+tokio = { version = "=1.53.3", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

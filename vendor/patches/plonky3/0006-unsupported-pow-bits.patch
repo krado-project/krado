@@ -1,0 +1,248 @@
+Backport of upstream Plonky3 PR #2579 (commit 36e331bd26e26abc02f4cb59af9a3599615f6048,
+"fix(...fri...): ... grinding bounds ..."), only its p3-fri hunks: the PCS verifier and the
+FRI verifier reject a batch / commit / query grinding difficulty the base field cannot sample
+(`b > 0` with `b >= 64` or `2^b >= p`) with `FriError::UnsupportedPowBits { phase, bits }`
+before any transcript work, instead of panicking in the challenger's bit sampler. The check
+is self-contained (`Val::ORDER_U64`), as in #2579; the later refactor of #2580 that moves the
+bound onto `GrindingChallenger::supports_pow_bits` is not taken (no p3-challenger change).
+Tests: upstream `a_batch_difficulty_past_the_field_order_is_rejected`,
+`rejects_a_query_difficulty_past_the_field_order`,
+`rejects_a_commit_difficulty_past_the_field_order`, `pow_bits_bound_is_the_field_order`.
+
+--- a/p3-fri/src/two_adic_pcs.rs
++++ b/p3-fri/src/two_adic_pcs.rs
+@@ -883,9 +883,18 @@
+         //     bits = 0 -> prover emits zero, verifier reads nothing -> pin the field here
+         //     bits > 0 -> prover grinds,     verifier resamples     -> the grind pins it
+         //
+-        // The FRI verifier repeats the check for the two phases it owns.
++        // The FRI verifier repeats it, since it can also be called on its own.
+         verifier::check_canonical_pow_witnesses(&self.fri, proof)?;
+ 
++        // Reject a grinding difficulty the base field cannot sample, before the batching grind.
++        //
++        // The FRI verifier repeats it, since it can also be called on its own.
++        verifier::check_pow_bits::<Val, _, _>(
++            self.fri.batch_proof_of_work_bits,
++            self.fri.commit_proof_of_work_bits,
++            self.fri.query_proof_of_work_bits,
++        )?;
++
+         // Describe the transcript from the claims, which are this verifier's own input.
+         //
+         // The prover built the identical description from the matrices it opened.
+@@ -1427,6 +1436,29 @@
+             other => panic!("wrong error variant: {other:?}"),
+         }
+     }
++
++    #[test]
++    fn a_batch_difficulty_past_the_field_order_is_rejected() {
++        // Invariant: a batching difficulty the field cannot sample is a rejection, not a panic.
++        //
++        // Fixture state: BabyBear, p = 15 * 2^27 + 1 < 2^31.
++        //
++        // Mutation: verify under a batching difficulty of 31 bits.
++        // The batching grind runs before the low-degree test, so it is checked first.
++        let (mut pcs, claims, proof, mut challenger) = make_pcs_fixture();
++        pcs.fri.batch_proof_of_work_bits = 31;
++
++        let err = run_pcs_verify(&pcs, claims, &proof, &mut challenger)
++            .expect_err("a 31-bit batching difficulty must be rejected over BabyBear");
++
++        match err {
++            FriError::UnsupportedPowBits {
++                phase: PowPhase::Batch,
++                bits: 31,
++            } => {}
++            other => panic!("wrong error variant: {other:?}"),
++        }
++    }
+ 
+     #[test]
+     fn a_noncanonical_batch_grinding_witness_at_zero_difficulty_is_rejected() {
+--- a/p3-fri/src/verifier.rs
++++ b/p3-fri/src/verifier.rs
+@@ -272,6 +272,20 @@
+     FinalPolyMismatch,
+     #[error("invalid proof-of-work witness for the {0} phase")]
+     InvalidPowWitness(PowPhase),
++    /// A grinding difficulty the base field cannot sample.
++    ///
++    /// A grind of b bits reads the low b bits of one sampled field element.
++    ///
++    /// That needs b below the word size and 2^b below the field order p.
++    ///
++    /// Past that bound the challenger's bit sampler panics.
++    #[error("{bits}-bit grinding difficulty for the {phase} phase does not fit the field order")]
++    UnsupportedPowBits {
++        /// Phase whose difficulty is out of range.
++        phase: PowPhase,
++        /// The configured difficulty.
++        bits: usize,
++    },
+     /// A grinding witness that is not the value a zero difficulty budget admits.
+     ///
+     /// Checked with the other proof-shape rejections, before any transcript work.
+@@ -433,6 +447,45 @@
+     Ok(())
+ }
+ 
++/// Checks that every positive grinding difficulty can be sampled from the base field.
++///
++/// A difficulty of b bits passes when b is zero, or when b is below the word size and 2^b < p.
++///
++/// The three phases are checked independently, because their difficulties are independent.
++//
++// Why: the challenger draws the b low bits of one field element, and asserts both bounds.
++//
++//     BabyBear, p = 15 * 2^27 + 1
++//
++//     b = 30:  2^30 < p     -> the grind runs
++//     b = 31:  2^31 > p     -> the bit sampler panics
++//
++// Rejecting here turns a configuration the field cannot run into an error.
++pub(crate) fn check_pow_bits<Val, CommitMmcsErr, InputErr>(
++    batch_bits: usize,
++    commit_bits: usize,
++    query_bits: usize,
++) -> Result<(), FriError<CommitMmcsErr, InputErr>>
++where
++    Val: PrimeField64,
++    CommitMmcsErr: core::fmt::Debug,
++    InputErr: core::fmt::Debug,
++{
++    for (phase, bits) in [
++        (PowPhase::Batch, batch_bits),
++        (PowPhase::CommitPhase, commit_bits),
++        (PowPhase::Query, query_bits),
++    ] {
++        // Zero difficulty never samples, so any field supports it.
++        // A positive one must pass the same two bounds the bit sampler asserts.
++        let fits = bits < usize::BITS as usize && (1u64 << bits) < Val::ORDER_U64;
++        if bits != 0 && !fits {
++            return Err(FriError::UnsupportedPowBits { phase, bits });
++        }
++    }
++    Ok(())
++}
++
+ /// Verifies a FRI proof.
+ ///
+ /// # Overview
+@@ -523,6 +576,15 @@
+         return Err(FriError::ZeroFoldingArity);
+     }
+ 
++    // Reject a grinding difficulty the base field cannot sample.
++    //
++    // The commit and query phases grind inside this run, so an unsupported one would panic below.
++    check_pow_bits::<Val, _, _>(
++        params.batch_proof_of_work_bits,
++        params.commit_proof_of_work_bits,
++        params.query_proof_of_work_bits,
++    )?;
++
+     // Reject an instance with nothing committed.
+     //
+     // Every derived quantity below comes from the committed heights.
+@@ -3083,6 +3145,99 @@
+     }
+ 
+     #[test]
++    fn rejects_a_query_difficulty_past_the_field_order() {
++        // Invariant: a grinding difficulty the field cannot sample is a rejection, not a panic.
++        //
++        // Fixture state: BabyBear, p = 15 * 2^27 + 1, an honest proof at zero difficulty.
++        //
++        //     2^30 = 1073741824 < p = 2013265921 < 2^31 = 2147483648
++        //
++        // Mutation: verify under a query difficulty of 31 bits.
++        // The challenger's bit sampler asserts 2^31 < p, so the run must stop before it.
++        let f = make_test_fixture();
++        let mut params = f.fri_params.clone();
++        params.query_proof_of_work_bits = 31;
++
++        let mut challenger = f.challenger.clone();
++        let err = run_verify_fri(
++            &params,
++            &f.proof,
++            &mut challenger,
++            &f.commitments_with_opening_points,
++            &f.input_mmcs,
++            f.alpha,
++        )
++        .expect_err("a 31-bit query difficulty must be rejected over BabyBear");
++
++        assert!(
++            matches!(
++                err,
++                FriError::UnsupportedPowBits {
++                    phase: PowPhase::Query,
++                    bits: 31,
++                }
++            ),
++            "expected UnsupportedPowBits for the query phase at 31 bits, got {err:?}"
++        );
++    }
++
++    #[test]
++    fn rejects_a_commit_difficulty_past_the_field_order() {
++        // Invariant: each phase's difficulty is checked on its own, and the phase is named.
++        //
++        // Fixture state: BabyBear, an honest proof at zero difficulty.
++        //
++        // Mutation: verify under a commit difficulty of 64 bits.
++        // That is past the word size, so the shift that builds the mask cannot even be formed.
++        let f = make_test_fixture();
++        let mut params = f.fri_params.clone();
++        params.commit_proof_of_work_bits = 64;
++
++        let mut challenger = f.challenger.clone();
++        let err = run_verify_fri(
++            &params,
++            &f.proof,
++            &mut challenger,
++            &f.commitments_with_opening_points,
++            &f.input_mmcs,
++            f.alpha,
++        )
++        .expect_err("a 64-bit commit difficulty must be rejected");
++
++        assert!(
++            matches!(
++                err,
++                FriError::UnsupportedPowBits {
++                    phase: PowPhase::CommitPhase,
++                    bits: 64,
++                }
++            ),
++            "expected UnsupportedPowBits for the commit phase at 64 bits, got {err:?}"
++        );
++    }
++
++    #[test]
++    fn pow_bits_bound_is_the_field_order() {
++        // Invariant: a difficulty b passes exactly when b = 0, or b < 64 and 2^b < p.
++        //
++        //     BabyBear, p = 2013265921
++        //
++        //     b =  0 : never samples        -> accepted
++        //     b = 30 : 2^30 = 1073741824 < p -> accepted
++        //     b = 31 : 2^31 = 2147483648 > p -> rejected
++        let check = |bits| check_pow_bits::<Val, (), ()>(0, 0, bits);
++        assert!(check(0).is_ok());
++        assert!(check(30).is_ok());
++        assert!(matches!(
++            check(31),
++            Err(FriError::UnsupportedPowBits {
++                phase: PowPhase::Query,
++                bits: 31,
++            })
++        ));
++    }
++
++    #[test]
+     #[should_panic(expected = "num_queries must be at least 1")]
+     fn prover_rejects_zero_queries() {
+         // The prover must refuse to build a vacuous proof.

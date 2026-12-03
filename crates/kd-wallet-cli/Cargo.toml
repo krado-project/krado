@@ -1,0 +1,47 @@
+[package]
+name = "kd-wallet-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The default build proves and verifies with kd-circuit's STARK prover. `mock-prover` only
+# compiles in kd-wallet's INSECURE stand-in prover/verifier (proof = statement hash) for tests
+# and fast devnets; it is used only with `--insecure-mock-proofs`, which requires
+# `--network devnet` (pairs with the daemon's `--insecure-mock-proofs`). Never enable it for a
+# public network.
+default = []
+mock-prover = ["kd-wallet/mock-prover"]
+
+[dependencies]
+# Global allocator of the release programs (mimalloc on musl only).
+kd-alloc = { path = "../kd-alloc" }
+kd-wallet = { path = "../kd-wallet" }
+# The default data directory (07 §7.15, D180).
+kd-core = { path = "../kd-core" }
+# The mainnet launch check (D189).
+kd-consensus = { path = "../kd-consensus" }
+clap.workspace = true
+hex.workspace = true
+rpassword.workspace = true
+zeroize.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+# `--version` with the git commit; the Windows icon (build.rs).
+kd-buildinfo = { path = "../kd-buildinfo" }
+
+[dev-dependencies]
+# In-process node with the real proof verifier for `tests/send_summary.rs` (the CLI proves with
+# the STARK prover); workspace crates only.
+kd-circuit = { path = "../kd-circuit" }
+kd-crypto = { path = "../kd-crypto" }
+kd-node = { path = "../kd-node" }
+kd-storage = { path = "../kd-storage" }
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

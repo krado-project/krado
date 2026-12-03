@@ -1,0 +1,28 @@
+krado patch 0009 (D191 step 2): the recursion's own workspace resolves `p3-poseidon1-air` to the
+vendored, patched copy (`../plonky3/p3-poseidon1-air`, `vendor/patches/plonky3/0009`: the
+full rounds multiply by the dense matrix, required by the Cauchy matrix of the width-24
+Poseidon1 table of patch 0001), next to the three crates of patch 0005; `Cargo.lock` follows.
+(Our workspace patches the crate in the root `Cargo.toml`.)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 4eca8e9..9551f5c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1247,8 +1247,6 @@ dependencies = [
+ [[package]]
+ name = "p3-poseidon1-air"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3b36f16f53deaf5b8d60a4fbbaf470d02b6d9c1c7e17f2c9002e72034ea70953"
+ dependencies = [
+  "p3-air",
+  "p3-field",
+diff --git a/Cargo.toml b/Cargo.toml
+index 3e2d145..d0dd915 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -127,3 +127,4 @@ opt-level = 3
+ p3-commit = { path = "../plonky3/p3-commit" }
+ p3-fri = { path = "../plonky3/p3-fri" }
+ p3-uni-stark = { path = "../plonky3/p3-uni-stark" }
++p3-poseidon1-air = { path = "../plonky3/p3-poseidon1-air" }

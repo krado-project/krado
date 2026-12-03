@@ -1,0 +1,195 @@
+krado patch 0010 (D192): the in-circuit batch-STARK verifier replays the proof of work before
+the LogUp challenges, as `p3_batch_stark`'s verifier does, instead of refusing every
+configuration with `lookup_proof_of_work_bits() != 0`.
+
+- `BatchProofTargets::lookup_pow_witness`: a public input after the lookup terminals when the
+  proof carries a witness (every proof with lookups does), with its value in `get_values`.
+- `get_perm_challenges`: before sampling the LogUp pair, a missing witness is an error; at zero
+  difficulty the witness must be zero (native `NonCanonicalLookupPowWitness`; in-circuit an ALU
+  row `w · w = 0`, since connecting the public input to the constant zero directly would make
+  its Public row and the Const row both create one witness slot, an unbalanced bus); otherwise
+  `check_pow_witness` observes it and asserts `bits` sampled bits zero
+  (`DuplexChallenger::check_witness`). A witness without lookups is an error
+  (`UnexpectedLookupPowWitness`). The out-of-domain grind is still refused (krado uses none).
+- Resource accounting counts the witness. The native replay (`generation.rs`) already checked it.
+- Not covered: the prepared-input contract (`prepared/input.rs`, `capture_input_shape`) ignores
+  `lookup_pow_witness`, so it does not bind whether a batch proof carries one. A proof that
+  differs from the prepared template there still fails closed: the verifier circuit's
+  public-input count no longer matches (`PublicInputLengthMismatch`), and the native challenge
+  replay (`generation.rs`) rejects a missing witness (`InvalidPowWitness`). krado does not use
+  the prepared batch path.
+
+diff --git a/recursion/src/backend/context.rs b/recursion/src/backend/context.rs
+index 4be1ff0..29ca380 100644
+--- a/recursion/src/backend/context.rs
++++ b/recursion/src/backend/context.rs
+@@ -210,6 +210,8 @@ where
+         limits,
+         proof.proof.lookup_terminals.iter().flatten().count(),
+     )?;
++    // krado patch 0010: the lookup PoW witness is a public input of the verifier circuit.
++    usage.add_scalar_elements(limits, usize::from(proof.proof.lookup_pow_witness.is_some()))?;
+     usage.add_scalar_elements(limits, usize::from(proof.w_binomial.is_some()))?;
+ 
+     add_cap::<SC, Comm>(&mut usage, limits, &proof.proof.commitments.main)?;
+diff --git a/recursion/src/types/proof.rs b/recursion/src/types/proof.rs
+index 113e0b7..736bb2d 100644
+--- a/recursion/src/types/proof.rs
++++ b/recursion/src/types/proof.rs
+@@ -59,6 +59,11 @@ pub struct BatchProofTargets<
+     /// Each present terminal is a single extension-field value (the sum of that AIR's per-row
+     /// rational contributions); the cross-AIR sum is checked to be zero during verification.
+     pub lookup_terminals: Vec<Option<Target>>,
++    /// Proof-of-work witness ground before the LogUp challenges (krado patch 0010): a public
++    /// input when the proof carries one (every proof with lookups does; it is zero when the
++    /// configuration grinds no bits), checked by the in-circuit batch verifier as the native
++    /// verifier checks it.
++    pub lookup_pow_witness: Option<Target>,
+     /// Log₂ of the trace domain size for all instances in a batch-STARK proof
+     pub degree_bits: Vec<usize>,
+ }
+@@ -351,6 +356,12 @@ impl<
+                     .map(|_| circuit.alloc_public_input("lookup terminal"))
+             })
+             .collect::<Vec<_>>();
++        // krado patch 0010: the lookup PoW witness follows the terminals (same order in
++        // `get_values`).
++        let lookup_pow_witness = input
++            .lookup_pow_witness
++            .as_ref()
++            .map(|_| circuit.alloc_public_input("lookup PoW witness"));
+ 
+         for instance in &opened_values_targets.instances {
+             aggregated_trace_local.extend(&instance.opened_values_no_lookups.trace_local_targets);
+@@ -404,6 +415,7 @@ impl<
+             flattened_opened_values_targets,
+             opening_proof,
+             lookup_terminals,
++            lookup_pow_witness,
+             degree_bits: input.degree_bits.clone(),
+         }
+     }
+@@ -415,7 +427,7 @@ impl<
+             opening_proof,
+             lookup_terminals,
+             degree_bits: _,
+-            lookup_pow_witness: _,
++            lookup_pow_witness,
+             ood_pow_witness: _,
+         } = input;
+ 
+@@ -423,6 +435,7 @@ impl<
+             .into_iter()
+             .chain(OpeningProof::get_values(opening_proof))
+             .chain(lookup_terminals.iter().flatten().map(|t| t.0))
++            .chain(lookup_pow_witness.iter().map(|&w| SC::Challenge::from(w)))
+             .collect()
+     }
+ 
+diff --git a/recursion/src/verifier/batch_stark.rs b/recursion/src/verifier/batch_stark.rs
+index bd1ec8d..8ff6da5 100644
+--- a/recursion/src/verifier/batch_stark.rs
++++ b/recursion/src/verifier/batch_stark.rs
+@@ -963,6 +963,7 @@ where
+         opened_values_targets,
+         opening_proof,
+         lookup_terminals,
++        lookup_pow_witness,
+         degree_bits,
+     } = proof_targets;
+     let instances = &opened_values_targets.instances;
+@@ -1212,12 +1213,12 @@ where
+         Some(CommitmentRole::Trace)
+     );
+ 
+-    // The recursive verifier replays no lookup or out-of-domain grind, so it only accepts the
+-    // zero difficulty, at which the native transcript absorbs nothing for either phase.
+-    if config.lookup_proof_of_work_bits() != 0 || config.ood_proof_of_work_bits() != 0 {
++    // The recursive verifier replays no out-of-domain grind, so it only accepts the zero
++    // difficulty, at which the native transcript absorbs nothing for that phase. krado patch
++    // 0010: it replays the lookup grind (`get_perm_challenges`) as the native verifier does.
++    if config.ood_proof_of_work_bits() != 0 {
+         return Err(VerificationError::InvalidProofShape(
+-            "recursive batch-STARK verification requires zero lookup and OOD proof of work"
+-                .to_string(),
++            "recursive batch-STARK verification requires zero OOD proof of work".to_string(),
+         ));
+     }
+ 
+@@ -1273,7 +1274,9 @@ where
+         &mut challenger,
+         all_lookups,
+         lookup_gadget,
+-    );
++        config.lookup_proof_of_work_bits(),
++        *lookup_pow_witness,
++    )?;
+ 
+     // Then, observe the permutation commitment, if any, and every present lookup terminal.
+     if let Some(permutation) = &commitments_targets.permutation_targets {
+@@ -1720,7 +1723,9 @@ pub(crate) fn get_perm_challenges<
+     challenger: &mut CircuitChallenger<WIDTH, RATE, CP>,
+     all_lookups: &[Vec<Lookup<Val<SC>>>],
+     lookup_gadget: &LG,
+-) -> Vec<Vec<Target>>
++    lookup_pow_bits: usize,
++    lookup_pow_witness: Option<Target>,
++) -> Result<Vec<Vec<Target>>, VerificationError>
+ where
+     Val<SC>: PrimeField64,
+     SC::Challenge: ExtensionField<Val<SC>>,
+@@ -1731,9 +1736,34 @@ where
+         "single-pair bus-prefix challenge layout requires exactly two challenges per lookup"
+     );
+ 
+-    // Match native: no lookups anywhere ⇒ an empty challenge layout per instance, and no samples.
++    // Match native: no lookups anywhere ⇒ an empty challenge layout per instance, and no samples
++    // (and no lookup PoW witness: native `p3_batch_stark` rejects one with
++    // `UnexpectedLookupPowWitness`).
+     if !all_lookups.iter().any(|contexts| !contexts.is_empty()) {
+-        return all_lookups.iter().map(|_| Vec::new()).collect();
++        if lookup_pow_witness.is_some() {
++            return Err(VerificationError::InvalidProofShape(
++                "lookup PoW witness without lookups".to_string(),
++            ));
++        }
++        return Ok(all_lookups.iter().map(|_| Vec::new()).collect());
++    }
++
++    // krado patch 0010: replay the grind that guards the lookup challenges, as the native
++    // verifier's lookup phase does (`p3_batch_stark::transcript`): a missing witness is
++    // rejected; with a zero difficulty nothing is absorbed and the witness must be zero
++    // (`NonCanonicalLookupPowWitness`); otherwise the witness is observed and `bits` sampled
++    // bits must be zero (`DuplexChallenger::check_witness`).
++    let witness = lookup_pow_witness.ok_or_else(|| {
++        VerificationError::InvalidProofShape("missing lookup PoW witness".to_string())
++    })?;
++    if lookup_pow_bits == 0 {
++        // The witness is a public input: connected to the constant zero directly, the Public
++        // and the Const row would both create one witness slot (an unbalanced bus). An ALU row
++        // `w · w = 0` reads both and enforces `w = 0` in any field.
++        let square = circuit.mul(witness, witness);
++        circuit.assert_zero(square);
++    } else {
++        challenger.check_pow_witness(circuit, lookup_pow_bits, witness)?;
+     }
+ 
+     // Draw the single `(alpha, beta)` pair for the whole batch (extension-field elements).
+@@ -1786,7 +1816,7 @@ where
+         .collect();
+ 
+     // Lay the challenges out per instance: `[bus_prefix[bus], beta]` for each lookup.
+-    bus_ids
++    Ok(bus_ids
+         .iter()
+         .map(|instance_buses| {
+             instance_buses
+@@ -1794,7 +1824,7 @@ where
+                 .flat_map(|&bus| [bus_prefix[bus], beta])
+                 .collect()
+         })
+-        .collect()
++        .collect())
+ }
+ 
+ /// Observe opened values in the circuit in the correct order to match native.

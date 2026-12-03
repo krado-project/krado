@@ -1,0 +1,13 @@
+# Vendored, patched Plonky3 0.9.0-rc.2 crates (vendor/README.md). Each member is the crates.io
+# package of that version with `vendor/patches/plonky3/` applied; this file and `Cargo.lock` are
+# the project's own. The `[patch]` section makes the members' registry dependents (and the
+# members' own dev-dependencies) resolve to these copies when built from this workspace.
+[workspace]
+resolver = "2"
+members = ["p3-commit", "p3-fri", "p3-uni-stark", "p3-poseidon1-air"]
+
+[patch.crates-io]
+p3-commit = { path = "p3-commit" }
+p3-fri = { path = "p3-fri" }
+p3-uni-stark = { path = "p3-uni-stark" }
+p3-poseidon1-air = { path = "p3-poseidon1-air" }

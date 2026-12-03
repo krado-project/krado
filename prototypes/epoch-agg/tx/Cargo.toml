@@ -1,0 +1,39 @@
+[package]
+name = "plonky3-tx"
+description = "2->2 transaction AIR of prototypes/plonky3-tx, ported to Plonky3 0.9.0-rc.2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Proof-system hash geometry of the transaction proof (see src/config.rs).
+#   default:      width-24 Poseidon2, rate 12, 12-element digests (recursion-friendly; needs the
+#                 vendored patch on the recursion side)
+#   m2-geometry:  width-24, rate 14, 10-element digests (the M2 configuration)
+#   w16-geometry: width-16, rate 8, 8-element digests (the only geometry unpatched
+#                 Plonky3-recursion can verify for a quintic proof)
+m2-geometry = []
+w16-geometry = []
+
+[dependencies]
+p3-air.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-koala-bear.workspace = true
+p3-matrix.workspace = true
+p3-maybe-rayon.workspace = true
+p3-merkle-tree.workspace = true
+p3-poseidon2.workspace = true
+p3-poseidon2-air.workspace = true
+p3-security.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+p3-util.workspace = true
+rand.workspace = true
+bincode.workspace = true
+serde.workspace = true
+rayon.workspace = true

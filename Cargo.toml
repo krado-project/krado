@@ -1,0 +1,119 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["prototypes", "vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace.dependencies]
+serde_json = "=1.0.152"
+thiserror = "=2.0.21"
+hex = "=0.4.3"
+proptest = "=1.11.0"
+tempfile = "=3.27.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+jsonrpsee = { version = "=0.26.1", features = ["server", "client-core"] }
+# Plain-HTTP JSON-RPC client for tests; `default-features = false` keeps hyper-rustls (and with it
+# rustls/tls12) out of the workspace build.
+jsonrpsee-http-client = { version = "=0.26.1", default-features = false }
+clap = { version = "=4.6.6", features = ["derive"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.22", features = ["env-filter"] }
+getrandom = "=0.4.2"
+redb = "=4.3.0"
+ruint = { version = "=1.20.1", default-features = false, features = ["std"] }
+# Plonky3 0.9.0-rc.2 (D19, D47): KoalaBear field and the generic Poseidon1 round layers that
+# evaluate the Poseidon authors' reference instance (kd-crypto::poseidon, D191).
+p3-field = "=0.9.0-rc.2"
+p3-koala-bear = "=0.9.0-rc.2"
+p3-poseidon1 = "=0.9.0-rc.2"
+p3-symmetric = "=0.9.0-rc.2"
+# Plonky3 proof system for the transaction circuit (kd-circuit, M3).
+p3-air = "=0.9.0-rc.2"
+p3-challenger = "=0.9.0-rc.2"
+p3-commit = "=0.9.0-rc.2"
+p3-dft = "=0.9.0-rc.2"
+p3-fri = "=0.9.0-rc.2"
+p3-matrix = "=0.9.0-rc.2"
+p3-maybe-rayon = "=0.9.0-rc.2"
+p3-merkle-tree = "=0.9.0-rc.2"
+p3-security = "=0.9.0-rc.2"
+p3-uni-stark = "=0.9.0-rc.2"
+p3-util = "=0.9.0-rc.2"
+# Epoch aggregation (kd-epoch, M8): batch-STARK node proofs, LogUp, and the vendored
+# Plonky3-recursion (D47) at commit 3a69ba6 plus `vendor/patches/` (`vendor/README.md`).
+p3-batch-stark = "=0.9.0-rc.2"
+p3-lookup = "=0.9.0-rc.2"
+p3-circuit = { path = "vendor/plonky3-recursion/circuit" }
+p3-circuit-prover = { path = "vendor/plonky3-recursion/circuit-prover" }
+p3-recursion = { path = "vendor/plonky3-recursion/recursion" }
+p3-poseidon1-circuit-air = { path = "vendor/plonky3-recursion/poseidon1-circuit-air" }
+rand = "=0.10.3"
+# Test oracle of the proof codec only (D199; dev-dependency of kd-circuit): the proof encoding is
+# `kd_circuit::codec::wire`, spec 04 §4.1.
+bincode = "=1.3.3"
+# Secret hygiene (zeroisation, constant-time comparison) in kd-crypto, kd-core, kd-wallet.
+zeroize = { version = "=1.9.1", features = ["derive"] }
+subtle = "=2.6.1"
+# Wallet encryption at rest (spec 07 §7.6): Argon2id key derivation, XChaCha20-Poly1305 records.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+# Array-reference KEM trait of libcrux (expanded X-Wing decapsulation keys in kd-crypto::kem).
+libcrux-traits = "=0.0.9"
+# Password prompt without echo (wallet-cli, wallet-rpc).
+rpassword = "=7.5.4"
+# wallet-rpc HTTP middleware (authentication); already in the lock file through jsonrpsee-server.
+tower = { version = "=0.5.3", default-features = false }
+# The node RPC's accept loop on a public bind (D135: header deadline, per-address limits);
+# already in the lock file through jsonrpsee-server, with the same features.
+hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+# HTTP Basic credentials of wallet-rpc `--rpc-login`; already in the lock file.
+base64 = "=0.22.1"
+
+# The vendored, patched Plonky3 0.9.0-rc.2 crates (`vendor/plonky3`, `vendor/README.md`): the
+# single-commitment layout of the zero-knowledge randomizer (D44, D49). Every `p3-*` dependent,
+# the vendored Plonky3-recursion included, resolves to these copies.
+[patch.crates-io]
+p3-commit = { path = "vendor/plonky3/p3-commit" }
+p3-fri = { path = "vendor/plonky3/p3-fri" }
+p3-uni-stark = { path = "vendor/plonky3/p3-uni-stark" }
+p3-poseidon1-air = { path = "vendor/plonky3/p3-poseidon1-air" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+float_arithmetic = "deny"
+cast_possible_truncation = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+debug = 1
+
+# Release artifacts (`scripts/release.sh`, docs/testnet.md "Release builds"): the release profile
+# without debug info and with thin LTO. `cargo build --release` and the tests keep
+# `[profile.release]`. codegen-units = 16 (not 1): measured on the build server, the full
+# two-flavour build (then with the since removed Qt GUI) took 679 s instead of 972 s, provers
+# are within noise (epoch nodes +0.3 to +3 %, transaction proofs no slower), and two clean
+# builds stay bit-identical (docs/testing.md "Release builds"). With codegen-units = 1,
+# p3-recursion and kd-epoch alone need over 75 minutes each.
+[profile.dist]
+inherits = "release"
+debug = 0
+strip = "debuginfo"
+codegen-units = 16
+lto = "thin"
+
+[profile.test]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3

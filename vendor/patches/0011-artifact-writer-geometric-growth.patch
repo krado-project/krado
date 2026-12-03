@@ -1,0 +1,100 @@
+krado patch 0011: the artifact `Writer` grows its buffer geometrically (from 256 bytes, capped at
+its limit) instead of reserving exactly the bytes of each write. The exact reservation
+reallocated on almost every 4-byte field; with an allocator that cannot grow a block in place
+(mimalloc with MI_SECURE >= 3) every one copied the whole buffer, so encoding (and chain-proof
+verification, which re-encodes for canonicality) was quadratic in the artifact size. Same bytes;
+vendored unit test `writer_grows_geometrically_within_the_limit`.
+
+diff --git a/recursion/src/artifact/wire.rs b/recursion/src/artifact/wire.rs
+index 7717338..a37e1cd 100644
+--- a/recursion/src/artifact/wire.rs
++++ b/recursion/src/artifact/wire.rs
+@@ -12,6 +12,8 @@ use super::{ArtifactError, ArtifactKind, ArtifactLimits};
+ const MAGIC: &[u8; 8] = b"P3RCART\0";
+ const VERSION: u16 = 2;
+ const HEADER_BYTES: usize = 17;
++/// First capacity of a writer's buffer (krado patch 0011).
++const MIN_WRITER_CAPACITY: usize = 256;
+ 
+ pub(crate) fn checked_product(left: usize, right: usize) -> Result<usize, ArtifactError> {
+     left.checked_mul(right).ok_or(ArtifactError::LengthOverflow)
+@@ -80,11 +82,26 @@ impl Writer {
+                 limit: self.max_bytes,
+             });
+         }
+-        self.bytes
+-            .try_reserve_exact(bytes.len())
+-            .map_err(|_| ArtifactError::AllocationFailed {
+-                component: "encoded bytes",
+-            })?;
++        // krado patch 0011: grow geometrically (capped at `max_bytes`) instead of reserving
++        // exactly the bytes of each write. An exact reservation per write reallocates on almost
++        // every field written: with an allocator that cannot grow a block in place (mimalloc
++        // with MI_SECURE >= 3) every write copies the whole buffer, so encoding is quadratic in
++        // the artifact size. The encoded bytes are unchanged.
++        let spare = self.bytes.capacity() - self.bytes.len();
++        if spare < bytes.len() {
++            let target = self
++                .bytes
++                .capacity()
++                .saturating_mul(2)
++                .max(MIN_WRITER_CAPACITY)
++                .min(self.max_bytes)
++                .max(actual);
++            self.bytes
++                .try_reserve_exact(target - self.bytes.len())
++                .map_err(|_| ArtifactError::AllocationFailed {
++                    component: "encoded bytes",
++                })?;
++        }
+         self.bytes.extend_from_slice(bytes);
+         Ok(())
+     }
+@@ -935,4 +952,47 @@ mod tests {
+             })
+         );
+     }
++
++    /// krado patch 0011: the buffer grows geometrically up to the limit, so encoding `n` bytes
++    /// in 4-byte fields reallocates `O(log n)` times (not once per field) and never reserves
++    /// past the limit.
++    #[test]
++    fn writer_grows_geometrically_within_the_limit() {
++        let limit = 2_000_000 - super::HEADER_BYTES;
++        let mut writer = Writer::new(limit);
++        let mut capacity = writer.bytes.capacity();
++        let mut growths = 0;
++        let mut copied = 0;
++        let mut written = 0;
++        while written + 4 <= limit {
++            writer.write_u32(written as u32).unwrap();
++            written += 4;
++            if writer.bytes.capacity() != capacity {
++                growths += 1;
++                copied += writer.bytes.len() - 4;
++                capacity = writer.bytes.capacity();
++            }
++            assert!(capacity <= limit);
++        }
++        assert_eq!(writer.bytes.len(), written);
++        assert!(growths <= 16, "{growths} reallocations for {written} bytes");
++        assert!(copied <= 2 * written, "{copied} bytes copied for {written} bytes");
++        // The rest up to the exact limit fits; one byte more does not.
++        let rest = limit - written;
++        writer.write_bytes(&[7; 4][..rest]).unwrap();
++        assert_eq!(writer.bytes.len(), limit);
++        assert_eq!(writer.bytes.capacity(), limit);
++        assert_eq!(
++            writer.write_u8(0),
++            Err(ArtifactError::DecodeLimitExceeded {
++                component: "encoded bytes",
++                actual: limit + 1,
++                limit,
++            })
++        );
++        // Small limits: never more than the limit.
++        let mut small = Writer::new(64);
++        small.write_u32(1).unwrap();
++        assert_eq!(small.bytes.capacity(), 64);
++    }
+ }
