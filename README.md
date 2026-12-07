@@ -107,6 +107,17 @@ cargo build --release -p kd-node -p kd-wallet-cli -p kd-wallet-rpc -p kd-stratum
 - Measurements: [`docs/benchmarks.md`](docs/benchmarks.md).
 - Architecture: [`docs/architecture.md`](docs/architecture.md); dependencies: [`docs/dependencies.md`](docs/dependencies.md).
 
+## Donations
+
+Voluntary donations to the initial developers:
+
+- Monero (XMR): `84GJbi1hHKNfvcXEnsabD3MjdNqC7ZT1CEHDXDjPA6PFNuaZP8DgBhkU8v3et6tcafMczSVVymHk5Ua1VLyACC3aT2UqvU4`
+- Bitcoin (BTC): `bc1q3sv8qfet30cqv7llagpltqljzw7hqy2wvv5vjw`
+
+These are the initial developers' own addresses, not a project fund: the protocol pays nobody for
+development (no premine, no founders' reward, no dev fee), and the project itself holds no funds
+before mainnet ([`CONTRIBUTING.md`](CONTRIBUTING.md), "Funding"; [`docs/governance.md`](docs/governance.md) §7.5).
+
 ## License
 
 BSD-3-Clause (`LICENSE`, as Monero; D187). Third-party code keeps its own licence: RandomX

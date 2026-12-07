@@ -80,7 +80,8 @@ The specification in [`spec/`](spec/README.md) is the source of truth.
 
 There is no premine, no founders' reward and no dev fee: nobody is paid by the protocol for
 development. Before mainnet the project has no funds and accepts no donations; all work is
-unpaid. After mainnet, work can be funded in XKD through the community funding process
+unpaid by the project. Voluntary donations to the initial developers personally, at the addresses
+in `README.md`, are not project funds. After mainnet, work can be funded in XKD through the community funding process
 (`docs/governance.md` §7): proposals with milestones, escrowed by Core Team members and paid
 after review.
 
