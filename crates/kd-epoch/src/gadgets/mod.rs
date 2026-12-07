@@ -12,6 +12,7 @@
 
 pub mod arith;
 pub mod basic;
+pub mod hash;
 pub mod inputs;
 pub mod items;
 pub mod payee;

@@ -80,7 +80,7 @@ pub fn max_block_weight_bound(params: &Params, m_l: u64) -> u64 {
 /// weight at most `max_weight`. Header and coinbase cost `PERM_MULT` units per byte, epoch
 /// proofs one unit per byte, and a transaction of nominal weight `n` carries at most
 /// `tx_bytes + WITNESS_MAX ≤ n · WITNESS_DISCOUNT` bytes; one more byte per unit covers the
-/// length prefixes (every transaction weighs at least 179 units). Not a consensus rule: used
+/// length prefixes (every transaction weighs at least 211 units). Not a consensus rule: used
 /// to size buffers (RPC bodies).
 pub fn max_block_bytes(params: &Params, max_weight: u64) -> u64 {
     if params.perm_mult == 0 {
@@ -146,23 +146,76 @@ mod tests {
         let z = p.full_reward_zone;
         assert_eq!(max_block_weight_bound(&p, z), 20 * z);
         assert_eq!(max_block_weight_bound(&p, u64::MAX), u64::MAX);
-        // A transaction at its nominal weight with a witness of exactly WITNESS_MAX.
-        let n = nominal_weight(&p, 179, p.witness_max[0]);
-        assert!(max_block_bytes(&p, n) >= 179 + p.witness_max[0] + 10);
-        let r = nominal_weight(&p, 2611, p.witness_max[1]);
-        assert!(max_block_bytes(&p, r) >= 2611 + p.witness_max[1] + 10);
+        // A transaction at its nominal weight with a witness of exactly WITNESS_MAX (the
+        // smallest and the largest transaction of 03 §3.5).
+        let n = nominal_weight(&p, 211, p.witness_max[0]);
+        assert!(max_block_bytes(&p, n) >= 211 + p.witness_max[0] + 10);
+        let r = nominal_weight(&p, 2667, p.witness_max[1]);
+        assert!(max_block_bytes(&p, r) >= 2667 + p.witness_max[1] + 10);
         // Epoch proofs and header bytes weigh at least one unit per byte.
         assert!(max_block_bytes(&p, 1000) >= 1000);
         assert_eq!(max_block_bytes(&p, u64::MAX), u64::MAX);
     }
 
-    /// The nominal weights of 03 §3.5 (05 §5.8).
+    /// The nominal weights of 03 §3.5 (05 §5.8; Q128 proofs, D351, D392), and the transactions of
+    /// one kind that fit a block of weight `Z` (D352). D385 (with the slot): 167 831 / 185 751 /
+    /// 187 056, 23 / 21 / 21 per Z; D374 (285 queries): 298 493 / 316 413 / 331 236, 13 / 12 / 12.
     #[test]
     fn nominal_weights_of_the_spec() {
         let p = Params::mainnet();
-        assert_eq!(nominal_weight(&p, 179, p.witness_max[0]), 81_712);
-        assert_eq!(nominal_weight(&p, 1299, p.witness_max[0]), 99_632);
-        assert_eq!(nominal_weight(&p, 371, p.witness_max[1]), 91_543);
+        let z = p.full_reward_zone;
+        for (bytes, shape, nominal, per_z) in [
+            (211, 0, 138_544, 28),
+            (1331, 0, 156_464, 25),
+            (427, 1, 170_160, 23),
+        ] {
+            let w = nominal_weight(&p, bytes, p.witness_max[shape]);
+            assert_eq!(w, nominal, "{bytes}-byte transaction");
+            assert_eq!(z / w, per_z, "{bytes}-byte transactions per Z");
+        }
+        // V1 (D154) with the same transactions: 82 224 / 100 144 / 92 439, 48 / 39 / 43 per Z.
+        let v1 = Params {
+            witness_max: [315_392, 342_426],
+            ..p
+        };
+        for (bytes, shape, nominal, per_z) in [
+            (211, 0, 82_224, 48),
+            (1331, 0, 100_144, 39),
+            (427, 1, 92_439, 43),
+        ] {
+            let w = nominal_weight(&v1, bytes, v1.witness_max[shape]);
+            assert_eq!(w, nominal, "V1, {bytes}-byte transaction");
+            assert_eq!(z / w, per_z, "V1, {bytes}-byte transactions per Z");
+        }
+    }
+
+    /// D352: the bytes a block can carry per weight unit do not depend on `WITNESS_MAX`, so a
+    /// block of weight `2 · Z` (the largest at the minimum median) still fits one frame of the
+    /// peer protocol (`MAX_FRAME_LEN` = 32 MiB, 06 §6.2): its witnesses take at most
+    /// `WITNESS_DISCOUNT` bytes per unit.
+    #[test]
+    fn a_block_at_twice_z_fits_one_frame() {
+        let p = Params::mainnet();
+        let max_frame: u64 = 32 * 1024 * 1024;
+        let witness_bytes = 2 * p.full_reward_zone * p.witness_discount;
+        assert_eq!(witness_bytes, 32_000_000);
+        assert!(witness_bytes < max_frame);
+        // Every whole transaction carries less than WITNESS_DISCOUNT + 1 bytes per unit.
+        for (bytes, shape) in [(211, 0), (1331, 0), (427, 1), (2667, 1)] {
+            let w = nominal_weight(&p, bytes, p.witness_max[shape]);
+            assert!(bytes + p.witness_max[shape] <= w * p.witness_discount);
+        }
+        // D363: a claim (epoch-proof object, payee section included) also carries at most
+        // WITNESS_DISCOUNT bytes per unit, so a block made of claims fits one frame as well.
+        let claim = kd_core::types::MAX_EPOCH_PROOF_OBJECT_BYTES as u64;
+        assert!(claim <= p.epoch_proof_weight * p.witness_discount);
+        // D388: 2Z / EPOCH_PROOF_WEIGHT = 6 claims by weight; MAX_EPOCH_PROOFS_PER_BLOCK caps a
+        // block at 4, and even 6 maximal claims fit one frame.
+        let claims = 2 * p.full_reward_zone / p.epoch_proof_weight;
+        assert_eq!(claims, 6);
+        assert!(claims * claim < max_frame);
+        // One claim fits a slow-start block (weight Z) with room for transactions.
+        assert!(p.epoch_proof_weight < p.full_reward_zone);
     }
 
     #[test]
@@ -229,7 +282,7 @@ mod tests {
         assert_eq!(f_min(&old, g, z), (4 * bf).div_ceil(1000 * u128::from(z)));
         assert!(f > 2 * f_min(&old, g, z));
         // A plain 2→2 at tier 1 pays at least 10/1000 · base_full · w / Z.
-        let w = nominal_weight(&p, 179, p.witness_max[0]);
+        let w = nominal_weight(&p, 195, p.witness_max[0]);
         let fee = implied_fee(&p, 0, f, w).expect("fits");
         assert!(fee * 1000 * u128::from(z) >= 10 * bf * u128::from(w));
     }

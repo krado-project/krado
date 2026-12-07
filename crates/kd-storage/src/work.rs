@@ -28,16 +28,16 @@ pub struct WorkFact {
 }
 
 impl WorkFact {
-    fn encode(&self) -> [u8; 72] {
-        let mut out = [0; 72];
+    fn encode(&self) -> [u8; 88] {
+        let mut out = [0; 88];
         out[..8].copy_from_slice(&self.height.to_le_bytes());
-        out[8..40].copy_from_slice(&self.parent);
-        out[40..].copy_from_slice(&self.cumulative_work);
+        out[8..56].copy_from_slice(&self.parent);
+        out[56..].copy_from_slice(&self.cumulative_work);
         out
     }
 
     fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() != 72 {
+        if bytes.len() != 88 {
             return Err(StoreError::Corrupt {
                 table: "work_facts",
             });
@@ -106,7 +106,7 @@ impl WorkIndexState {
     fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let n = u32::try_from(self.params.len()).map_err(|_| corrupt())?;
-        let mut bytes = Vec::with_capacity(82 + self.params.len() + 72);
+        let mut bytes = Vec::with_capacity(114 + self.params.len() + 88);
         bytes.extend_from_slice(&FORMAT.to_le_bytes());
         bytes.extend_from_slice(&n.to_le_bytes());
         bytes.extend_from_slice(&self.params);
@@ -124,7 +124,7 @@ impl WorkIndexState {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_PARAMS_BYTES + 154 {
+        if bytes.len() > MAX_PARAMS_BYTES + 202 {
             return Err(corrupt());
         }
         let mut r = Reader { bytes, at: 0 };
@@ -258,10 +258,10 @@ mod tests {
     use crate::{BlockMeta, Store};
 
     fn fixture() -> (Id, WorkFact, WorkIndexState) {
-        let id = [7; 32];
+        let id = [7; 48];
         let fact = WorkFact {
             height: 0,
-            parent: [0; 32],
+            parent: [0; 48],
             cumulative_work: [1; 32],
         };
         let point = WorkPoint { height: 0, id };
@@ -345,7 +345,7 @@ mod tests {
         altered = encoded.clone();
         altered[..4].copy_from_slice(&2u32.to_le_bytes());
         assert!(WorkIndexState::decode(&altered).is_err());
-        let flag = 80 + state.params.len();
+        let flag = 112 + state.params.len();
         altered = encoded.clone();
         altered[flag] = 2;
         assert!(WorkIndexState::decode(&altered).is_err());
@@ -354,7 +354,7 @@ mod tests {
         for n in 0..bytes.len() {
             assert!(WorkFact::decode(&bytes[..n]).is_err());
         }
-        assert!(WorkFact::decode(&[0; 73]).is_err());
+        assert!(WorkFact::decode(&[0; 89]).is_err());
     }
 
     #[test]
@@ -405,7 +405,7 @@ mod tests {
         assert!(state.encode().is_err());
         let (_, _, mut state) = fixture();
         state.tip.height = 1;
-        state.tip.id = [8; 32];
+        state.tip.id = [8; 48];
         assert!(state.encode().is_err());
         state.ready = false;
         assert!(state.encode().is_ok());

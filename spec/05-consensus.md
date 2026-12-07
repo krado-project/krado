@@ -10,8 +10,8 @@
 | `EMISSION_SPEED_FACTOR` | 19 | fixed (D7) |
 | `TAIL_REWARD` | 600 000 000 000 (0.6 coin) | fixed (D7) |
 | `SLOW_START` | 10 080 blocks (~14 days) | provisional |
-| `AGG_EMISSION_SHARE` | 1% of the post-penalty base reward | fixed (D18) |
-| `AGG_FEE_SHARE` | 25% of fees | fixed (D18) |
+| `AGG_EMISSION_SHARE` | 3% of the post-penalty base reward | fixed (D18, D367) |
+| `AGG_FEE_SHARE` | 50% of fees | fixed (D18, D367) |
 | `COINBASE_MATURITY` | 60 blocks; MUST be < `CBQ_SLOTS` | fixed |
 | `MIN_COINBASE_OUTPUT` | 10^6 atomic (10^-6 coin) | provisional (testnet value confirmed, D150) |
 | `MAX_COINBASE_OUTPUTS` | 1024 | fixed |
@@ -23,14 +23,14 @@
 | `EPOCH_LEN` | 720 blocks (~1 day) | provisional |
 | `EPOCH_MIN_DEPTH` | 60 blocks: an epoch can be claimed from height `last(E) + EPOCH_MIN_DEPTH` on (5.10) | provisional |
 | `MAX_EPOCH_PROOFS_PER_BLOCK` | 4 (epochs claimed per block) | provisional |
-| `MAX_EPOCH_PROOF_BYTES` | 2 000 000 bytes: decoding bound of `EpochProof.proof.bytes` (04 §4.5); the measured chain proofs are 1 565 008 – 1 581 472 bytes (Poseidon1 node proofs since the second step of D191; 1.55–1.57 MB with Poseidon2, S4; 04 §4.5.5), so the bound leaves ≥ 20.9 % headroom (D71; raised from 1 600 000 by D126) | provisional |
-| `EPOCH_PROOF_WEIGHT` | 2 100 000 weight units per claimed epoch, independent of the proof's actual size and of the number of payees: the proof bytes at 1 unit per byte (≤ `MAX_EPOCH_PROOF_BYTES`) plus a maximum-size payee section at `PERM_MULT` (≤ 5 381 bytes, 5.8), 2 086 096 units, rounded up (D71, D80, D83, D126) | provisional |
+| `MAX_EPOCH_PROOF_BYTES` | 3 955 917 bytes: decoding bound of `EpochProof.proof.bytes` (04 §4.5), by the D48 procedure on the node proofs of the D394 keys (rate 1/8, 162 queries, leaf profile of D393): the largest of the measured node proofs (`I_k` keygen samples and bench proofs, `I_k`, `B`, `C`: 3 559 632 – 3 594 316 bytes, largest `I_17`, 04 §4.5.5), rounded up to 4 KiB, + 10 % (D363 rule, D395; re-derived whenever the node geometry or a node relation changes; 3 951 412 under D388, 6 618 727 under D363, V1: 2 000 000, D126) | provisional |
+| `EPOCH_PROOF_WEIGHT` | 1 200 000 weight units per claimed epoch, independent of the proof's actual size and of the number of payees: the proof bytes weighed like witness bytes (prunable, 5.10), `⌈MAX_EPOCH_PROOF_BYTES / WITNESS_DISCOUNT⌉` = 988 980, plus a maximum-size payee section at `PERM_MULT` (`1 + 7 878` bytes, 5.8, D372) = 126 064, 1 115 044 units, rounded up (D363 rule; D388 re-derived it from the D386 node proofs: 1 800 000 before; D395 keeps it: 1 113 917 units under D388). Consequences of the rule at D388: the miner's inclusion cap per claim `F_min · EPOCH_PROOF_WEIGHT` (5.8 rule 4) falls by one third, a claim takes 30 % of `Z` instead of 45 %, and `2Z` holds 6 claims by weight instead of 4 (a block still carries at most `MAX_EPOCH_PROOFS_PER_BLOCK` = 4; 6 maximal claims, 23.8 MB, would still fit one frame) | provisional |
 | `MAX_EPOCH_PAYEES` | 128: most payee positions per claimed epoch; the positional rule gives at most `64 + 63 = 127` by construction (the chain step is not a payee position, D145), so this is a derived check; it also bounds a payee group in the leaf relations (04 §4.5.2) and therefore stays 128 (04 §4.5.7, D79, D83) | provisional |
 | `PAYEE_DEPTH` | 6: the task level of an epoch's transition tree is `max(1, d − PAYEE_DEPTH)` for root level `d`, so it has at most `2^PAYEE_DEPTH = 64` task positions and `P(n) ≤ 2^(PAYEE_DEPTH+1) − 1 < MAX_EPOCH_PAYEES` payee positions (04 §4.5.7, D83) | provisional |
 | `U_LEAF` / `U_INNER` / `U_CHAIN` | 2 / 5 / 5 work units per leaf / inner node / chain step; a task position is credited the leaves and inner nodes of its canonical subtree, an upper position `U_INNER`, the root position `U_INNER + U_CHAIN` (its node and the chain step, which has no payee position of its own; 04 §4.5.7, D78, D145) | provisional |
 | `MAX_EPOCH_LEAVES` | 12 000 000 leaf slots per epoch, a 2→2 transaction counting 1 and an 8→2 transaction 2 (5.10, D75, D84), so that every epoch has `n(E) < 2^23` canonical leaves and is provable within `MAX_DEPTH = 24` (04 §4.5) | fixed |
 | `PRUNE_DEPTH` | 1 440 blocks; MUST be ≥ `max(ANCHOR_WINDOW, COINBASE_MATURITY, 2·EPOCH_LEN)`, the deepest reorganisation a node accepts (06 §6.8 `undo_horizon`), so that no accepted reorg disconnects the claim of an epoch whose witnesses were pruned (D63) | provisional |
-| `WITNESS_MAX(shape)` | 315 392 bytes (2→2), 342 426 bytes (8→2): largest measured witness rounded up to 4 KiB, plus 10% (D48, D154; two-commitment proof layout and signature slot of 04 §4.1) | provisional |
+| `WITNESS_MAX(shape)` | 540 672 bytes (2→2), 653 312 bytes (8→2) for Q128 proofs with the parameters of D384 on the transaction AIR of D390/D391 (04 §4.1, D350, D351, D392): the largest witness over 1 000 measured proofs per shape (D48 procedure: one proof plus 5 bytes of witness framing, 03 §3.5), rounded up to 4 KiB, plus 10 %, rounded up to a byte; largest proofs 487 730 / 590 530 bytes (`crates/kd-circuit/scripts/witness_max.sh`, derivation `scripts/witness_max.py`, D392). D385 (with the signature slot): 657 818 / 720 896, largest proofs 596 782 / 651 635. D374 (rate 1/8, 285 queries): 1 180 468 / 1 297 613, largest proofs 1 069 598 / 1 176 006 on the transaction AIR of D373 (1 065 698 / 1 177 462 on the AIR of D337–D349). V1 on the AIR before D337: 315 392 / 342 426 (D154) | provisional |
 | `PERM_MULT` | 16 weight units per permanent byte | provisional (testnet value confirmed, D150) |
 | `WITNESS_DISCOUNT` | 4 witness bytes per weight unit | provisional (testnet value confirmed, D150) |
 | `Z` (full reward zone) | 4 000 000 weight units | provisional (testnet value confirmed, D150) |
@@ -78,18 +78,18 @@ Header {
   version        : u8      = 1
   height         : varint
   timestamp      : varint  seconds since Unix epoch
-  prev_id        : 32 B
-  tx_root        : 32 B    root([leaf(SHA3("krado/v1/coinbase" ‖ coinbase)), leaf(txid_1), …, leaf(txid_n)])
-  witness_root   : 32 B    root([leaf(wtxid_1), …, leaf(wtxid_n)])
-  state_root     : 48 B    R_h, the commitment to the consensus state σ_h after this block (5.3; 12 field elements)
-  epoch_root     : 32 B    root([leaf(epoch_proof_id_1), …, leaf(epoch_proof_id_k)])  (k = k_h, 5.7; may be empty)
+  prev_id        : 48 B
+  tx_root        : 48 B    root([leaf(SHA3("krado/v1/coinbase" ‖ coinbase)), leaf(txid_1), …, leaf(txid_n)])
+  witness_root   : 48 B    root([leaf(wtxid_1), …, leaf(wtxid_n)])
+  state_root     : 52 B    R_h, the commitment to the consensus state σ_h after this block (5.3; 13 field elements, D370)
+  epoch_root     : 48 B    root([leaf(epoch_proof_id_1), …, leaf(epoch_proof_id_k)])  (k = k_h, 5.7; may be empty)
   weight         : varint  block_weight of this block (5.8), u64
   fees           : varint  fees(h): sum of the implied fees of the block's transactions, u128
   generated      : varint  G(h + 1): value in existence after this block (5.7), u128
   epochs_proven  : varint  number of epochs claimed on this chain up to and including this block (5.10), u64
   nonce          : u64
 }
-block_id = SHA3-256("krado/v1/block" ‖ serialize(Header))
+block_id = SHA3-384("krado/v1/block" ‖ serialize(Header))                    48 bytes (D340)
 
 Block {
   header, coinbase,
@@ -99,18 +99,18 @@ Block {
 }
 ```
 
-Serialisation: the **permanent body** is `coinbase ‖ n_tx ‖ txs`; the **prunable part** is the `n_tx` witnesses in transaction order and the `k_h` epoch proofs in claim order. They are stored and transferred separately (06 §6.7 carries the epoch proofs as `n_ep: u8 ‖ n_ep × EpochProof` with `n_ep = k_h`, or `n_ep = 0` where a peer no longer has them). `Header.nonce` is 8 bytes little-endian and stays the last field (07 §7.8); `state_root` is 12 field elements of 4 bytes each, every one canonical (01 §1.1); all other integers in headers, coinbases and epoch proofs are canonical varints unless shown as `u8`. The u64 fields (`height`, `timestamp`, `weight`, `epochs_proven`) are at most 10 bytes, the u128 fields (`fees`, `generated`) at most 19 bytes; larger or non-canonical varints are invalid. Every structure MUST consume exactly its bytes. Decoders reject a header, coinbase or transaction whose `version` is not 1 (a decoding failure, D82).
+Serialisation: the **permanent body** is `coinbase ‖ n_tx ‖ txs`; the **prunable part** is the `n_tx` witnesses in transaction order and the `k_h` epoch proofs in claim order. They are stored and transferred separately (06 §6.7 carries the epoch proofs as `n_ep: u8 ‖ n_ep × EpochProof` with `n_ep = k_h`, or `n_ep = 0` where a peer no longer has them). `Header.nonce` is 8 bytes little-endian and stays the last field (07 §7.8); `state_root` is 13 field elements of 4 bytes each, every one canonical (01 §1.1); all other integers in headers, coinbases and epoch proofs are canonical varints unless shown as `u8`. The u64 fields (`height`, `timestamp`, `weight`, `epochs_proven`) are at most 10 bytes, the u128 fields (`fees`, `generated`) at most 19 bytes; larger or non-canonical varints are invalid. Every structure MUST consume exactly its bytes. Decoders reject a header, coinbase or transaction whose `version` is not 1 (a decoding failure, D82).
 
 **SHA3 Merkle roots:**
 
 ```
-leaf(x)     = SHA3-256("krado/v1/leaf" ‖ x)
-node(l, r)  = SHA3-256("krado/v1/node" ‖ l ‖ r)
-tree_root   : leaves padded with 32 zero bytes to the next power of two (an empty list is one zero leaf), then node() pairwise
-root(list)  = SHA3-256("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root)
+leaf(x)     = SHA3-384("krado/v1/leaf" ‖ x)
+node(l, r)  = SHA3-384("krado/v1/node" ‖ l ‖ r)
+tree_root   : leaves padded with 48 zero bytes to the next power of two (an empty list is one zero leaf), then node() pairwise
+root(list)  = SHA3-384("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root)
 ```
 
-Header size ≈ 213 bytes typical, 263 bytes at most (D67). `weight` includes the header itself, so the miner chooses `weight` as a fixed point of the weight formula (the varint length of `weight` changes at most once per template). The coinbase `extra_nonce` is not part of the state `σ`, so varying it changes `tx_root` but not `state_root`.
+Header size ≈ 281 bytes typical, 259 bytes at least, 331 bytes at most (D67, D344, D372: four 48-byte ids and the 52-byte `state_root`; within the 408-byte blob of the miners' `rx/2` job). `weight` includes the header itself, so the miner chooses `weight` as a fixed point of the weight formula (the varint length of `weight` changes at most once per template). The coinbase `extra_nonce` is not part of the state `σ`, so varying it changes `tx_root` but not `state_root`.
 
 ## 5.3 State
 
@@ -118,30 +118,30 @@ The consensus state has two parts (D65, D67, D68):
 
 | Part | Component | Structure | Updated by |
 |---|---|---|---|
-| **proven state `σ`**, committed by `state_root` | note tree | append-only Merkle tree, `H2` nodes (01 §1.2), wide digests, depth `NOTE_TREE_DEPTH = 32`; empty leaf = zero wide digest, empty subtree roots `E_0 = 0^10`, `E_{k+1} = H2(E_k, E_k)`; `σ` holds its root `note_root` and its leaf count `note_count` | note commitments |
-| | nullifier tree | indexed Merkle tree (below), `H2` nodes, wide digests, depth `NF_TREE_DEPTH = 40`; `σ` holds its root `nf_root` and leaf count `nf_count` | nullifiers |
+| **proven state `σ`**, committed by `state_root` | note tree | append-only Merkle tree, MD2 `node` nodes (01 §1.2, D371), wide digests, depth `NOTE_TREE_DEPTH = 32`; empty leaf = zero wide digest, empty subtree roots `E_0 = 0^13`, `E_{k+1} = node(E_k, E_k)`; `σ` holds its root `note_root` and its leaf count `note_count` | note commitments |
+| | nullifier tree | indexed Merkle tree (below), MD2 `node` nodes, wide digests, depth `NF_TREE_DEPTH = 40`; `σ` holds its root `nf_root` and leaf count `nf_count` | nullifiers |
 | | coinbase-maturity queue | Merkle tree of `CBQ_SLOTS = 64` slots (below); `σ` holds its root `cbq_root` | coinbases |
 | **header-derived** (5.7, 5.8) | `G`, `AGG[E]`, claimed epochs, block weights and medians, `F_min` | computed from the header fields `weight`, `fees`, `generated`, `epochs_proven` of the chain | headers |
 
 Nodes keep `σ` (or at least `note_root`) of the last `ANCHOR_WINDOW` blocks for anchors.
 
-**Notation.** `S12(ds, x)` is the protocol sponge (01 §1.2, D64) with domain constant `ds` over the field-element sequence `x`, with its length binding, returning a 12-element proof digest. Every hash here is domain- and length-bound (D64); the raw `Sponge12` is not used directly. `limbs16_u64(x)` (4 elements) and `limbs16_u128(x)` (8 elements) are the 16-bit little-endian limbs of an unsigned integer; `[x]` is a single field element `< p`. The domain constants `DS_STATE`, `DS_NFLEAF`, `DS_CBQ`, `DS_CBQSTEP`, `DS_CBQNODE`, `DS_PREC`, `DS_PRECNODE`, `DS_HIST` are those of 01 §1.2. `pack_fixed` is the fixed-length byte packing of 01 §1.1 (32 bytes → 11 elements, each `< 2^24`, the last `< 2^16`).
+**Notation.** `S12(ds, x)` is the protocol sponge (01 §1.2, D64) with domain constant `ds` over the field-element sequence `x`, with its length binding, returning a 13-element proof digest (D370; the name is historical). Every hash here is domain- and length-bound (D64); the raw sponge is not used directly. `limbs16_u64(x)` (4 elements) and `limbs16_u128(x)` (8 elements) are the 16-bit little-endian limbs of an unsigned integer; `[x]` is a single field element `< p`. The domain constants `DS_STATE`, `DS_NFLEAF`, `DS_CBQ`, `DS_CBQSTEP`, `DS_CBQNODE`, `DS_PREC`, `DS_PRECNODE`, `DS_HIST` are those of 01 §1.2. `pack_fixed` is the fixed-length byte packing of 01 §1.1 (32 bytes → 11 elements, each `< 2^24`, the last `< 2^16`).
 
-**State vector and `state_root`** (D68; the registry fields that D105 appended were removed by D132). The state after block `h` is the 40-element vector
+**State vector and `state_root`** (D68; the registry fields that D105 appended were removed by D132). The state after block `h` is the 47-element vector (D337, D369, D370)
 
 ```
-σ_h = note_root (10) ‖ limbs16_u64(note_count) (4) ‖ nf_root (10) ‖ limbs16_u64(nf_count) (4) ‖ cbq_root (12)
-R_h = S12(DS_STATE, limbs16_u64(h) ‖ σ_h)                       12-element digest; Header.state_root = R_h
+σ_h = note_root (13) ‖ limbs16_u64(note_count) (4) ‖ nf_root (13) ‖ limbs16_u64(nf_count) (4) ‖ cbq_root (13)
+R_h = S12(DS_STATE, limbs16_u64(h) ‖ σ_h)                       13-element digest; Header.state_root = R_h
 ```
 
-Byte encoding of `σ` (P2P, 06 §6.7): the 40 elements, 4 bytes each, 160 bytes; every element canonical and every limb `< 2^16`.
+Byte encoding of `σ` (P2P, 06 §6.7): the 47 elements, 4 bytes each, 188 bytes; every element canonical and every limb `< 2^16`.
 
 **Nullifier tree** (D69). An indexed Merkle tree: an append-only tree of leaves that form a linked list sorted by value.
 
-- Leaf `(v, u)`: `v` a nullifier (8-element digest), `u` the next larger nullifier in the set, `u = 0^8` meaning "none" (+∞). `nf_leaf(v, u) = H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])` (each argument padded to a wide digest). An empty slot is `0^10`; empty subtrees are the note tree's `E_k`. The root `nf_root` is the depth-40 Merkle root over the slots `0 … 2^40 − 1` with `H2` nodes.
-- Order: digests compare as their 32-byte encodings (01 §1.1) read as **256-bit little-endian integers**, i.e. exactly the lexicographic order of the **reversed** encoding (byte 31 most significant). Equivalently, by field elements: element 7 most significant, each element compared as an integer `< p` (the elements are the 4-byte little-endian words of the encoding). It is not the lexicographic order of the encoding itself (D82). Nullifiers enter the tree as their 8 canonical elements.
-- Initial tree: the sentinel leaf `(0^8, 0^8)` at index 0, `nf_count = 1`. The sentinel is not a nullifier; the **nullifier set** is the set of values `v` of all other leaves.
-- **Insertion** of a nullifier `v` (`n = nf_count`): there is a leaf `(lv, lu)` at some index `i < n` with `lv < v` and (`lu = 0^8` or `v < lu`) — this is the non-membership proof; it is replaced by `(lv, v)`; then the empty slot `n` receives `(v, lu)` and `nf_count = n + 1`. If no such leaf exists (`v` is already in the set, or `v = 0^8`), the insertion fails; a nullifier `0^8` is therefore never accepted. A block that would make `nf_count` exceed `2^40` is invalid.
+- Leaf `(v, u)`: `v` a nullifier (9-element digest), `u` the next larger nullifier in the set, `u = 0^9` meaning "none" (+∞). `nf_leaf(v, u) = f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (one permutation of `f`, 01 §1.2; 9 + 1 + 9 + 5 = 24 elements, D371). An empty slot is `0^13`; empty subtrees are the note tree's `E_k`. The root `nf_root` is the depth-40 Merkle root over the slots `0 … 2^40 − 1` with MD2 `node` nodes.
+- Order: digests compare as their 36-byte encodings (01 §1.1) read as **288-bit little-endian integers**, i.e. exactly the lexicographic order of the **reversed** encoding (byte 35 most significant). Equivalently, by field elements: element 8 most significant, each element compared as an integer `< p` (the elements are the 4-byte little-endian words of the encoding). It is not the lexicographic order of the encoding itself (D82). Nullifiers enter the tree as their 9 canonical elements.
+- Initial tree: the sentinel leaf `(0^9, 0^9)` at index 0, `nf_count = 1`. The sentinel is not a nullifier; the **nullifier set** is the set of values `v` of all other leaves.
+- **Insertion** of a nullifier `v` (`n = nf_count`): there is a leaf `(lv, lu)` at some index `i < n` with `lv < v` and (`lu = 0^9` or `v < lu`) — this is the non-membership proof; it is replaced by `(lv, v)`; then the empty slot `n` receives `(v, lu)` and `nf_count = n + 1`. If no such leaf exists (`v` is already in the set, or `v = 0^9`), the insertion fails; a nullifier `0^9` is therefore never accepted. A block that would make `nf_count` exceed `2^40` is invalid.
 
 Nodes need not store the tree structure beyond what they use: the native set semantics ("absent from the set, then added") are exactly those of a sorted set, and the root follows from the leaves in insertion order.
 
@@ -149,11 +149,11 @@ Nodes need not store the tree structure beyond what they use: the native set sem
 
 ```
 q ← S12(DS_CBQ, limbs16_u64(j) ‖ [n])                       n = number of coinbase outputs of block j
-q ← S12(DS_CBQSTEP, q ‖ cm_k)   for k = 0 … n − 1           cm_k as in 03 §3.6 (22 elements per step)
+q ← S12(DS_CBQSTEP, q ‖ cm_k)   for k = 0 … n − 1           cm_k as in 03 §3.6 (26 elements per step)
 q_j = q
 ```
 
-`cbq_root` is the depth-6 Merkle root over the 64 slots with nodes `S12(DS_CBQNODE, left ‖ right)`; an empty slot is the zero digest `0^12`. At the end of block `h` slot `h mod 64` is overwritten with `q_h`; slots are not cleared when their commitments mature, so at the end of block `h` the slots of blocks `h − CBQ_SLOTS + 1 … h − COINBASE_MATURITY` hold already matured (stale) digests and those of `h − COINBASE_MATURITY + 1 … h` the pending ones (with the v1 values: `h − 63 … h − 60` and `h − 59 … h`). Empty slots are `0^12` at the leaf level only; nodes above them are hashed normally (D82).
+`cbq_root` is the depth-6 Merkle root over the 64 slots with nodes `S12(DS_CBQNODE, left ‖ right)`; an empty slot is the zero digest `0^13`. At the end of block `h` slot `h mod 64` is overwritten with `q_h`; slots are not cleared when their commitments mature, so at the end of block `h` the slots of blocks `h − CBQ_SLOTS + 1 … h − COINBASE_MATURITY` hold already matured (stale) digests and those of `h − COINBASE_MATURITY + 1 … h` the pending ones (with the v1 values: `h − 63 … h − 60` and `h − 59 … h`). Empty slots are `0^13` at the leaf level only; nodes above them are hashed normally (D82).
 
 **Genesis state.** `σ_0 = (E_32, 0, nf_root_0, 1, cbq_root_0)`, where `nf_root_0` is the tree holding only the sentinel leaf and `cbq_root_0` the queue with slot 0 = `q_0` (the genesis coinbase has no outputs, `n = 0`) and all other slots empty. `R_0` is therefore a protocol constant, independent of the launch parameters (5.11).
 
@@ -176,7 +176,7 @@ Validity is split into **header rules**, which a node checks on headers alone be
 4. `fees_h ≤ G(h)` (D82); every `payout_i < 2^64`, and `Σ_i payout_i ≤ cb_total(h) ≤ Σ_i payout_i + miner_cap(h)`.
 5. `W'_h ≥ 0` (5.8).
 
-Bounds (D82). The fees of a valid block are paid from notes created before it, so `fees_h ≤ G(h)` holds on every valid chain; as a header rule it bounds every economic quantity of a header chain that passes the header rules, before any body is checked: rule 4 gives `G(h + 1) ≤ G(h) + base'(h)`, hence `G < 2^110`, `agg(h) < 2^109`, `AGG[E] < 2^119` (`EPOCH_LEN < REC_SLOTS`), `claimed(h) < 2^121`, and `0 ≤ cb_total(h) < 2^128`. Implementations MUST still evaluate the header rules without overflow on arbitrary header field values (e.g. with ≥ 256-bit intermediates). The checks of rules 2–5 are evaluated in the order listed; the genesis header is exempt (5.11) and its derived quantities use `G(0) = 0`, `epochs_proven_{−1} = 0`, `k_0 = 0`.
+Bounds (D82). The fees of a valid block are paid from notes created before it, so `fees_h ≤ G(h)` holds on every valid chain; as a header rule it bounds every economic quantity of a header chain that passes the header rules, before any body is checked: rule 4 gives `G(h + 1) ≤ G(h) + base'(h)`, hence `G < 2^110`, `agg(h) < 2^110` (`agg(h) ≤ 3 · base'(h) / 100 + G(h) / 2`, D367), `AGG[E] < 2^120` (`EPOCH_LEN < REC_SLOTS`), `claimed(h) < 2^122`, and `0 ≤ cb_total(h) < 2^128`. Implementations MUST still evaluate the header rules without overflow on arbitrary header field values (e.g. with ≥ 256-bit intermediates). The checks of rules 2–5 are evaluated in the order listed; the genesis header is exempt (5.11) and its derived quantities use `G(0) = 0`, `epochs_proven_{−1} = 0`, `k_0 = 0`.
 
 **Body rules:**
 
@@ -201,7 +201,7 @@ A block that fails any rule is invalid. Because witnesses are committed, a node 
 ## 5.5 Proof of work
 
 - Hash function: **RandomX v2 with a project-specific configuration** (D12, D39, D133): upstream RandomX at master commit `a901d5bff16517ecf5c98c92c233e8480e259fc4` (release v2.0.1 plus the later fixes), RandomX **v2** algorithm (`RANDOMX_FLAG_V2`: 384-instruction programs, the v2 CFROUND rule, AES mixing of the F/E registers, prefetch two iterations ahead), with `RANDOMX_ARGON_SALT = "kradoRX\x01"` (8 bytes); all other parameters are the upstream defaults (256 MiB cache, ~2 GiB dataset). There is no RandomX v1 rule.
-- Seed key for height `h`: `block_id` at seed height `s(h) = 0` if `h ≤ RX_EPOCH + RX_LAG`, else `(h − RX_LAG − 1) & ~(RX_EPOCH − 1)`.
+- Seed key for height `h`: the **first 32 bytes** of `block_id` at seed height `s(h) = 0` if `h ≤ RX_EPOCH + RX_LAG`, else `(h − RX_LAG − 1) & ~(RX_EPOCH − 1)` (D344: `block_id` has 48 bytes since D340; the RandomX key is a public dataset selector, no security bound rests on its width, and miners' `rx/2` jobs take a 32-byte seed).
 - Hashing blob: `serialize(Header)`. Miners vary `nonce` and the coinbase `extra_nonce` (which changes `tx_root`).
 - Proof-of-work value: the RandomX v2 commitment `pow = Blake2b-256(blob ‖ RandomX_v2(seed, blob))` (32-byte Blake2b output; upstream `randomx_calculate_commitment(blob, hash)`, the value xmrig's `rx/2` compares with the target).
 - Valid iff `pow`, read as a 256-bit little-endian integer, `≤ target(h)`.
@@ -254,7 +254,7 @@ base_full(h) = max(TAIL_REWARD, raw(h))
 base(h)      = floor(base_full(h) · min(h, SLOW_START) / SLOW_START)   # multiply first
 base'(h)     = penalty(base(h), weight_h, M_S(h))                       # 5.8
 fees(h)      = fees_h
-agg(h)       = floor(base'(h) / 100) + floor(fees(h) / 4)
+agg(h)       = floor(3 · base'(h) / 100) + floor(fees(h) / 2)          # AGG_EMISSION_SHARE, AGG_FEE_SHARE (D367)
 k_h          = epochs_proven_h − epochs_proven_{h−1}                   number of epochs claimed by block h (header rule 3: ≥ 0)
 E_i          = epochs_proven_{h−1} + i,   i = 0 … k_h − 1             the claimed epochs, in order
 AGG[E]       = Σ agg(h') over the heights h' of epoch E with h' ≥ 1   aggregator reward of epoch E (complete once last(E) < h)
@@ -299,9 +299,11 @@ block_weight(b)      = PERM_MULT · (|Header| + |Coinbase| − |payee section|) 
 W'_h                 = weight_h − PERM_MULT · (|Header_h| + 2 + varint_len(h)) − k_h · EPOCH_PROOF_WEIGHT     (signed)
 ```
 
-`nominal_weight` depends only on `kind` (v1 values in 03 §3.5), so it stays a per-kind constant in the epoch circuit (04 §4.5.2) and in the implied fee below.
+`nominal_weight` depends only on `kind` (values in 03 §3.5), so it stays a per-kind constant in the epoch circuit (04 §4.5.2) and in the implied fee below.
 
-`|Header|` and `|Coinbase|` are their exact serialised sizes (the coinbase weight is exact, not nominal, D74). The **payee section** of a coinbase is its `n_claims` byte, its leaf counts and its payee outputs (5.7, 03 §3.6); it is not weighed byte by byte but covered by `EPOCH_PROOF_WEIGHT`, which includes a maximum-size section (per claim ≤ 4 bytes of leaf count and 128 · 42 bytes of outputs, 5 380 bytes, plus the shared `n_claims` byte, which belongs to the payee section also when `k_h = 0`; D80, D83), so that the weight of a claim does not depend on how many payee positions it has. `W'_h` is the body-dependent part of the weight: the transactions' nominal weights plus `PERM_MULT` times the coinbase bytes other than its version byte, height, extra-nonce length byte and payee section, i.e. `PERM_MULT · (varint_len(n_out) + Σ_{miner outputs k} (32 + varint_len(v_k)) + |extra_nonce|)`. The epoch proofs, which are prunable (5.10), weigh a constant `EPOCH_PROOF_WEIGHT` per claimed epoch (D71), so that the weight follows from the header and the permanent body even where the proof bytes are gone; a 16× multiplier would make a ~1.5 MB proof (04 §4.5) far exceed `Z`. At the minimum median `M_S = Z` a block can carry at most one claim during slow start (`2 · EPOCH_PROOF_WEIGHT > Z`) and at most three afterwards (`weight_h ≤ 2 · M_S`), so a backlog of proven epochs is claimed over consecutive blocks (D126).
+**Capacity with Q128 proofs (D352).** `Z`, `WITNESS_DISCOUNT`, `PERM_MULT` and the fee factors keep their values. A transaction of nominal weight `n` carries at most `tx_bytes + WITNESS_MAX ≤ WITNESS_DISCOUNT · n` bytes, header and coinbase carry at most one byte per unit, and a claim (its `EpochProof` object, ≤ 3 962 540 bytes) at most `WITNESS_DISCOUNT` bytes per unit of `EPOCH_PROOF_WEIGHT` (D363), so the bytes a block can carry per weight unit do not depend on the proof system: a block of weight `2 · Z` (the largest at the minimum median) encodes, witnesses included, to at most 32 000 000 bytes plus its length prefixes, below one frame of the peer protocol (`MAX_FRAME_LEN` = 33 554 432 bytes, 06 §6.7), exactly as before D350, and every node limit derived from `WITNESS_MAX` or from the frame (06 §6.7, §6.8) stays consistent without paging. What changes is the transaction count: the nominal weights grow from 82 224 / 100 144 / 92 439 (the same transactions with V1 proofs) to 138 544 / 156 464 / 170 160 (plain 2→2 / 2→2 with a first contact / plain 8→2, 03 §3.5; D392, rate 1/16 and 133 queries of D384 on the AIR without the signature slot; 167 831 / 185 751 / 187 056 with the slot, D385; 298 493 / 316 413 / 331 236 with the 285-query proofs of D374), so a block of weight `Z` holds 28 / 25 / 23 transactions instead of 48 / 39 / 43 (`⌊2·Z / n⌋` = 57 / 51 / 47 at the median limit; 23 / 21 / 21 under D385, 13 / 12 / 12 under D374), about 0.23 transactions per second at `Z`, and the implied fee of a transaction at a given tier and `F_min` grows by the same factor, ×1.68 / ×1.56 / ×1.84. Restoring the V1 count (`Z` × ≈ 1.7 or `WITNESS_DISCOUNT` = 7, computed for D392) would make the largest block ≈ 53–56 MB at `2 · Z`, more than one frame, and needs paged block transfer; it is an open owner decision (`docs/design/pq128-consensus.md` §4), not part of D352.
+
+`|Header|` and `|Coinbase|` are their exact serialised sizes (the coinbase weight is exact, not nominal, D74). The **payee section** of a coinbase is its `n_claims` byte, its leaf counts and its payee outputs (5.7, 03 §3.6); it is not weighed byte by byte but covered by `EPOCH_PROOF_WEIGHT`, which includes a maximum-size section (per claim ≤ 4 bytes of leaf count and `P(2^23)` = 127 outputs of ≤ 62 bytes, 7 878 bytes, plus the shared `n_claims` byte, which belongs to the payee section also when `k_h = 0`; D80, D83), so that the weight of a claim does not depend on how many payee positions it has. `W'_h` is the body-dependent part of the weight: the transactions' nominal weights plus `PERM_MULT` times the coinbase bytes other than its version byte, height, extra-nonce length byte and payee section, i.e. `PERM_MULT · (varint_len(n_out) + Σ_{miner outputs k} (52 + varint_len(v_k)) + |extra_nonce|)`. The epoch proofs, which are prunable (5.10), weigh a constant `EPOCH_PROOF_WEIGHT` per claimed epoch (D71), so that the weight follows from the header and the permanent body even where the proof bytes are gone; like witnesses, their bytes count `1 / WITNESS_DISCOUNT` unit each (D363; a 16× multiplier would make a ~6 MB proof, 04 §4.5, far exceed `Z`). At the minimum median `M_S = Z` a block can carry at most two claims during slow start (`3 · EPOCH_PROOF_WEIGHT > Z`; one claim leaves 2 200 000 units, ≈ 7 plain transactions) and at most four afterwards (`weight_h ≤ 2 · M_S`, also `MAX_EPOCH_PROOFS_PER_BLOCK`), so a backlog of proven epochs is claimed over consecutive blocks (D126, D363).
 
 **Medians.** For block `h`, the windows are the blocks `[h − N, h − 1]` with the weights in their headers (`weight`, genesis included); positions before genesis are filled with `Z`. Weights are `u64`. `median` of a list: sort ascending; odd length → middle element; even length → `floor((a + b) / 2)` of the two middle elements.
 
@@ -328,25 +330,25 @@ Each epoch proof proves the **state transition** of its epoch and, recursively, 
 EpochProof {
   epoch    : varint
   n_leaves : varint                                       1 ≤ n_leaves ≤ 2^23: the leaf count n of the proof's transition tree
-  payees   : [ pd: 32 B ; P(n_leaves) ]                   the positional payee list (04 §4.5.7, D76, D83)
+  payees   : [ pd: 52 B ; P(n_leaves) ]                   the positional payee list (04 §4.5.7, D76, D83; wide `pd`, D338)
   proof    : (system_id: u8, len: varint, bytes)          len ≤ MAX_EPOCH_PROOF_BYTES
 }
-epoch_proof_id = SHA3-256("krado/v1/epoch" ‖ serialize(EpochProof))
+epoch_proof_id = SHA3-384("krado/v1/epoch" ‖ serialize(EpochProof))
 ```
 
 The positional list replaces the former single `pd_agg`: one payout destination per payee position of the canonical tree of `n_leaves` leaves, in level-major order (task positions, upper positions level by level, the root position last; there is no chain position, D145; 04 §4.5.7). Its length `P(n_leaves) ≤ MAX_EPOCH_PAYEES` follows from `n_leaves`; entries may repeat; every `pd` MUST be a canonical digest and `n_leaves` (a u64 varint) within its bounds, otherwise the epoch proof is malformed (a decoding failure). The units are not encoded: they follow from `n_leaves` (04 §4.5.7). The list's digest `Y` is computed by the native rule of 04 §4.5.7 (the chain step bound to the root position's `pd`, so a chain proof made with any other `pd` does not verify). The block that claims the proof repeats the list in its permanent body (the `pd` as payee outputs, one per position, and `n_leaves` in the coinbase, 03 §3.6), so it survives the pruning of the proof.
 
 **Claims in epoch order** (D71; the order is a user decision). Epochs are claimed one after the other: the header field `epochs_proven` counts the claimed epochs, and block `h` claims `E_i = epochs_proven_{h−1} + i` for `i < k_h` (5.7), each at the earliest at height `last(E_i) + EPOCH_MIN_DEPTH` (header rule 3). Block 0 belongs to epoch 0 but is not a transition; epoch 0 proves blocks `1 … last(0)` from `σ_0`.
 
-**Validity of an epoch proof.** Epoch proof `i` of block `h` is valid iff `epoch = E_i`, `n_leaves = n(E_i)` (the canonical leaf count, below), `system_id = 2`, `len ≤ MAX_EPOCH_PROOF_BYTES`, and the proof verifies under the pinned key of the chain relation (`B` for `E_i = 0`, `C` otherwise; 04 §4.5) against the 56-element statement
+**Validity of an epoch proof.** Epoch proof `i` of block `h` is valid iff `epoch = E_i`, `n_leaves = n(E_i)` (the canonical leaf count, below), `system_id = 2`, `len ≤ MAX_EPOCH_PROOF_BYTES`, and the proof verifies under the pinned key of the chain relation (`B` for `E_i = 0`, `C` otherwise; 04 §4.5; keys and `VK_C` of D394) against the 58-element statement (D376)
 
 ```
-limbs16_u64(E_i) ‖ R_{last(E_i)} ‖ A_{E_i} ‖ VK_C ‖ Y_i ‖ [n] ‖ [d(n)] ‖ 0^2          n = n_leaves
+limbs16_u64(E_i) ‖ R_{last(E_i)} ‖ A_{E_i} ‖ VK_C ‖ Y_i ‖ [n] ‖ [d(n)]          n = n_leaves
 ```
 
 where `R_{last(E_i)}` is the `state_root` of the header at height `last(E_i)` of this chain and `A_{E_i}` is the header accumulator of 04 §4.5, computed by the node from the headers of this chain, `d(n) = max(2, 1 + ⌈log2 n⌉)` and `Y_i` is the digest of the proof's positional list (04 §4.5.7). The statement depends only on the headers and on `n_leaves`, so a pending proof can be verified as soon as the headers up to `last(E)` are known; `n(E)` depends on the bodies of `E`, which every node that connected the blocks of `E` holds. For sync (step 2 below) a proof is verified with its own `n_leaves`: the state it proves does not depend on `n`, which matters only for the payout. Payee group `i` of the same block's coinbase pays the list's entries their shares `v_{i,p}` of `payout_i` (5.7).
 
-**Rewards.** Each claimed epoch pays its own `AGG[E]` (1% of the post-penalty emission and 25% of the fees of its blocks, D18): `incl_i` to the miner that includes the proof, the rest `payout_i` split among the proof's payee positions by work units (5.7; D76: the provers of the task positions and of the upper positions, the chain step credited to the root position's prover, 04 §4.5.7, D145). Because `incl_i = min(AGG[E], F_min(h) · EPOCH_PROOF_WEIGHT)`, no epoch is ever unclaimable for lack of reward (an empty epoch still pays ≥ 1% of 720 blocks' emission, far above the inclusion fee). The expensive transition proofs of different epochs can be computed in parallel and ahead of time; only the cheap chain step is sequential (04 §4.5).
+**Rewards.** Each claimed epoch pays its own `AGG[E]` (3% of the post-penalty emission and 50% of the fees of its blocks, D18, D367): `incl_i` to the miner that includes the proof, the rest `payout_i` split among the proof's payee positions by work units (5.7; D76: the provers of the task positions and of the upper positions, the chain step credited to the root position's prover, 04 §4.5.7, D145). Because `incl_i = min(AGG[E], F_min(h) · EPOCH_PROOF_WEIGHT)`, no epoch is ever unclaimable for lack of reward (an empty epoch still pays ≥ 3% of 720 blocks' emission, far above the inclusion fee). The expensive transition proofs of different epochs can be computed in parallel and ahead of time; only the cheap chain step is sequential (04 §4.5).
 
 **No deadline, stalls** (D71). Nothing in block validity depends on an epoch being claimed: if no proof arrives, `AGG[E]` stays claimable, every node keeps the witnesses of the unproven epochs (pruning below only deletes data of claimed epochs), and new nodes sync from the last claimed epoch and validate the rest with witnesses. Nodes report the proof lag (`tip`'s epoch minus `epochs_proven`) and SHOULD warn when it exceeds 3 epochs. A permanently unprovable epoch can only result from a disagreement between the native rules and the circuit (a consensus bug, fixed by an upgrade, 08 §8.7); the epoch limit removes the only legitimate cause:
 
@@ -388,7 +390,7 @@ A snapshot proof does not supersede a node's definitive native `HISTORY` rejecti
 ## 5.11 Genesis and launch
 
 - Announced in advance (D15): `GENESIS_TIME`, a Bitcoin block height `H_btc` that will be mined shortly before `GENESIS_TIME`, `T_A`, and the final software version.
-- The genesis block is **deterministic**: `version = 1`, `height = 0`, `timestamp = GENESIS_TIME`, `prev_id = 0^32`, coinbase `{version 1, height 0, no outputs, extra_nonce = hash of Bitcoin block H_btc}` (32 bytes in the order block explorers and `getblockhash` display them, D128), no transactions, no epoch proofs, `tx_root`, `witness_root`, `epoch_root` per 5.2, `state_root = R_0` (5.3, a protocol constant), `fees = 0`, `generated = 0`, `epochs_proven = 0`, `weight` = the smallest fixed point of `block_weight` of this block (5.8), `nonce = 0`. It is exempt from PoW and from the header rules; its `block_id` is the RandomX seed of the first epoch.
+- The genesis block is **deterministic**: `version = 1`, `height = 0`, `timestamp = GENESIS_TIME`, `prev_id = 0^48`, coinbase `{version 1, height 0, no outputs, extra_nonce = hash of Bitcoin block H_btc}` (32 bytes in the order block explorers and `getblockhash` display them, D128), no transactions, no epoch proofs, `tx_root`, `witness_root`, `epoch_root` per 5.2, `state_root = R_0` (5.3, a protocol constant), `fees = 0`, `generated = 0`, `epochs_proven = 0`, `weight` = the smallest fixed point of `block_weight` of this block (5.8), `nonce = 0`. It is exempt from PoW and from the header rules; its `block_id` is the RandomX seed of the first epoch.
 - Release procedure: as soon as Bitcoin block `H_btc` is mined, the genesis is computed and the binaries embedding it are published; anyone can recompute it from the announced parameters. Blocks before `GENESIS_TIME` are impossible (5.6).
 - A **devnet** (only) may override `GENESIS_TIME` and the Bitcoin hash at startup, for private networks that start now with the real ASERT schedule (D128), and its ASERT anchor target `T_A` as an **initial difficulty** `N ≥ 2^DEVNET_POW_SHIFT` expected hashes per block, `T_A = ⌊MAX_TARGET / N⌋` (D129; `POW_LIMIT` stays the devnet's); testnet and mainnet nodes refuse overrides. The P2P `network_id` covers the genesis id (06 §6.7, D134), so nodes of devnets with different genesis overrides refuse each other at the handshake. `T_A` is not committed by the genesis block (nor by the network id): every node and wallet of such a devnet must use the same value.
 - No premine, no founders' reward, no dev fund (D7). Slow start and ASERT remove the advantage of mining immediately after launch.

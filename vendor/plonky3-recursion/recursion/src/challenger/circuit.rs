@@ -352,9 +352,18 @@ impl<const WIDTH: usize, const RATE: usize, C: ChallengerPermConfig>
     {
         // krado patch: width-generic, so the D=1 width-24 shape works too.
         let new_start = !self.duplexed_once;
-        let inputs: Vec<Option<Target>> = (0..WIDTH)
-            .map(|i| if i < RATE { Some(self.state[i]) } else { None })
-            .collect();
+        let rate_ext = poseidon1_config.rate_ext();
+        // krado patch: a sponge rate narrower than the table rate (rate 11 on the width-24
+        // table) carries its length tag itself; see `Self::narrow_rate_inputs`.
+        let (inputs, table_absorb_len) = if RATE < rate_ext {
+            let inputs = self.narrow_rate_inputs(circuit, new_start, absorb_len, rate_ext);
+            (inputs, 0)
+        } else {
+            let inputs = (0..WIDTH)
+                .map(|i| if i < RATE { Some(self.state[i]) } else { None })
+                .collect();
+            (inputs, absorb_len)
+        };
         self.duplexed_once = true;
 
         let outputs = circuit
@@ -362,11 +371,61 @@ impl<const WIDTH: usize, const RATE: usize, C: ChallengerPermConfig>
                 poseidon1_config,
                 new_start,
                 inputs,
-                absorb_len,
+                table_absorb_len,
             )
             .expect("poseidon1 base permutation should succeed");
 
         self.state = outputs;
+    }
+
+    /// Input slots of a D=1 duplex step whose sponge rate `RATE` is narrower than the table rate
+    /// `rate_ext` (krado patch; rate 11, capacity 13 on the width-24 table of rate 12).
+    ///
+    /// Table rate lanes `RATE..rate_ext` hold the sponge's leading capacity elements, and lane
+    /// `RATE` is the one native `DuplexChallenger` adds the absorbed length to. The row runs with
+    /// the table's own tag `absorb_len = 0` (it would land on lane `rate_ext`), so:
+    ///
+    /// - a chain start feeds every table rate lane over CTL: the sponge rate, the constant tag on
+    ///   lane `RATE` and zero on the rest. The AIR pins only lanes `rate_ext..` of a chain start
+    ///   to zero; it binds an unfed rate lane of a chain start to nothing.
+    /// - an absorb that continues the chain feeds the sponge rate and lane `RATE` as the previous
+    ///   output (CTL-exposed, every table rate lane is) plus the tag, one ALU addition; lanes
+    ///   `RATE + 1..rate_ext` stay empty and the AIR's rate chain binds them to the previous
+    ///   output, like every capacity lane from `rate_ext` on.
+    /// - a squeeze that continues the chain feeds nothing: every lane is chained.
+    ///
+    /// Chaining is by row adjacency in the shared D=1 table: no other row of that table may sit
+    /// between two duplex steps of one transcript.
+    fn narrow_rate_inputs<EF>(
+        &self,
+        circuit: &mut CircuitBuilder<EF>,
+        new_start: bool,
+        absorb_len: usize,
+        rate_ext: usize,
+    ) -> Vec<Option<Target>>
+    where
+        EF: p3_field::Field,
+    {
+        debug_assert!(RATE < rate_ext && rate_ext <= WIDTH);
+        let mut inputs = vec![None; WIDTH];
+        if new_start {
+            let zero = circuit.define_const(EF::ZERO);
+            let tag = circuit.define_const(EF::from_u8(absorb_len as u8));
+            for (i, slot) in inputs.iter_mut().enumerate().take(rate_ext) {
+                *slot = Some(match i {
+                    i if i < RATE => self.state[i],
+                    i if i == RATE => tag,
+                    _ => zero,
+                });
+            }
+        } else if absorb_len > 0 {
+            for (slot, &value) in inputs.iter_mut().zip(&self.state[..RATE]) {
+                *slot = Some(value);
+            }
+            let tag = circuit.define_const(EF::from_u8(absorb_len as u8));
+            inputs[RATE] = Some(circuit.add(self.state[RATE], tag));
+        }
+        inputs
     }
 
     /// Poseidon1 D>=2 duplexing. See [`Self::duplexing_ext`].
@@ -433,6 +492,15 @@ impl<const WIDTH: usize, const RATE: usize> CircuitChallenger<WIDTH, RATE, Posei
     /// Create a Poseidon1 challenger with KoalaBear D1 Width16 (base field challenges).
     pub const fn new_koalabear_poseidon1_base() -> Self {
         Self::new(Poseidon1Config::KOALA_BEAR_D1_W16)
+    }
+}
+
+impl CircuitChallenger<24, 11, Poseidon1Config> {
+    /// Create a Poseidon1 challenger with KoalaBear D1 Width24 at sponge rate 11, capacity 13
+    /// (krado patch), matching native `DuplexChallenger<KoalaBear, P, 24, 11>`. The table's rate
+    /// lane 11 carries the first capacity element; see [`Self::narrow_rate_inputs`].
+    pub const fn new_koalabear_poseidon1_w24_rate11() -> Self {
+        Self::new(Poseidon1Config::KOALA_BEAR_D1_W24)
     }
 }
 

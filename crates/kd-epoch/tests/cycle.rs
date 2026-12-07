@@ -16,22 +16,22 @@ use kd_epoch::native::witness::RecordW;
 use kd_epoch::node::NodeVerifier;
 use kd_epoch::slot::{Child, commitment};
 use kd_epoch::statement::{
-    ChainStmt, Dig8, Digest, NodeStatement, ZERO, history, limbs16_u64, positional_y, y_chain,
+    ChainStmt, Digest, NodeStatement, Pd, ZERO, history, limbs16_u64, positional_y, y_chain,
 };
 use kd_epoch::testing;
 use p3_field::PrimeCharacteristicRing;
 
-fn vk_of(v: &NodeVerifier) -> Digest {
-    chain::commitment_digest(v).expect("vk")
+fn key_of(v: &NodeVerifier) -> chain::Key {
+    chain::node_commitment(v).expect("key")
 }
 
 /// Run-time inputs of `C` in the tests; the boundary opening defaults to the one of the
 /// stand-in `P_E` of the root (`common::boundary` of its `D_in` and `E`).
 #[derive(Clone, Copy)]
 struct Inp<'a> {
-    vk: &'a Digest,
+    key: &'a chain::Key,
     epoch: u64,
-    pd: &'a Dig8,
+    pd: &'a Pd,
     prev_selectors: Option<&'a [Challenge]>,
     t_selectors: Option<&'a [Challenge]>,
     root_keys: Option<&'a [F]>,
@@ -39,9 +39,9 @@ struct Inp<'a> {
 }
 
 impl<'a> Inp<'a> {
-    fn new(vk: &'a Digest, epoch: u64, pd: &'a Dig8) -> Self {
+    fn new(key: &'a chain::Key, epoch: u64, pd: &'a Pd) -> Self {
         Self {
-            vk,
+            key,
             epoch,
             pd,
             prev_selectors: None,
@@ -62,7 +62,7 @@ fn run_c(
         .map(|st| common::boundary(&st.d_in, st.epoch))
         .ok_or_else(|| kd_epoch::EpochError::Circuit("root statement".into()))?;
     let si = StepInputs {
-        vk: inp.vk,
+        key: inp.key,
         epoch: inp.epoch,
         pd: inp.pd,
         boundary: inp.boundary.unwrap_or(&default),
@@ -100,6 +100,7 @@ fn t_child<'a>(sys: &'a System, t: &'a Node, level: u8) -> Child<'a> {
 fn chain_of_three_epochs_and_cycle_soundness() {
     let sys = System::new();
     let vk = sys.c.vk().expect("vk");
+    let key = sys.c.key().expect("key");
     let (b, c) = (&sys.b.relation, &sys.c.relation);
     chain::check_cycle(&sys.i2.relation.verifier, &b.verifier, &c.verifier).expect("cycle");
     let pc = pd(70);
@@ -121,7 +122,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
     let a0 = history(&ZERO, &t0.st().p, 0);
     let a1 = history(&a0, &t1.st().p, 1);
     let a2 = history(&a1, &t2.st().p, 2);
-    let lists: [Vec<Dig8>; 3] = [
+    let lists: [Vec<Pd>; 3] = [
         vec![pd(50), pd(20)],
         vec![pd(50), pd(50), pd(21)],
         vec![pd(50), pd(50), pd(50), pd(30), pd(31), pd(32)],
@@ -184,10 +185,10 @@ fn chain_of_three_epochs_and_cycle_soundness() {
             "{what} accepted"
         );
     }
-    // vk must be commit(C) natively.
+    // vk must be S12(DS_VK, commit(C)) natively.
     assert!(chain::verify_chain(b, c, &c2.proof, &wrong(&e2, &|s| s.vk = ZERO)).is_err());
 
-    let inp = |e: u64| Inp::new(&vk, e, &pc);
+    let inp = |e: u64| Inp::new(&key, e, &pc);
     // ---- (1) a child with another vk: a valid B proof made with vk = 0.
     let b0_bad = accepted(&sys.b.prepared, &b.verifier, || {
         sys.b.circuit.run(t_child(&sys, &t0, 2), &ZERO, &pc)
@@ -474,6 +475,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
     )
     .expect("C'");
     let vkw = cw.vk().expect("vk'");
+    let keyw = cw.key().expect("key'");
     assert_ne!(vkw, vk);
     let tw0_child = tw0.child(
         &i2w.relation.verifier,
@@ -490,7 +492,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
                 &sys,
                 bw0.child(v, PREV_BASE),
                 t_child(&sys, &t1w, 2),
-                &Inp::new(&vkw, 1, &pc),
+                &Inp::new(&keyw, 1, &pc),
                 "twin base"
             )
             .is_none()
@@ -502,7 +504,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
             &cw.circuit,
             bw0.child(&bw.relation.verifier, PREV_BASE),
             t_child(&sys, &t1w, 2),
-            &Inp::new(&vkw, 1, &pc),
+            &Inp::new(&keyw, 1, &pc),
         )
     })
     .expect("C'_1");
@@ -524,7 +526,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
         &sys,
         cw1.child(&cw.relation.verifier, PREV_SELF),
         t_child(&sys, &t2w, 2),
-        &Inp::new(&vkw, 2, &pc),
+        &Inp::new(&keyw, 2, &pc),
         "C over C' with vk'",
     )
     .expect("C proof with vk = commit(C')");
@@ -537,7 +539,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
         &cw.circuit,
         bw0.child(&bw.relation.verifier, PREV_BASE),
         t_child(&sys, &t1w, 2),
-        &Inp::new(&vkw, 1, &pc),
+        &Inp::new(&keyw, 1, &pc),
     )
     .expect("twin run");
     let ok = inner::prove(&sys.c.prepared, &traces)
@@ -551,7 +553,8 @@ fn chain_of_three_epochs_and_cycle_soundness() {
     // ---- (10) epoch carries across 16-bit limbs (a fake prev of the chain layout, accepted
     // only with vk = its own commitment).
     let fake_rel = testing::build_chain_standin(&SET, 5).expect("chain stand-in");
-    let fvk = vk_of(&fake_rel.relation.verifier);
+    let fkey = key_of(&fake_rel.relation.verifier);
+    let fvk = chain::vk_of_key(&fkey);
     for e in [0xffffu64, 0xffff_ffff, 0xffff_ffff_ffff, 0x1_2345_ffff] {
         let ps = ChainStmt {
             epoch: e,
@@ -571,7 +574,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
             &sys,
             prev.child(&fake_rel.relation.verifier, PREV_SELF),
             t_child(&sys, &t, 2),
-            &Inp::new(&fvk, e + 1, &pc),
+            &Inp::new(&fkey, e + 1, &pc),
             &format!("carry after {e:#x}"),
         )
         .expect("successor epoch");
@@ -586,7 +589,7 @@ fn chain_of_three_epochs_and_cycle_soundness() {
                     &sys,
                     prev.child(&fake_rel.relation.verifier, PREV_SELF),
                     t_child(&sys, &t, 2),
-                    &Inp::new(&fvk, wrong_e, &pc),
+                    &Inp::new(&fkey, wrong_e, &pc),
                     &format!("{wrong_e:#x} after {e:#x}")
                 )
                 .is_none()
@@ -614,20 +617,20 @@ fn chain_of_three_epochs_and_cycle_soundness() {
                 &sys,
                 prev.child(&fake_rel.relation.verifier, PREV_SELF),
                 t_child(&sys, &t, 2),
-                &Inp::new(&fvk, e, &pc),
+                &Inp::new(&fkey, e, &pc),
                 "successor of 2^64 - 1"
             )
             .is_none()
         );
     }
     // ---- (11) the boundary record (D86).
-    boundary_cases(&sys, &c1, &t0, &vk, &pc);
+    boundary_cases(&sys, &c1, &t0, &vk, &key, &pc);
     eprintln!("all cycle cases rejected");
 }
 
 /// D86: `C` continues only from the `R` of the header record at the boundary slot of `t.P`;
 /// tampered root-key lists and a `prev.vk` differing in one element are refused.
-fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
+fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, key: &chain::Key, pc: &Pd) {
     let c = &sys.c.relation;
     let r1 = c1.chain().r;
     let prev = || c1.child(&c.verifier, PREV_SELF);
@@ -639,7 +642,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
             sys,
             prev(),
             t_child(sys, &t2, 2),
-            &Inp::new(vk, 2, pc),
+            &Inp::new(key, 2, pc),
             "honest boundary"
         )
         .is_some()
@@ -657,7 +660,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
             t_child(sys, &t_open, 2),
             &Inp {
                 boundary: Some(&w_hdr),
-                ..Inp::new(vk, 2, pc)
+                ..Inp::new(key, 2, pc)
             },
             "open boundary (true record)"
         )
@@ -672,7 +675,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
             t_child(sys, &t_open, 2),
             &Inp {
                 boundary: Some(&w_r1),
-                ..Inp::new(vk, 2, pc)
+                ..Inp::new(key, 2, pc)
             },
             "open boundary (foreign record)"
         )
@@ -695,7 +698,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
                 t_child(sys, &t, 2),
                 &Inp {
                     boundary: Some(&w),
-                    ..Inp::new(vk, 2, pc)
+                    ..Inp::new(key, 2, pc)
                 },
                 &format!("record at slot {slot}")
             )
@@ -713,7 +716,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
                 t_child(sys, &t2, 2),
                 &Inp {
                     boundary: Some(&w),
-                    ..Inp::new(vk, 2, pc)
+                    ..Inp::new(key, 2, pc)
                 },
                 &format!("sibling {k} tampered")
             )
@@ -730,7 +733,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
                 t_child(sys, &t2, 2),
                 &Inp {
                     boundary: Some(&w),
-                    ..Inp::new(vk, 2, pc)
+                    ..Inp::new(key, 2, pc)
                 },
                 &format!("record element {i} tampered")
             )
@@ -749,7 +752,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
                 t_child(sys, &t2, 2),
                 &Inp {
                     root_keys: Some(&bad),
-                    ..Inp::new(vk, 2, pc)
+                    ..Inp::new(key, 2, pc)
                 },
                 &format!("W element {k} tampered")
             )
@@ -770,7 +773,7 @@ fn boundary_cases(sys: &System, c1: &Node, t0: &Node, vk: &Digest, pc: &Dig8) {
                 sys,
                 b_bad.child(&sys.b.relation.verifier, PREV_BASE),
                 t_child(sys, &t1b, 2),
-                &Inp::new(vk, 1, pc),
+                &Inp::new(key, 1, pc),
                 &format!("prev.vk element {k} tampered")
             )
             .is_none()

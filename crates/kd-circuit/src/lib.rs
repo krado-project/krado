@@ -1,10 +1,14 @@
 //! `kd-circuit` — the v1 transaction circuit (spec 04 §4.2) and its STARK (spec 04 §4.1) on
-//! Plonky3 0.9.0-rc.2: one AIR for the shapes 2→2 and 8→2, hiding FRI with the quintic challenge
-//! field and 12-element Poseidon1 Merkle digests (D45, D191; Plonky3 0.9.0-rc.2, D47),
-//! proven-soundness parameters (D6, D44).
+//! Plonky3 0.9.0-rc.2: one AIR for the shapes 2→2 and 8→2, hiding FRI over Poseidon1 Merkle
+//! commitments (D191; Plonky3 0.9.0-rc.2, D47), proven-soundness parameters (D6, D44).
 //!
 //! * [`StarkProver`] implements `kd_core::witness::TxProver` (`system_id` 1).
 //! * [`StarkVerifier`] implements `kd_consensus::state::ProofVerifier`.
+//! * Both use the [`q128`] geometry since D350: 128-bit quantum soundness, challenge field of
+//!   degree 16, 13-element digests, [`q128::PARAMS`]; proofs are [`q128::Q128Proof`].
+//! * [`config`] and [`v1`]: the former V1 geometry (quintic challenge field, 12-element digests,
+//!   D45), kept as a benchmark baseline (the epoch leaves verify Q128 proofs); reachable from
+//!   no node interface.
 //!
 //! Layout and parameters: `docs/benchmarks/circuit-params.md`.
 
@@ -21,14 +25,14 @@ pub mod air;
 pub mod codec;
 pub mod config;
 pub mod error;
-/// The authorization signature verified by the signature slot (spec 01 §1.2, D152).
-pub use kd_crypto::authsig as hwsig;
 pub mod layout;
 pub mod poseidon;
+pub mod q128;
 mod stark;
 #[doc(hidden)]
 pub mod testkit;
 pub mod trace;
+pub mod v1;
 pub mod witness;
 
 #[cfg(test)]

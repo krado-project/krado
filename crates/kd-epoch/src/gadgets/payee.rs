@@ -1,6 +1,6 @@
 //! The positional payee digest of a leaf (04 §4.5.7, D83): the one-hot decomposition of the
 //! public `d` (`b_2 … b_24`, `Σ b = 1`, `Σ j · b_j = d`); a leaf is a task position iff
-//! `d ≤ PAYEE_DEPTH + 1`; then `Y = S12(DS_PAYEE, pd)`, otherwise `pd = 0^8` and `Y = 0^12`.
+//! `d ≤ PAYEE_DEPTH + 1`; then `Y = S12(DS_PAYEE, pd)`, otherwise `pd = 0^13` and `Y = 0^13`.
 
 use kd_crypto::poseidon::DS_PAYEE;
 use p3_circuit::ExprId;
@@ -11,7 +11,7 @@ use super::basic::{Cb, Res, constant, constrain_equal, constrain_zero_if, s12_ci
 use super::inputs::Inputs;
 use crate::config::Challenge;
 use crate::error::EpochError;
-use crate::statement::{DIG8, Dig8, MAX_DEPTH, PAYEE_DEPTH};
+use crate::statement::{MAX_DEPTH, PAYEE_DEPTH, PD, Pd};
 
 /// Smallest `d` of a tree (`d(n) ≥ 2`).
 pub const MIN_D: u32 = 2;
@@ -30,7 +30,7 @@ impl LeafPayee {
     pub fn build(cb: &mut Cb, d: ExprId) -> Res<Self> {
         let n = usize::try_from(MAX_DEPTH - MIN_D + 1).unwrap_or(0);
         let onehot = Inputs::bools(cb, n);
-        let pd = Inputs::new(cb, DIG8);
+        let pd = Inputs::new(cb, PD);
         touch(cb, &pd.ids);
         cb.assert_exactly_one(&onehot.ids)?;
         let mut v = cb.define_const(Challenge::ZERO);
@@ -54,7 +54,7 @@ impl LeafPayee {
     }
 
     /// Fills `d` and `pd`.
-    pub fn fill(&self, buf: &mut [Challenge], d: u32, pd: &Dig8) -> Result<(), EpochError> {
+    pub fn fill(&self, buf: &mut [Challenge], d: u32, pd: &Pd) -> Result<(), EpochError> {
         if !(MIN_D..=MAX_DEPTH).contains(&d) {
             return Err(EpochError::Circuit(format!("leaf: d = {d} outside 2..=24")));
         }

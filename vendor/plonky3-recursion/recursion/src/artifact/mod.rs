@@ -1,5 +1,6 @@
 mod assembly;
 pub mod custom;
+pub mod custom_q128;
 pub(crate) mod binary_native;
 mod descriptor;
 pub(crate) mod native;

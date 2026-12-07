@@ -139,21 +139,22 @@ def _brute_digest(n, pds):
 def test_payee_digest():
     rng = random.Random(2)
     for n in (1, 2, 3, 5, 8, 33, 64, 65, 70, 129, 200, 300):
-        pds = [[rng.randrange(P) for _ in range(8)] for _ in range(epo.payee_count(n))]
+        pds = [[rng.randrange(P) for _ in range(13)] for _ in range(epo.payee_count(n))]  # D338, D369
         y = epo.payee_digest(n, pds)
-        assert y == _brute_digest(n, pds) and len(y) == 12
+        assert y == _brute_digest(n, pds) and len(y) == 13
         # order matters, and the digest binds n through the shape
         if len(set(map(tuple, pds))) > 1:
             assert epo.payee_digest(n, pds[1:] + pds[:1]) != y
     # n = 1: Y = S12(pd_r || S12(pd_r || S12(pd_t))): the chain step reuses the root's pd
     # (D145; the root (2, 0) is padded)
-    pd_t, pd_r = [1] * 8, [2] * 8
+    pd_t, pd_r = [1] * 13, [2] * 13
     pds = [pd_t, pd_r]
     t = epo.S12(24, pd_t)
     assert epo.payee_digest(1, pds) == epo.S12(24, pd_r + list(epo.S12(24, pd_r + list(t))))
     raises(ValueError, epo.payee_digest, 1, pds[:1])
-    raises(ValueError, epo.payee_digest, 1, pds + [[3] * 8])   # the former chain position
-    raises(ValueError, epo.payee_digest, 1, [[P] + [0] * 7] + pds[1:])
+    raises(ValueError, epo.payee_digest, 1, pds + [[3] * 13])   # the former chain position
+    raises(ValueError, epo.payee_digest, 1, [[P] + [0] * 12] + pds[1:])
+    raises(ValueError, epo.payee_digest, 1, [[1] * 11, [2] * 11])  # pre-D369 width
 
 
 def test_split_rounding():

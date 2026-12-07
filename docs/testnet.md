@@ -13,7 +13,7 @@ What works today and what does not yet:
 | wallets (CLI, JSON-RPC, light wallet `krado-lite`), real STARK proofs, fee tiers, payment proofs | working |
 | address checksum inside the jumbled encodings (full, deposit, viewing keys) | working (D103, D108) |
 | short addresses and the on-chain registry | **removed** before the testnet (D132) |
-| real epoch proofs (D65 epoch circuits, 29 pinned V1 relations), `krado-aggregator`, positional payouts, pruning | working (S4, S5; `docs/benchmarks/v1-e2e.md`) |
+| real epoch proofs (D65 epoch circuits, 29 pinned relations), `krado-aggregator`, positional payouts, pruning | working (S4, S5; costs after D390: `docs/benchmarks/epoch-q128.md` §7) |
 | snapshot sync, `HISTORY` replay, `--state-only` | working (triggered once a claimed epoch is `PRUNE_DEPTH` deep) |
 | aggregator overlay (several provers share one epoch; open or closed group) | working (`--overlay …` of `krado-aggregator`) |
 | public testnet | **not launched:** genesis time, `H_btc`, `T_A` and the seed list are placeholders until the launch announcement (D15, `docs/testnet-launch.md`) |
@@ -91,7 +91,7 @@ scripts/release.sh --flavour all         # Linux x86_64: generic, x86-64-v3 and 
 |---|---|---|
 | `generic` (default) | `x86-64` (the x86-64 baseline) | every 64-bit x86 CPU |
 | `x86-64-v3` (`v3`, default) | `x86-64-v3` (AVX2, BMI2, FMA; Intel Haswell / AMD Excavator and newer, ~2015) | most computers: faster provers and RandomX |
-| `native` (opt-in) | `native` | aggregators and miners building on the machine that runs them: provers about 2× faster than a generic build (`docs/benchmarks/v1-e2e.md` §4); not portable to other CPUs |
+| `native` (opt-in) | `native` | aggregators and miners building on the machine that runs them: on one quiet 32-vCPU box with AVX-512 the transaction prover was 3.8–4.3× faster than a generic build at 12 threads and 5.9–6.2× on one thread (`docs/benchmarks/q128.md` §10), the epoch prover 5.5–6.2× (`docs/benchmarks/epoch-q128.md` §7.8); measured on that box only; not portable to other CPUs |
 
 Each tarball holds `kradod`, `kd-wallet-cli`, `kd-wallet-rpc`, `kd-stratum`,
 `krado-aggregator`, `krado-p2pool` (flat), a
@@ -150,7 +150,7 @@ bit-identical programs; the tarballs differed only in `BUILDINFO`, which then li
 build machine's paths (since then only the targets of the path remappings) and in
 `krado-lite`, which depends on the workspace crates by path from outside its own workspace
 (§1.2). The whole `--flavour all` run took
-≈ 11 min on the previous build server (Xeon E5-2695 v4, 54 cores, 2026-10-22; then with the Qt GUI).
+≈ 11 min on the previous build server (x86-64, 54 cores, 2026-10-22; then with the Qt GUI).
 
 ### 1.2 Windows builds (`scripts/release.sh --windows`)
 
@@ -294,7 +294,7 @@ AARCH64_GLIBC_SYSROOT=$T/glibc-2.31-arm64 \
   older).
 - Smoke test under qemu-user when `qemu-aarch64` is in `PATH` (or `QEMU_AARCH64`; krado-lite with
   the Debian sysroot, `-L`): `--help`, `--version` and `--rx-selftest`, which runs
-  the ARM64 JIT. The speed of mining and proving on real ARM64 hardware is not measured yet.
+  the ARM64 JIT. The speed of mining and proving on real ARM64 hardware is not measured.
 
 ## 2. Node (`kradod`)
 
@@ -331,7 +331,8 @@ kradod --testnet --p2p-bind 0.0.0.0:28480 --peer <host:28480>
 - `--peer host:port` (repeatable) gives the first peers; addresses are then learned from the
   network. While the node has no verified address it asks one of the release's built-in seeds
   (`kd_node::seeds`, D127, D178: IP and `.onion` entries; onion seeds only with `--tor-proxy`,
-  no clearnet seed at all with `--tx-proxy-only`, clearnet seeds through Tor with `--tor-only`)
+  clearnet seeds also with `--tx-proxy-only` (blocks come only from clearnet, D380), through
+  Tor with `--tor-only`)
   for addresses and disconnects, as Monero does; a configured `--peer` does not turn that off,
   `--exclusive-peer host:port` (connect to these peers only) does (`--no-seeds` was removed
   and is refused). The lists are **empty** until a network is launched, so give `--peer` for
@@ -346,16 +347,17 @@ kradod --testnet --p2p-bind 0.0.0.0:28480 --peer <host:28480>
   `docs/testnet-launch.md`.
 - At startup the daemon prints the network's genesis block id (`kradod: <network> genesis
   <hex>` on stderr and in the log): every binary of one network must print the same id.
-- The node verifies every transaction proof with the STARK verifier (median 46–47 ms per 2→2
-  and 52 ms per 8→2 proof on the build server since D191, `docs/benchmarks/circuit-params.md`
-  §4; no desktop measurement since the signature slot) and every header's RandomX proof of work (light
-  mode, ≈ 256 MiB). Transport is TLS 1.3 with the post-quantum group `X25519MLKEM768` only.
+- The node verifies every transaction proof with the STARK verifier (on one thread 39 ms per 2→2
+  and 49 ms per 8→2 proof, measured with the default x86-64 target on a quiet 32-vCPU x86-64 box
+  with AVX-512, 256 GB, shared, load average 7–10, `docs/benchmarks/q128.md` §10) and every header's
+  RandomX proof of work (light mode, ≈ 256 MiB). Transport is TLS 1.3 with the post-quantum group
+  `X25519MLKEM768` only.
 - `--ban-prefix-v4` (default 32) / `--ban-prefix-v6` (default 64) set how wide a ban is.
 - Logs go to stderr (`RUST_LOG=info|debug`). Stop with SIGTERM / Ctrl-C (graceful shutdown).
-- Bandwidth (two peers, measured on the devnet 2026-11-20, `docs/benchmarks/bandwidth.md`):
-  ≈ 0.7–0.8 KB per block and ≈ 283–285 KB in + the same out per transaction per node (a 2→2 is
-  ≈ 274–281 KB on the wire, an 8→2 ≈ 302.5 KB); extrapolated ≈ 14 GB/day (≈ 1.3 Mbit/s in + out)
-  at 25 000 transactions per day.
+- Bandwidth: a block is announced as a compact block of a few KB when the transactions are
+  already relayed; each transaction travels once per node with its proof (2→2 473 742–487 730
+  bytes, 8→2 575 190–590 530 bytes in the D48 sample of `docs/benchmarks/q128.md` §9). Per-day
+  figures and the relay design: `docs/design/pq128-propagation.md` §1, §3.
 
 ### 2.1 Node roles
 
@@ -436,19 +438,33 @@ Tor is the only anonymity network (I2P support was removed, D139).
 - `--tor-proxy 127.0.0.1:9050` (outbound through Tor; onion peers with
   `--onion-peer <name>.onion[:port]`), `--onion-bind 127.0.0.1:<port>` for the inbound
   connections of the local onion service (point `HiddenServicePort` in torrc there).
-- `--tx-proxy-only`: own transactions leave only through Tor (Dandelion++ stem over Tor),
-  never over clearnet.
+- What travels over Tor (D380): connections to onion peers and through the node's onion
+  service (the Tor zone) carry only the handshake, keep-alive, onion-address gossip and
+  Dandelion++ **stem** transactions. Blocks, headers, witnesses, snapshots, history and fluff
+  announcements travel only over clearnet-zone connections (direct, through `--proxy`, or
+  through Tor exits with `--tor-only`). A node with onion peers but no clearnet peer cannot sync
+  and logs a warning.
+- `--tx-proxy-only`: own transactions leave only through Tor: the stem relays are onion peers
+  (outbound Tor-zone connections), never a clearnet peer. When the embargo of an own transaction
+  expires it is sent again on the stem through another onion peer (not fluffed), until it comes
+  back from clearnet or in a block; with no onion peer it is held.
 - `--tor-only` (D174, needs `--tor-proxy`): **every** outbound connection goes through Tor
   (onion peers, and clearnet peers, seeds and feelers through Tor exits), none directly; no
   clearnet listener (`--p2p-bind` must be loopback or unset; the default is loopback); implies
-  `--tx-proxy-only`. Peers see Tor exits, never the node's IP address. Allowed on every network
-  (krado-lite starts its node this way, §8.1):
+  `--tx-proxy-only`. Peers see Tor exits, never the node's IP address. Blocks arrive over the
+  exit connections; own transactions need onion peers. Allowed on every network (krado-lite
+  starts its node this way, §8.1):
 
   ```sh
   kradod --testnet --tor-proxy 127.0.0.1:9050 --tor-only
   ```
-- A node needs at least one outbound peer to broadcast its own transactions; without one it
-  holds them in the Dandelion++ stem pool.
+- `--proxy <host:port>` (D381): a plain SOCKS5 proxy for the outbound clearnet connections
+  (configured peers, learned addresses, seeds). They stay clearnet connections with clearnet
+  rules; inbound connections are unaffected. It hides the node's IP from the peers it dials,
+  not from the proxy, which sees the peer list and the timing (the content stays under the
+  post-quantum TLS). Not anonymity. Refused with `--tor-only` and when equal to `--tor-proxy`.
+- A node needs at least one outbound peer to broadcast its own transactions (an onion peer
+  with `--tx-proxy-only`); without one it holds them in the Dandelion++ stem pool.
 
 **Onion service with per-client limits** (spec 06 §6.8, D137). Every connection of an onion
 service reaches the node from the local Tor daemon (127.0.0.1). With
@@ -547,8 +563,8 @@ service at the trusted RPC; use `--rpc-onion-bind`. `--rpc-allow-public` was rem
 
 Requests with an `Origin` header (web pages) are refused. Request bodies are limited per method:
 `submit_block` up to the largest block valid now (`max_rpc_body` in `get_info` on the trusted
-RPC, about 81 MB at the floor median), `send_raw_transaction` about 832 KB,
-`submit_epoch_proof` about 4 MB, `get_block_template` 4 MiB, everything else (and batches) 64 KiB;
+RPC), `send_raw_transaction` about 1.45 MB,
+`submit_epoch_proof` about 7.9 MB, `get_block_template` 4 MiB, everything else (and batches) 64 KiB;
 the `method` member must come before `params`. A request may hold at most 1 024 JSON values (64
 for the submit methods) and a batch 16 calls; 16 requests in progress per listener. Restricted
 RPC clients (per IPv4 address, IPv6 /64 or Tor circuit): at most 3 connections and 3 requests in
@@ -655,9 +671,9 @@ request's headers, within 10 s of connecting. Operator tools: `curl` built with 
 
 The wallet reads only permanent block data from a node (it never needs witnesses), checks the
 headers' RandomX proof of work itself (`--no-verify-pow` skips that and saves ≈ 256 MiB) and
-proves its transactions locally (2→2 on the build server since D191: median 516 ms with 8
-threads, 1.8 s on one thread without grinding, peak RSS 56 MB; `docs/benchmarks/circuit-params.md`
-§4; no desktop measurement since the signature slot).
+proves its transactions locally (2→2, measured with the default x86-64 target on a quiet 32-vCPU
+x86-64 box with AVX-512, 256 GB, shared, load average 7–10: median 511 ms with 12 threads, peak
+RSS 83 MB; 5.7 s on one thread, 86 MB; `docs/benchmarks/q128.md` §10).
 
 Global options: `-w/--wallet <file>` (default `wallet.db` in the network's default data
 directory, `~/.krado/<network>/wallet.db`, on Windows `%LOCALAPPDATA%\krado\<network>\wallet.db`;
@@ -673,7 +689,7 @@ local Tor at 9050 or 9150 is used when no proxy is given), `--password` (prefer
 ```sh
 export KD_WALLET_PASSWORD=...                          # or enter it at the prompt
 W="kd-wallet-cli -w alice.db --testnet"
-$W create                    # prints the 24-word seed (birthday inside): write it down
+$W create                    # prints the 26-word seed (birthday inside): write it down
 $W address                   # primary full address; --sub N, --new, --deposit N, --new-deposit
 $W sync
 $W balance
@@ -688,22 +704,14 @@ kd-wallet-cli -w view.db --testnet import-viewkey <kdv…|kdx…> --birthday <mo
 KD_WALLET_MNEMONIC="..." kd-wallet-cli -w restored.db --testnet restore
 ```
 
-- **Authorized accounts** (owner type 1, spec 02 §2.8): `create --authorized` (or `restore
-  --authorized`; `--account N`, `--signer-height H`, default 16, key generation about a minute
-  per core) makes a wallet whose spends are also signed by the account's signer, here the
-  in-process software signer; its high-water mark lives in `<wallet>.signer`, keep it with the
-  wallet file. `signer` shows the key's state (`next_leaf`, `remaining`; below 64 left, sweep the
-  notes to a new account). After a restore the account's old signer must not be used again.
-- **Send confirmation** (07 §7.14). `send` and `consolidate` first print on stderr what the signer
-  will show for every transaction: the payment (address, amount), the change back to the wallet,
-  the fee tier and the implied fee; on a terminal they ask before anything is built or signed
+- **Send confirmation**. `send` and `consolidate` first print on stderr for every transaction: the payment (address, amount), the change back to the wallet,
+  the fee tier and the implied fee; on a terminal they ask before anything is built
   (`--yes` skips the question; without a terminal the command itself is the confirmation). The
   transactions are built only if they have exactly that summary; if the chain or the fee changed
   in between, nothing is sent (run the command again). `--dry-run` prints the summary as JSON
   (`{"summary": {"txs": [{"payments": [{"address", "pd", "amount"}], "change", "tier", "fee"}],
   "amount", "change", "fee", "tier"}}`) and stops; the answer of a send has the summary of what
-  was sent. The same holds for every wallet, authorized or not (the in-process software signer
-  asks no second question).
+  was sent.
 
 ### 3.1 Node keys (07 §7.11)
 
@@ -762,8 +770,7 @@ The same functions as JSON-RPC (modelled on `monero-wallet-rpc`): `get_balance`,
 `get_height`, `refresh`, `get_address`, `create_address`, `create_deposit_address`,
 `get_deposit_address`, `preview_transfer {destination, amount, tier?}` and
 `preview_consolidate {tier?, max_txs?, all?, below?}` (the summary the send confirmation shows,
-nothing built: per transaction the payment, change, fee tier and implied fee, as the signer of
-an authorized account shows them, then the totals; 07 §7.14), `transfer {destination, amount,
+nothing built: per transaction the payment, change, fee tier and implied fee, then the totals), `transfer {destination, amount,
 tier?}`, `transfer_split {destination, amount, tier?}` (as many transactions as the amount
 needs, 8 notes each), `sweep_all {destination, tier?}` (everything), `consolidate {tier?,
 max_txs?, all?, below?}` (their answers carry the `summary` of what was sent), `relay_tx`,
@@ -779,8 +786,8 @@ After showing `preview_transfer` or `preview_consolidate`, pass its `confirmatio
 matching spending arguments. A token is valid only for the latest preview and is consumed
 before building; if its breakdown changes after sync, request and show a new preview. Use
 `preview_transfer` with `amount: 0` for `sweep_all`, and `transfer_split` for a multi-part
-preview. Authorized wallets and all wallets with a pending preview require the token.
-A type-0 wallet without a pending preview still accepts one-shot spending calls (D234).
+preview. Wallets with a pending preview require the token.
+A wallet without a pending preview still accepts one-shot spending calls (D234).
 
 ## 6. Mining
 
@@ -852,7 +859,7 @@ or 32 net invalid requests; an address whose shares keep failing verification is
             "seed_hash":"<32 bytes hex>","algo":"rx/xkd"}}}
 ← {"jsonrpc":"2.0","method":"job","params":{<job>}}                       (new tip, refresh, vardiff)
 → {"id":2,"jsonrpc":"2.0","method":"submit","params":{"id":"<session>","job_id":"1a",
-     "nonce":"<8 hex = 4 bytes>","result":"<32-byte commitment hex>","commitment":"<32-byte hash hex>"}}
+     "nonce":"<8 hex = 4 bytes>","result":"<64 hex = 32 bytes>","commitment":"<64 hex = 32 bytes>"}}
 ← {"id":2,"jsonrpc":"2.0","error":null,"result":{"status":"OK"}}
 → {"id":3,"jsonrpc":"2.0","method":"keepalived","params":{"id":"<session>"}}   → {"status":"KEEPALIVED"}
 ```
@@ -867,7 +874,7 @@ computed from; the bridge recomputes both (`Bad hash` if either differs).
 **Nonce layout.** The blob is the header; its last 8 bytes are the nonce. The miner writes its
 32-bit nonce into `blob[len−8 .. len−4]` and must leave `blob[len−4 .. len]` alone: the bridge
 puts a fresh 32-bit extra-nonce there for every job. The blob length is not fixed (varint
-fields): 183–186 bytes for heights below 2^28. **Targets:** the xmrig 64-bit form (8 bytes LE);
+fields): 259–331 bytes (four 48-byte ids, D340/D344, and the 52-byte `state_root`, D372). **Targets:** the xmrig 64-bit form (8 bytes LE);
 a share is valid iff the top 64 bits of the proof-of-work value (bytes 24..32 as LE u64) are
 below it. The
 share target is never harder than the network target, so every block is submitted as a share.
@@ -1002,15 +1009,15 @@ krado-aggregator --testnet --rpc http://127.0.0.1:28481 \
   <wallet>.rpc-token`) or, for a wallet RPC with `--rpc-login`, credentials in the URL
   (`http://user:pass@127.0.0.1:18490`); `--payout <pd hex | full address>` reuses one
   destination (linkable, warned).
-- Resources: `--jobs` node proofs at once (each up to ≈ 6 GB RAM: peak RSS 5 993 MB,
-  `docs/benchmarks/epoch-params.md` "Poseidon1 node proofs"), `--threads-per-job`,
-  `--inner-cache` (prepared inner relations, ≈ 1–2.5 GB each). Build with
-  `-C target-cpu=native` (`scripts/release.sh --flavour native`): about 2× faster provers.
-  Measured before D191 step 2 (Poseidon2 node proofs; devnet, 32 threads, native): leaf
-  ≈ 1.2–1.6 s, inner node ≈ 3.4–4.4 s, chain step ≈ 3.6 s, i.e. ≈ 2.5 s per 2→2 and ≈ 5 s per
-  8→2 transaction (`docs/benchmarks/v1-e2e.md` §4). Since D191 step 2 node proofs take 1.50–1.61×
-  as long (16 threads: leaf 7.44 s, `I02` 18.50 s, `B` 18.42 s, `C` 18.79 s;
-  `docs/benchmarks/epoch-params.md` "Poseidon1 node proofs"); no devnet re-measurement.
+- Resources: `--jobs` node proofs at once, `--threads-per-job`, `--inner-cache` (prepared inner
+  relations). Roles: a leaf prover (`L2`, 42 s per proof, process peak 29–30 GB), an inner or
+  chain prover (`I_k`, `B`, `C`, ≈ 166 s, 56–57 GB; measured with the default build on a quiet
+  shared 32-vCPU box), key generation once per build (1 h 20 min, 47.9 GB). One full epoch at 28
+  transactions per block takes ≈ 584 box-hours, 25 such boxes for 24 h (computed). Built with
+  `-C target-cpu=native` (`scripts/release.sh --flavour native`) on the machine itself, the same
+  box proved 5.5–6.2× faster: leaf 7.7 s, inner or chain 27 s, ≈ 98 box-hours, 5 boxes (computed).
+  RAM per role, prove times and the number of machines are in `docs/benchmarks/epoch-q128.md`
+  §7.3–§7.8.
 - **Aggregator overlay** (06 §6.10, D98; design `docs/design/aggregator-overlay.md`): a
   non-consensus P2P overlay of aggregators (ALPN `krado-agg/1`) that splits an epoch into up
   to 64 canonical tasks: `--overlay open|coordinator|helper`, `--overlay-listen <addr>` (never the

@@ -111,7 +111,7 @@ fn parse(list: &[(u64, &str)], min_work: &str) -> Result<Checkpoints, String> {
         let bytes = hex::decode(hex_id).map_err(|e| format!("checkpoint {h}: {e}"))?;
         let id: BlockId = bytes
             .try_into()
-            .map_err(|_| format!("checkpoint {h}: not 32 bytes"))?;
+            .map_err(|_| format!("checkpoint {h}: not 48 bytes"))?;
         if *h <= last || h - last > MAX_CHECKPOINT_SPACING {
             return Err(format!(
                 "checkpoint {h}: heights must increase by 1 ..= {MAX_CHECKPOINT_SPACING}"
@@ -144,23 +144,23 @@ mod tests {
     #[test]
     fn lookups_and_parsing() {
         let c = Checkpoints::new(
-            [(0, [9; 32]), (10, [1; 32]), (20, [2; 32])],
+            [(0, [9; 48]), (10, [1; 48]), (20, [2; 48])],
             U256::from(7u8),
         );
         assert_eq!(c.get(0), None, "never genesis");
-        assert!(c.allows(10, &[1; 32]) && !c.allows(10, &[3; 32]) && c.allows(11, &[3; 32]));
+        assert!(c.allows(10, &[1; 48]) && !c.allows(10, &[3; 48]) && c.allows(11, &[3; 48]));
         assert_eq!(c.highest_at_most(9), None);
-        assert_eq!(c.highest_at_most(19), Some((10, [1; 32])));
-        assert_eq!(c.highest_at_most(u64::MAX), Some((20, [2; 32])));
+        assert_eq!(c.highest_at_most(19), Some((10, [1; 48])));
+        assert_eq!(c.highest_at_most(u64::MAX), Some((20, [2; 48])));
         assert_eq!(c.min_work(), U256::from(7u8));
-        let ok = parse(&[(5, &"ab".repeat(32))], "ff").expect("parses");
-        assert_eq!(ok.get(5), Some([0xab; 32]));
+        let ok = parse(&[(5, &"ab".repeat(48))], "ff").expect("parses");
+        assert_eq!(ok.get(5), Some([0xab; 48]));
         assert_eq!(ok.min_work(), U256::from(255u16));
         assert!(parse(&[(5, "ab")], "0").is_err(), "short id");
-        assert!(parse(&[(5, &"ab".repeat(32)), (5, &"cd".repeat(32))], "0").is_err());
+        assert!(parse(&[(5, &"ab".repeat(48)), (5, &"cd".repeat(48))], "0").is_err());
         let far = MAX_CHECKPOINT_SPACING + 1;
         assert!(
-            parse(&[(far, &"ab".repeat(32))], "0").is_err(),
+            parse(&[(far, &"ab".repeat(48))], "0").is_err(),
             "too far apart"
         );
         assert!(parse(&[], "xyz").is_err());

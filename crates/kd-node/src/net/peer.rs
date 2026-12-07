@@ -107,7 +107,7 @@ const READ_RATE_KIB: u64 = 64 * 1024;
 const REPLY_BUDGET: usize = 32 * 1024 * 1024 - 1024;
 
 /// Byte budget of the transactions answered to one `GetTx`.
-const GET_TX_BUDGET: usize = 64 * 1024 * 1024;
+pub(crate) const GET_TX_BUDGET: usize = 64 * 1024 * 1024;
 
 /// Blocks kept in the witness cache.
 const CACHE_BLOCKS: usize = 8;
@@ -688,6 +688,9 @@ pub(crate) struct PeerCtx<N> {
     pub(crate) out: OutQueue,
     pub(crate) hello: Hello,
     pub(crate) history_allowed: bool,
+    /// A Tor-zone connection: it carries stem transactions and addresses only, no data
+    /// request is served on it (06 §6.8, D380).
+    pub(crate) tor_zone: bool,
     pub(crate) kind: ConnKind,
     pub(crate) framing: FramingConfig,
     pub(crate) ping_interval: Duration,
@@ -1027,6 +1030,17 @@ async fn handle<N: NetNode>(
     permit: Option<InPermit>,
 ) -> Result<(), String> {
     let is_request = msg.message_type().is_data_request();
+    if is_request && ctx.tor_zone {
+        // Blocks, headers, witnesses, transactions by id, epoch proofs, snapshots and history
+        // are not served in the Tor zone (D380): dropped without penalty, as a request of the
+        // other zone (node policy; an older peer may still ask).
+        tracing::debug!(
+            peer = ctx.id,
+            "{:?} not served on a Tor-zone connection",
+            msg.message_type()
+        );
+        return Ok(());
+    }
     if is_request && ctx.out.over_budget() {
         // The peer is not reading what it asked for: serve nothing more for now.
         tracing::debug!(
@@ -1458,7 +1472,7 @@ mod tests {
             policy.action(&head(MessageType::BlockData), SMALL_FRAME),
             FrameAction::Keep
         );
-        for (t, n) in Expect::replies_to(&Message::GetBlockData(vec![[1; 32], [2; 32]])) {
+        for (t, n) in Expect::replies_to(&Message::GetBlockData(vec![[1; 48], [2; 48]])) {
             e.add(t, n);
         }
         assert_eq!(e.owed(MessageType::BlockData), Some(2));
@@ -1466,7 +1480,7 @@ mod tests {
             policy.action(&head(MessageType::BlockData), big),
             FrameAction::Keep
         );
-        e.received(&Message::BlockNotFound(vec![[1; 32], [2; 32]]));
+        e.received(&Message::BlockNotFound(vec![[1; 48], [2; 48]]));
         assert_eq!(e.owed(MessageType::BlockData), Some(0));
         assert_eq!(
             policy.action(&head(MessageType::BlockData), big),
@@ -1497,7 +1511,7 @@ mod tests {
     fn outgoing_queue_is_budgeted_in_bytes() {
         let total = Arc::new(AtomicUsize::new(0));
         let big = Message::Witness {
-            block_id: [0; 32],
+            block_id: [0; 48],
             start: 0,
             witnesses: vec![Witness {
                 proofs: vec![Proof {
@@ -1571,10 +1585,10 @@ mod tests {
     fn block_cache_is_bounded() {
         let mut c = BlockCache::default();
         for i in 0..20u8 {
-            c.insert([i; 32], Arc::new(CachedBlock::from_witnesses(&[w(i)])));
+            c.insert([i; 48], Arc::new(CachedBlock::from_witnesses(&[w(i)])));
         }
         assert_eq!(c.entries.len(), CACHE_BLOCKS);
-        assert!(c.get(&[0; 32]).is_none());
-        assert!(c.get(&[19; 32]).is_some());
+        assert!(c.get(&[0; 48]).is_none());
+        assert!(c.get(&[19; 48]).is_some());
     }
 }

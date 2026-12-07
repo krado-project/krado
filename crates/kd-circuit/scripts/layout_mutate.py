@@ -2,24 +2,23 @@
 """Source-level selector mutants of the transaction AIR (docs/testing.md, "Selector mutation").
 
 The in-process sweep `tests::selectors::selector_mutation_sweep` clears every pattern entry of
-every logical selector (slot regions; one segment offset in all inputs, in both outputs; tail
-rows) and replays the tests against the mutated AIR by window re-evaluation. This script checks
+every logical selector (the head region; one segment offset in all inputs, in both outputs;
+tail rows) and replays the tests against the mutated AIR by window re-evaluation. This script checks
 that replay against real test runs: it patches a test-only hook into `layout::logical_columns`
 of a scratch copy (so `TxAir::new` of the prover and of the verifier see the mutant, as with a
 source edit), builds the `kd-circuit` unit-test binary once and runs the whole suite per mutant.
 
 A mutant is written `<Selector>@<kind>:<offset>` exactly as the sweep and
-`tests::selectors::list_selector_mutants` print it, e.g. `PathIn@path:42` (level 17's phase-0
-row) or `CarryAr@inputs:4` (the AR carry at segment offset 4 of every input). Kinds:
-`head`, `element start`, `element middle`, `element end`, `checksum`, `path` (offset = pattern
-offset, row mod the region's period), `inputs`, `outputs` (segment offset), `tail` (row offset).
+`tests::selectors::list_selector_mutants` print it, e.g. `Ok1In@inputs:10` (the owner-type row
+OK1.0 at segment offset 10 of every input). Kinds: `head` (offset = pattern offset, row mod the
+region's period), `inputs`, `outputs` (segment offset), `tail` (row offset).
 
 A mutant is killed when a test other than the transcript pin
 (`stark::tests::transcript_seed_and_order_are_pinned`, which only notices a changed number of
 periodic columns and is re-pinned with every layout change) fails. The script exits nonzero if
 any mutant is not killed that way.
 
-Mutants run: the six representative mutants of the Q18 review (`--no-representative` drops
+Mutants run: the representative mutants below (`--no-representative` drops
 them), `--sample N` evenly spaced mutants of the sweep's list, and the specs of
 `--mutants FILE` (one per line).
 
@@ -42,20 +41,17 @@ import re
 import subprocess
 import sys
 
-# Review Q18 (docs/reviews/hw-slot-q18.md, finding 1): each survived the suite before the
-# selector-row tests, or was caught only by the transcript pin.
+# Review Q18 (docs/reviews/hw-slot-q18.md, finding 1) found six mutants that survived the suite
+# before the selector-row tests; five were selectors of the signature slot, which D390 removed.
+# The one left, and the owner-type row that replaced the slot's type mux (D390):
 REPRESENTATIVE = [
-    "CarryAr@inputs:4",              # M1: AR carry in every input (a type-1 spend unsigned)
     "GapCopy@inputs:15",             # M2: OK1 -> OK2 copy gap (the owner key free)
-    "PathIn@path:42",                # M3: level 17 phase 0 (a pass level forwards any root)
-    "StepIn@element middle:0",       # M4: even chain steps of the middle blocks
-    "AbsOut@element middle:14",      # M5: the compression output (accumulator reset)
-    "CarryAccW@element middle:0",    # M6: the accumulator carry (accumulator reset)
+    "Ok1In@inputs:10",               # the owner type S[2] = 0 on OK1.0 (a type-1 key accepted)
 ]
 
 TRANSCRIPT_PIN = "stark::tests::transcript_seed_and_order_are_pinned"
 
-ANCHOR = "        set!(Sel::CarryAr, AUTH_ROW + ROWS_PER_PERM);\n    }\n    cols\n}\n"
+ANCHOR = "    set!(Sel::Bal, bal_row(n_in));\n\n    cols\n}\n"
 
 HOOK = r'''
 /// `layout_mutate.py` hook (scratch copies only): clears one selector entry, see the script.

@@ -10,13 +10,13 @@
 //!   equals `prev.R`, so `C_E` continues from the `state_root` of a header and never from an
 //!   open running state), and exports
 //!   `limbs16(E) ‖ t.D_out ‖ S12(DS_HIST, prev.A ‖ t.P ‖ limbs16(E)) ‖ vk ‖
-//!   S12(DS_PAYEE, pd ‖ t.Y) ‖ [t.c] ‖ [t.d] ‖ 0^2`.
+//!   S12(DS_PAYEE, pd ‖ t.Y) ‖ [t.c] ‖ [t.d]` (58 elements, D376).
 //! * `B` has a single slot `t` (D88) with the same root selection; it constrains `t.E = 0`,
-//!   `t.D_in = R_0` (a constant) and exports `t.E ‖ t.D_out ‖ S12(DS_HIST, 0^12 ‖ t.P ‖
-//!   limbs16(0)) ‖ vk ‖ Y ‖ [t.c] ‖ [t.d] ‖ 0^2` with `vk` free.
+//!   `t.D_in = R_0` (a constant) and exports `t.E ‖ t.D_out ‖ S12(DS_HIST, 0^13 ‖ t.P ‖
+//!   limbs16(0)) ‖ vk ‖ Y ‖ [t.c] ‖ [t.d]` with `vk` free.
 //!
 //! **Root commitments.** The 23 root commitments do not fit the inner profile's CONST table
-//! (2^9 rows) as constants. They are private witnesses `W` (12 elements per root) pinned by one
+//! (2^9 rows) as constants. They are private witnesses `W` (`NODE_DIGEST` = 13 elements per root) pinned by one
 //! sponge, `S12(DS_ROOTKEYS, W) = ` a constant digest, and the `t` slot's commitment is selected
 //! from `W` by the one-hot selectors (`Σ_j sel_j · W_j`). By collision resistance of `S12`, `W`
 //! is the list of root commitments.
@@ -25,7 +25,9 @@
 //! from a structural template (any inner-profile relation with the 56-element layout, here
 //! `I_2`) and the commitment is the statement value `vk`. [`check_cycle`] verifies the fixed
 //! point after `C` is prepared: `B` and `C` have exactly the template's structure, so a proof
-//! whose commitment is `commit(C)` is a `C` proof. The verifier pins `vk = commit(C)`.
+//! whose commitment is `commit(C)` is a `C` proof. `vk = S12(DS_VK, key)` binds the 13-element
+//! key (a private input of `C`, the `prev` source [`PREV_SELF`]); the verifier pins
+//! `vk = S12(DS_VK, commit(C))`.
 
 use p3_circuit::tables::Traces;
 use p3_circuit::{Circuit, ExprId, StatementSchema};
@@ -34,7 +36,7 @@ use p3_field::{PrimeCharacteristicRing, PrimeField32};
 
 use kd_crypto::poseidon::{DS_HIST, DS_PAYEE};
 
-use crate::config::{Challenge, DIGEST, F, NodeConfig};
+use crate::config::{Challenge, DIGEST, F, NODE_DIGEST, NodeConfig};
 use crate::error::EpochError;
 use crate::gadgets::basic::{
     Cb, bools, constant, constrain_equal, constrain_slice, consts, privates, publics, s12_circuit,
@@ -48,7 +50,7 @@ use crate::native::witness::RecordW;
 use crate::node::{self, NodeProof, NodeVerifier, attached_statement};
 use crate::slot::{self, Child, Slot, Source, commitment, same_shape};
 use crate::statement::{
-    ChainStmt, DIG8, Dig8, Digest, NodeStatement, STATEMENT_LEN, ZERO, chain as cs, history,
+    ChainStmt, Digest, NodeStatement, PD, Pd, STATEMENT_LEN, ZERO, chain as cs, history,
     node as ns, s12, y_chain,
 };
 use crate::system::{MAX_DEPTH, ParamSet, Relation, RelationId};
@@ -56,6 +58,9 @@ use crate::system::{MAX_DEPTH, ParamSet, Relation, RelationId};
 /// Domain constant of the root-commitment list `S12(DS_ROOTKEYS, W)` (proof digest; 01 §1.2,
 /// D89).
 pub use kd_crypto::poseidon::DS_ROOTKEYS;
+/// Domain constant of `vk = S12(DS_VK, commit(C))` (proof digest of a 13-element Q128 node
+/// commitment; first value of the reserved 32–39, pq128 decision B).
+pub const DS_VK: u32 = 32;
 /// Index of `commit(B)` among the `prev` sources of `C`.
 pub const PREV_BASE: usize = 0;
 /// Index of `vk` (the relation's own key) among the `prev` sources of `C`.
@@ -92,16 +97,32 @@ pub fn genesis_root() -> Result<Digest, EpochError> {
     crate::statement::elements_n(&r).ok_or_else(|| rel("genesis root is not canonical"))
 }
 
-/// The commitment of a relation as a digest.
-pub fn commitment_digest(v: &NodeVerifier) -> Result<Digest, EpochError> {
+/// The preprocessed commitment of a node relation (`NODE_DIGEST` elements).
+pub fn node_commitment(v: &NodeVerifier) -> Result<[F; NODE_DIGEST], EpochError> {
     commitment(v)?
         .try_into()
         .map_err(|_| rel("commitment length"))
 }
 
-/// `VK_C` as 48 bytes (the commitment of `C`).
-pub fn vk_bytes(step: &NodeVerifier) -> Result<[u8; 48], EpochError> {
-    Ok(crate::statement::digest_bytes(&commitment_digest(step)?))
+/// A node relation's preprocessed commitment (`NODE_DIGEST` elements).
+pub type Key = [F; NODE_DIGEST];
+
+/// `vk = S12(DS_VK, key)`: the statement value of a relation key (a 13-element proof digest,
+/// D370; `VK_C` is 13 elements / 52 bytes — the 12-element `VK_C` of D360 is superseded, D377).
+pub fn vk_of_key(key: &Key) -> Digest {
+    s12(DS_VK, key)
+}
+
+/// `vk` of a relation: `S12(DS_VK, commit(v))`.
+pub fn vk_digest(v: &NodeVerifier) -> Result<Digest, EpochError> {
+    Ok(vk_of_key(&node_commitment(v)?))
+}
+
+/// `VK_C` as 52 bytes (`S12(DS_VK, commit(C))`).
+pub fn vk_bytes(
+    step: &NodeVerifier,
+) -> Result<[u8; kd_core::field::PROOF_DIGEST_BYTES], EpochError> {
+    Ok(crate::statement::digest_bytes(&vk_digest(step)?))
 }
 
 // ---------------------------------------------------------------------------- root slot
@@ -111,8 +132,8 @@ pub fn vk_bytes(step: &NodeVerifier) -> Result<[u8; 48], EpochError> {
 pub struct Roots {
     /// Level `j` of each root relation `I_j`.
     pub levels: Vec<u8>,
-    /// Commitment of each root relation.
-    pub commitments: Vec<Digest>,
+    /// Commitment of each root relation (`NODE_DIGEST` elements).
+    pub commitments: Vec<[F; NODE_DIGEST]>,
 }
 
 impl Roots {
@@ -140,7 +161,7 @@ impl Roots {
                 )));
             }
             levels.push(j);
-            commitments.push(commitment_digest(&r.verifier)?);
+            commitments.push(node_commitment(&r.verifier)?);
         }
         Ok(Self {
             levels,
@@ -168,16 +189,21 @@ impl Roots {
 /// to a one-hot choice from `W` and `t.d` to the chosen level. Call after all slots and public
 /// inputs are allocated, before any other pin of a later private input.
 fn pin_roots(cb: &mut Cb, t: &mut Slot, roots: &Roots) -> Result<Vec<ExprId>, EpochError> {
-    let w = privates(cb, DIGEST * roots.levels.len());
+    let w = privates(cb, NODE_DIGEST * roots.levels.len());
     let digest = s12_circuit(cb, DS_ROOTKEYS, &w).map_err(rel)?;
     let expected = consts(cb, &roots.digest());
     constrain_slice(cb, &digest, &expected);
-    let sources: Vec<Source<'_>> = w.chunks(DIGEST).map(Source::Target).collect();
+    let sources: Vec<Source<'_>> = w.chunks(NODE_DIGEST).map(Source::Target).collect();
     t.pin(cb, &sources)?;
     let td = t.statement[ns::D];
     let level = if t.selectors.is_empty() {
         constant(cb, u64::from(roots.levels[0]))
     } else {
+        assert_eq!(
+            t.selectors.len(),
+            roots.levels.len(),
+            "root selectors vs root levels"
+        );
         let mut acc = ExprId::ZERO;
         for (&s, &j) in t.selectors.iter().zip(&roots.levels) {
             let c = constant(cb, u64::from(j));
@@ -198,7 +224,7 @@ fn chain_y(cb: &mut Cb, pd: &[ExprId], ts: &[ExprId]) -> Result<Vec<ExprId>, Epo
 
 /// The prover's `pd` (private, bound through `Y`).
 fn pd_witness(cb: &mut Cb) -> Vec<ExprId> {
-    let pd = privates(cb, DIG8);
+    let pd = privates(cb, PD);
     touch(cb, &pd);
     pd
 }
@@ -246,7 +272,7 @@ pub fn build_base_circuit(
     constrain_slice(&mut cb, &ts[ns::E..ns::E + 4], &zero[..4]);
     let r0c = consts(&mut cb, r0);
     constrain_slice(&mut cb, &ts[ns::D_IN..ns::D_IN + DIGEST], &r0c);
-    // A = S12(DS_HIST, 0^12 ‖ t.P ‖ limbs16(0)).
+    // A = S12(DS_HIST, 0^13 ‖ t.P ‖ limbs16(0)).
     let mut x = zero.clone();
     x.extend_from_slice(&ts[ns::P..ns::P + DIGEST]);
     x.extend_from_slice(&zero[..4]);
@@ -260,7 +286,6 @@ pub fn build_base_circuit(
     out.extend(y);
     out.push(ts[ns::C]);
     out.push(ts[ns::D]);
-    out.extend([zero[0], zero[0]]);
     let schema = export(&mut cb, &out)?;
     let circuit = cb.build().map_err(rel)?;
     Ok(BaseCircuit {
@@ -274,12 +299,7 @@ pub fn build_base_circuit(
 impl BaseCircuit {
     /// Runs `B` over the transition root `t` (its `source` is the root index, see
     /// [`Roots::source`]) with the given `vk` and `pd`.
-    pub fn run(
-        &self,
-        t: Child<'_>,
-        vk: &Digest,
-        pd: &Dig8,
-    ) -> Result<Traces<Challenge>, EpochError> {
+    pub fn run(&self, t: Child<'_>, vk: &Digest, pd: &Pd) -> Result<Traces<Challenge>, EpochError> {
         self.run_with(t, vk, pd, None)
     }
 
@@ -288,7 +308,7 @@ impl BaseCircuit {
         &self,
         t: Child<'_>,
         vk: &Digest,
-        pd: &Dig8,
+        pd: &Pd,
         t_selectors: Option<&[Challenge]>,
     ) -> Result<Traces<Challenge>, EpochError> {
         let mut private = lift(&self.roots.witness());
@@ -300,7 +320,7 @@ impl BaseCircuit {
 
 /// The statement of `B` over the transition root `t` (`None` unless `t` is a root of epoch 0
 /// starting at `r0`).
-pub fn base_statement(t: &NodeStatement, r0: &Digest, vk: &Digest, pd: &Dig8) -> Option<ChainStmt> {
+pub fn base_statement(t: &NodeStatement, r0: &Digest, vk: &Digest, pd: &Pd) -> Option<ChainStmt> {
     if t.epoch != 0 || t.d_in != *r0 || !(2..=24).contains(&t.d) {
         return None;
     }
@@ -359,9 +379,14 @@ pub fn build_step_circuit(
     let mut t = Slot::allocate(&mut cb, &roots[0].verifier, root_sample, &set.node)?;
     let vk = publics(&mut cb, DIGEST);
     let e = publics(&mut cb, 4);
+    // The key behind `vk` (private, first): `S12(DS_VK, key) = vk`, and `prev` is a proof of
+    // `B` or of the relation with commitment `key`.
+    let key = privates(&mut cb, NODE_DIGEST);
+    let vk_key = s12_circuit(&mut cb, DS_VK, &key).map_err(rel)?;
+    constrain_slice(&mut cb, &vk_key, &vk);
     prev.pin(
         &mut cb,
-        &[Source::Pinned(&base.verifier), Source::Target(&vk)],
+        &[Source::Pinned(&base.verifier), Source::Target(&key)],
     )?;
     pin_roots(&mut cb, &mut t, &roots_v)?;
     let carries = bools(&mut cb, 3);
@@ -424,8 +449,6 @@ pub fn build_step_circuit(
     out.extend(y);
     out.push(ts[ns::C]);
     out.push(ts[ns::D]);
-    let zero = constant(&mut cb, 0);
-    out.extend([zero, zero]);
     let schema = export(&mut cb, &out)?;
     let circuit = cb.build().map_err(rel)?;
     Ok(StepCircuit {
@@ -440,13 +463,13 @@ pub fn build_step_circuit(
 /// Run-time inputs of `C` besides the children.
 #[derive(Clone, Copy, Debug)]
 pub struct StepInputs<'a> {
-    /// The relation's key `vk` (honest: `commit(C)`).
-    pub vk: &'a Digest,
+    /// The relation's key (honest: `commit(C)`); the public `vk` is `S12(DS_VK, key)`.
+    pub key: &'a Key,
     /// The epoch claimed (honest: `prev.E + 1`).
     pub epoch: u64,
     /// The payout destination bound by `Y`: consensus accepts only the root position's `pd`
     /// (04 §4.5.4, D145).
-    pub pd: &'a Dig8,
+    pub pd: &'a Pd,
     /// The opening of `rec_{last(E−1)}` at slot [`boundary_slot`] of `t.P` (D86;
     /// `native::records::RecordTree::boundary_opening`).
     pub boundary: &'a RecordW,
@@ -460,9 +483,9 @@ pub struct StepInputs<'a> {
 
 impl<'a> StepInputs<'a> {
     /// Honest selectors and root list.
-    pub fn new(vk: &'a Digest, epoch: u64, pd: &'a Dig8, boundary: &'a RecordW) -> Self {
+    pub fn new(key: &'a Key, epoch: u64, pd: &'a Pd, boundary: &'a RecordW) -> Self {
         Self {
-            vk,
+            key,
             epoch,
             pd,
             boundary,
@@ -482,11 +505,12 @@ impl StepCircuit {
         t: Child<'_>,
         inp: &StepInputs<'_>,
     ) -> Result<Traces<Challenge>, EpochError> {
-        let mut public = lift(inp.vk);
+        let mut public = lift(&vk_of_key(inp.key));
         public.extend(lift(&crate::statement::limbs16_u64(inp.epoch)));
-        // Private inputs in allocation order: prev selectors, W, t selectors, carries, pd, the
-        // boundary record and its siblings.
-        let mut private = self.prev.selector_values(&prev, inp.prev_selectors)?;
+        // Private inputs in allocation order: key, prev selectors, W, t selectors, carries, pd,
+        // the boundary record and its siblings.
+        let mut private = lift(inp.key);
+        private.extend(self.prev.selector_values(&prev, inp.prev_selectors)?);
         match inp.root_keys {
             Some(w) => private.extend(lift(w)),
             None => private.extend(lift(&self.roots.witness())),
@@ -528,7 +552,7 @@ pub fn step_statement(
     t: &NodeStatement,
     boundary: &RecordW,
     vk: &Digest,
-    pd: &Dig8,
+    pd: &Pd,
 ) -> Option<ChainStmt> {
     let epoch = prev.epoch.checked_add(1)?;
     if prev.vk != *vk
@@ -637,7 +661,7 @@ impl BaseProver {
         &self,
         t: Root<'_>,
         vk: &Digest,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<(NodeProof, ChainStmt), EpochError> {
         let (child, ts) = root_child(&self.circuit.roots, t)?;
         let st = base_statement(&ts, &self.r0, vk, pd)
@@ -656,7 +680,7 @@ pub struct StepProver {
     /// The circuit.
     pub circuit: StepCircuit,
     /// The commitment of `B` (the `prev` source [`PREV_BASE`]).
-    pub base: Digest,
+    pub base: Key,
     /// The committed prover.
     pub prepared: PreparedCircuitProver<NodeConfig>,
 }
@@ -691,33 +715,39 @@ pub fn build_step(
     Ok(StepProver {
         relation,
         circuit,
-        base: commitment_digest(&base.verifier)?,
+        base: node_commitment(&base.verifier)?,
         prepared,
     })
 }
 
 impl StepProver {
-    /// `vk = commit(C)`.
+    /// `vk = S12(DS_VK, commit(C))`.
     pub fn vk(&self) -> Result<Digest, EpochError> {
-        commitment_digest(&self.relation.verifier)
+        vk_digest(&self.relation.verifier)
+    }
+
+    /// `commit(C)` (the key behind `vk`).
+    pub fn key(&self) -> Result<Key, EpochError> {
+        node_commitment(&self.relation.verifier)
     }
 
     /// Proves `C_E` over `prev` (a proof of `B` or `C` with its chain statement), the
     /// transition root `t` and the boundary opening `boundary` of `t.P` (D86), honest
-    /// `vk = commit(C)` and `E = prev.E + 1`, and verifies it natively.
+    /// `vk = S12(DS_VK, commit(C))` and `E = prev.E + 1`, and verifies it natively.
     pub fn prove(
         &self,
         prev: (&NodeProof, &NodeVerifier, &ChainStmt),
         t: Root<'_>,
         boundary: &RecordW,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<(NodeProof, ChainStmt), EpochError> {
-        let vk = self.vk()?;
+        let key = self.key()?;
+        let vk = vk_of_key(&key);
         let (child, ts) = root_child(&self.circuit.roots, t)?;
         let st = step_statement(prev.2, &ts, boundary, &vk, pd)
             .ok_or_else(|| EpochError::Circuit("prev, t and the boundary do not chain".into()))?;
         let prev_st = prev.2.to_elements();
-        let source = if commitment_digest(prev.1)? == self.base {
+        let source = if node_commitment(prev.1)? == self.base {
             PREV_BASE
         } else {
             PREV_SELF
@@ -731,7 +761,7 @@ impl StepProver {
         let traces = self.circuit.run(
             prev_child,
             child,
-            &StepInputs::new(&vk, st.epoch, pd, boundary),
+            &StepInputs::new(&key, st.epoch, pd, boundary),
         )?;
         let proof = prove(&self.prepared, &traces)?;
         self.relation.verify(&proof, &st.to_elements())?;
@@ -764,15 +794,17 @@ pub fn check_cycle(
 }
 
 /// Verifies a chain proof natively against `expected` (computed by the verifier): `vk` must be
-/// `commit(C)`; the key is `B`'s for epoch 0 and `C`'s otherwise.
+/// `S12(DS_VK, commit(C))`; the key is `B`'s for epoch 0 and `C`'s otherwise.
 pub fn verify_chain(
     base: &Relation,
     step: &Relation,
     proof: &NodeProof,
     expected: &ChainStmt,
 ) -> Result<(), EpochError> {
-    if expected.vk != commitment_digest(&step.verifier)? {
-        return Err(EpochError::Rejected("vk is not commit(C)".into()));
+    if expected.vk != vk_digest(&step.verifier)? {
+        return Err(EpochError::Rejected(
+            "vk is not S12(DS_VK, commit(C))".into(),
+        ));
     }
     let r = if expected.epoch == 0 { base } else { step };
     r.verify(proof, &expected.to_elements())

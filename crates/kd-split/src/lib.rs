@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use ruint::aliases::U256;
 
-/// A payment destination (canonical 32-byte digest, 02 §2.2).
-pub type Pd = [u8; 32];
+/// A payment destination (canonical 52-byte wide digest, 02 §2.2, D338, D369).
+pub type Pd = [u8; 52];
 
 /// Most entries a split accepts (the PPLNS window has at most `W_MAX · (1 + MAX_UNCLES)` =
 /// 10 800 contributions; the bound leaves room for other chains' parameters).
@@ -220,7 +220,7 @@ mod tests {
     use super::*;
 
     fn pd(b: u8) -> Pd {
-        [b; 32]
+        [b; 52]
     }
 
     fn entries(ws: &[(u8, u64)]) -> Vec<Entry> {
@@ -296,7 +296,7 @@ mod tests {
         // 300 entries (more than Q): sampled. Every count is ⌊Q·w/T⌋ or ⌈Q·w/T⌉.
         let e: Vec<Entry> = (0..300u32)
             .map(|i| {
-                let mut p = [0u8; 32];
+                let mut p = [0u8; 52];
                 p[..4].copy_from_slice(&i.to_be_bytes());
                 Entry {
                     pd: p,
@@ -337,7 +337,7 @@ mod tests {
             q in 1u32..600,
         ) {
             let e: Vec<Entry> = ws.iter().enumerate().map(|(i, &w)| {
-                let mut p = [0u8; 32];
+                let mut p = [0u8; 52];
                 p[..2].copy_from_slice(&u16::try_from(i).unwrap_or(0).to_be_bytes());
                 Entry { pd: p, weight: U256::from(w) }
             }).collect();

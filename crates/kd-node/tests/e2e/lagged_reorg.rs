@@ -109,7 +109,7 @@ fn probe(
     chunk: bool,
 ) -> (SnapshotManifest, Option<SnapshotChunk>) {
     let address = SocketAddr::from(([127, 0, 0, 1], d.nodes[source].p2p));
-    let genesis: [u8; 32] = hex::decode(d.block_id_at(source, 0).expect("genesis"))
+    let genesis: [u8; 48] = hex::decode(d.block_id_at(source, 0).expect("genesis"))
         .expect("id hex")
         .try_into()
         .expect("32-byte genesis");

@@ -47,7 +47,7 @@ fn fixture(height: u64) -> (Core, Vec<Header>) {
     for _ in 0..height {
         let timestamp = node.state().tip().timestamp + 120;
         let (header, body, witnesses) = node
-            .block_template([1; 32], timestamp, vec![1])
+            .block_template([1; 52], timestamp, vec![1])
             .expect("template");
         node.submit_block(header, body, witnesses)
             .expect("empty block");
@@ -322,7 +322,7 @@ fn manifest_preflight_keeps_missing_index_ahead_of_missing_epoch_body() {
     ));
     let batch = node.store().batch().expect("batch");
     batch.put_block_data(&body_id, &body).expect("restore body");
-    batch.set_main(5, &[0xfe; 32]).expect("unknown prefix id");
+    batch.set_main(5, &[0xfe; 48]).expect("unknown prefix id");
     batch.commit().expect("commit");
     assert!(matches!(
         node.main_header_state(45),

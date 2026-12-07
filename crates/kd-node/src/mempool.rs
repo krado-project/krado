@@ -23,8 +23,8 @@ pub const REPLACE_INTERVAL: u64 = 600;
 /// others arrive while it is being proved.
 pub const FLOOR_MARGIN_DIV: u64 = 10;
 
-/// 32-byte transaction id.
-pub type TxId = [u8; 32];
+/// 48-byte transaction id (SHA3-384, D340).
+pub type TxId = [u8; kd_core::field::ID_BYTES];
 
 /// An admitted transaction.
 #[derive(Clone, Debug)]
@@ -124,6 +124,22 @@ impl Mempool {
     /// Capacity in weight units.
     pub fn max_weight(&self) -> u64 {
         self.max_weight
+    }
+
+    /// Change the capacity (the node follows the long-term median, D366). A smaller capacity
+    /// evicts the lowest-priority entries (lowest tier first, newest first within a tier, as
+    /// admission does) until the pool fits; returns the evicted txids.
+    pub fn set_max_weight(&mut self, max_weight: u64) -> Vec<TxId> {
+        self.max_weight = max_weight;
+        let mut gone = Vec::new();
+        while self.total_weight > self.max_weight {
+            let Some(k) = self.order.keys().next().map(|k| k.2) else {
+                break;
+            };
+            self.remove_entry(&k);
+            gone.push(k);
+        }
+        gone
     }
 
     /// Fee floor: the lowest fee tier (`< n_tiers`) at which a new, non-conflicting transaction
@@ -356,13 +372,13 @@ mod tests {
 
     fn entry(id: u8, nfs: &[u8], tier: u8, weight: u64, added: u64) -> Entry {
         let out = Output {
-            cm: [0; 40],
+            cm: [0; 52],
             tag: [0; 8],
             enc_v: [0; 8],
             kem_ct: None,
         };
-        let mut nullifiers: Vec<Digest> = nfs.iter().map(|b| [*b; 32]).collect();
-        nullifiers.resize(2, [200 + id; 32]);
+        let mut nullifiers: Vec<Digest> = nfs.iter().map(|b| [*b; 36]).collect();
+        nullifiers.resize(2, [200 + id; 36]);
         Entry {
             tx: Tx {
                 shape: Shape::TwoToTwo,
@@ -377,18 +393,18 @@ mod tests {
                     bytes: vec![],
                 }],
             },
-            txid: [id; 32],
-            wtxid: [id; 32],
+            txid: [id; 48],
+            wtxid: [id; 48],
             anchor_height: 10,
             weight,
             added,
             statement: kd_core::statement::TxStatement {
                 pool_id: 1,
-                root: [0; 40],
+                root: [0; 52],
                 nullifiers: vec![],
-                cm_out: [[0; 40]; 2],
+                cm_out: [[0; 52]; 2],
                 fee: 0,
-                txid: [id; 32],
+                txid: [id; 48],
             },
         }
     }
@@ -405,8 +421,8 @@ mod tests {
             m.admit(entry(2, &[9], 0, 10, 1), 1),
             Err(AdmitError::Conflict)
         );
-        assert_eq!(m.admit(entry(3, &[9], 1, 10, 2), 2), Ok(vec![[1; 32]]));
-        assert!(m.get(&[1; 32]).is_none());
+        assert_eq!(m.admit(entry(3, &[9], 1, 10, 2), 2), Ok(vec![[1; 48]]));
+        assert!(m.get(&[1; 48]).is_none());
         assert_eq!(
             m.admit(entry(4, &[9], 2, 10, 3), 3),
             Err(AdmitError::RateLimited)
@@ -416,7 +432,7 @@ mod tests {
                 entry(4, &[9], 2, 10, 3 + REPLACE_INTERVAL),
                 3 + REPLACE_INTERVAL
             ),
-            Ok(vec![[3; 32]])
+            Ok(vec![[3; 48]])
         );
     }
 
@@ -429,7 +445,7 @@ mod tests {
         // Full: a tier-0 newcomer cannot evict anything better.
         assert_eq!(m.admit(entry(4, &[4], 0, 10, 3), 3), Err(AdmitError::Full));
         // A tier-3 newcomer evicts the lowest (tier 0).
-        assert_eq!(m.admit(entry(5, &[5], 3, 10, 4), 4), Ok(vec![[1; 32]]));
+        assert_eq!(m.admit(entry(5, &[5], 3, 10, 4), 4), Ok(vec![[1; 48]]));
         let sel: Vec<u8> = m.select(20).iter().map(|e| e.txid[0]).collect();
         assert_eq!(sel, vec![5, 3]);
     }
@@ -442,7 +458,7 @@ mod tests {
         let mut m = Mempool::new(10);
         assert_eq!(m.admit(entry(1, &[1], 0, 10, 5), 5), Ok(vec![]));
         assert_eq!(m.admit(entry(2, &[2], 0, 10, 5), 5), Err(AdmitError::Full));
-        assert!(m.get(&[1; 32]).is_some());
+        assert!(m.get(&[1; 48]).is_some());
         let mut m = Mempool::new(20);
         m.admit(entry(1, &[1], 0, 10, 10), 10).expect("room");
         m.admit(entry(2, &[2], 0, 10, 11), 11).expect("room");
@@ -464,7 +480,7 @@ mod tests {
         // is the tier that evicts one tier-0 entry.
         assert_eq!(m.weight(), 90);
         assert_eq!(m.min_accept_tier(10, 4), Some(1));
-        m.remove(&[8; 32]);
+        m.remove(&[8; 48]);
         assert_eq!(m.min_accept_tier(10, 4), Some(0));
         // Only tier-2 entries at the bottom: tier 3 needed.
         let mut m = Mempool::new(100);
@@ -491,7 +507,7 @@ mod tests {
             m.admit(entry(i, &[i], 3, 10, 0), 0).ok();
         }
         assert_eq!(m.min_accept_tier(10, 4), Some(3));
-        assert_eq!(m.admit(entry(20, &[20], 3, 10, 1), 1), Ok(vec![[1; 32]]));
+        assert_eq!(m.admit(entry(20, &[20], 3, 10, 1), 1), Ok(vec![[1; 48]]));
         assert_eq!(m.min_accept_tier(10, 4), None);
         // The reported tier is admitted.
         let mut m = Mempool::new(100);
@@ -504,7 +520,7 @@ mod tests {
             m.admit(entry(20, &[20], 0, 10, 20), 20),
             Err(AdmitError::Full)
         );
-        assert_eq!(m.admit(entry(21, &[21], 1, 10, 21), 21), Ok(vec![[9; 32]]));
+        assert_eq!(m.admit(entry(21, &[21], 1, 10, 21), 21), Ok(vec![[9; 48]]));
         // A tiny pool (capacity below margin + transaction) falls back to the exact rule.
         let m = Mempool::new(10);
         assert_eq!(m.min_accept_tier(10, 4), Some(0));
@@ -517,9 +533,28 @@ mod tests {
         let mut m = Mempool::new(1_000);
         m.admit(entry(1, &[1], 0, 10, 0), 0).ok();
         m.admit(entry(2, &[2], 0, 10, 0), 0).ok();
-        m.remove_for_block(&[[9; 32]], &[[2; 32]]);
-        assert!(m.get(&[2; 32]).is_none());
-        assert_eq!(m.expire_anchors(11), vec![[1; 32]]);
+        m.remove_for_block(&[[9; 48]], &[[2; 36]]);
+        assert!(m.get(&[2; 48]).is_none());
+        assert_eq!(m.expire_anchors(11), vec![[1; 48]]);
         assert!(m.is_empty());
+    }
+
+    /// D366: a raised capacity admits more, a lowered one evicts the lowest priority first.
+    #[test]
+    fn capacity_follows_and_evicts_lowest_priority() {
+        let mut m = Mempool::new(30);
+        m.admit(entry(1, &[1], 2, 10, 1), 1).expect("a");
+        m.admit(entry(2, &[2], 0, 10, 2), 2).expect("b");
+        m.admit(entry(3, &[3], 1, 10, 3), 3).expect("c");
+        assert_eq!(m.admit(entry(4, &[4], 0, 10, 4), 4), Err(AdmitError::Full));
+        assert!(m.set_max_weight(40).is_empty());
+        m.admit(entry(4, &[4], 0, 10, 4), 4)
+            .expect("room after raising");
+        assert_eq!(m.max_weight(), 40);
+        let gone = m.set_max_weight(20);
+        // Tier 0 goes first, the newer of the two before the older.
+        assert_eq!(gone.len(), 2);
+        assert_eq!(m.weight(), 20);
+        assert!(m.get(&[1; 48]).is_some() && m.get(&[3; 48]).is_some());
     }
 }

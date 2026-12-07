@@ -474,6 +474,18 @@ where
         None
     }
 
+    /// Produce a batched table instance for degree-16 binomial extension traces (krado patch:
+    /// the challenge field `X^16 - 3` of the Q128 profile). Tables without a degree-16 path
+    /// keep this default and are absent from such circuits.
+    fn batch_instance_d16(
+        &self,
+        _config: &SC,
+        _packing: &TablePacking,
+        _traces: &Traces<BinomialExtensionField<Val<SC>, 16>>,
+    ) -> Option<BatchTableInstance<SC>> {
+        None
+    }
+
     /// Rebuild the AIR for verification from the recorded non-primitive table entry.
     ///
     /// `circuit_extension_degree` is the circuit's extension-field dimension (e.g. 4 or 5), used

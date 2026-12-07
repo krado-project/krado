@@ -4,7 +4,7 @@ use super::*;
 use crate::chain::HeaderTree;
 
 fn id(n: u64) -> BlockId {
-    let mut out = [0; 32];
+    let mut out = [0; 48];
     out[..8].copy_from_slice(&n.to_le_bytes());
     out
 }
@@ -49,7 +49,7 @@ fn fixture(
     };
     let genesis = Facts {
         id: id(0),
-        parent: [0; 32],
+        parent: [0; 48],
         height: 0,
         work: root_work,
         sequence: 0,

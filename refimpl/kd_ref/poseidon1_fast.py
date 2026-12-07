@@ -1,5 +1,5 @@
-"""A faster (but equivalent) evaluation of the width-24 Poseidon (Poseidon1) permutation, H2 and
-H (spec 01 §1.2, D191).
+"""A faster (but equivalent) evaluation of the width-24 Poseidon (Poseidon1) permutation, the
+MD2 node and H (spec 01 §1.2, D191, D368, D371).
 
 Same permutation as kd_ref.poseidon1.permute (the textbook rounds of the constants file's
 `structure` field); only the evaluation differs, so that note trees of depth 32 can be
@@ -25,7 +25,7 @@ from . import poseidon1 as _ref
 
 P = _ref.P
 WIDTH = 24
-WIDE = 10
+WIDE = 13  # D369
 HALF = _ref.HALF_FULL
 PARTIAL = _ref.PARTIAL_ROUNDS
 
@@ -142,17 +142,29 @@ def permute(state):
     return x
 
 
+def compress(x):
+    """f(x) = first13(pi(x) + x) (spec 01 §1.2, D371)."""
+    out = permute(list(x))
+    return [(out[i] + x[i]) % P for i in range(WIDE)]
+
+
 def h2(a, b):
-    """H2(a, b) = first10(pi(a || b || 0^4) + (a || b || 0^4))."""
+    """MD2 tree node (D371): f(f(a || b[0..11]) || b[11..13] || [DS_NODE] || 0^8)."""
     if len(a) != WIDE or len(b) != WIDE:
-        raise ValueError("H2 inputs must be wide digests")
-    inp = list(a) + list(b) + [0, 0, 0, 0]
-    out = permute(inp)
-    return [(out[i] + inp[i]) % P for i in range(WIDE)]
+        raise ValueError("node inputs must be wide digests")
+    h1 = compress(list(a) + list(b[:11]))
+    return compress(h1 + list(b[11:]) + [_ref.DS_NODE] + [0] * 8)
+
+
+def nf_leaf(v, u):
+    """Nullifier-tree leaf f(v || [DS_NFLEAF] || u || 0^5) (spec 05 §5.3, D371)."""
+    if len(v) != 9 or len(u) != 9:
+        raise ValueError("nf_leaf inputs must be digests")
+    return compress(list(v) + [_ref.DS_NFLEAF] + list(u) + [0] * 5)
 
 
 def sponge12(xs):
-    """Sponge12 as in kd_ref.poseidon1.sponge12 (rate 12, overwrite, no padding)."""
+    """Sponge12 as in kd_ref.poseidon1.sponge12 (rate 12, overwrite, no padding; V1 only)."""
     state = [0] * WIDTH
     for k in range(0, len(xs), 12):
         chunk = xs[k:k + 12]
@@ -162,16 +174,24 @@ def sponge12(xs):
 
 
 def sponge(ds, xs, out_len):
-    """H(ds, x[]) as in kd_ref.poseidon1.sponge: Sponge12([ds, len(x)] || x), first out_len."""
-    if out_len not in (8, 10, 12):
-        raise ValueError("out_len must be 8, 10 or 12")
+    """H(ds, x[]) as in kd_ref.poseidon1.sponge: rate 11, squeeze for 13 (D368)."""
+    if out_len not in (9, 13):
+        raise ValueError("out_len must be 9 or 13")
     xs = list(xs)
     for v in xs + [ds]:
         if not 0 <= v < P:
             raise ValueError("non-canonical field element")
     if len(xs) >= 1 << 24:
         raise ValueError("input too long")
-    return sponge12([ds, len(xs)] + xs)[:out_len]
+    e = [ds, len(xs)] + xs
+    state = [0] * WIDTH
+    for k in range(0, len(e), 11):
+        chunk = e[k:k + 11]
+        state[:len(chunk)] = chunk
+        state = permute(state)
+    if out_len <= 11:
+        return state[:out_len]
+    return state[:11] + permute(state)[:out_len - 11]
 
 
 def self_check():
@@ -187,11 +207,14 @@ def self_check():
         if permute(s) != _ref.permute(s):
             raise AssertionError("fast Poseidon differs from kd_ref.poseidon1")
     xs = [rnd.randrange(P) for _ in range(20)]
-    for n in (0, 10, 11, 20, 28):
-        if sponge(5, xs[:n], 10) != _ref.sponge(5, xs[:n], 10):
-            raise AssertionError("fast H differs")
-    a = [rnd.randrange(P) for _ in range(10)]
-    b = [rnd.randrange(P) for _ in range(10)]
+    for n in (0, 9, 10, 19, 20):
+        for w in (9, 13):
+            if sponge(5, xs[:n], w) != _ref.sponge(5, xs[:n], w):
+                raise AssertionError("fast H differs")
+    a = [rnd.randrange(P) for _ in range(WIDE)]
+    b = [rnd.randrange(P) for _ in range(WIDE)]
     if h2(a, b) != _ref.h2(a, b):
-        raise AssertionError("fast H2 differs")
+        raise AssertionError("fast node differs")
+    if nf_leaf(a[:9], b[:9]) != _ref.nf_leaf(a[:9], b[:9]):
+        raise AssertionError("fast nf_leaf differs")
     return len(c["test_vectors"])

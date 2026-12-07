@@ -26,7 +26,7 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=TARGET)
 ENV.setdefault("RAYON_NUM_THREADS", "4")
 ENV.setdefault("RUST_TEST_THREADS", "4")
 DROP = "macro_rules! drop_args { ($($t:expr),* $(,)?) => { { $( let _ = &$t; )* } } }\n"
-CARRIES = ["(Sel::CarryA, RA, 8),", "(Sel::CarryB, RB, 8),", "(Sel::CarryFf, R, 10),",
+CARRIES = ["(Sel::CarryA, RA, 11),", "(Sel::CarryB, RB, 9),", "(Sel::CarryFf, R, 11),",
            "(Sel::CarryV, V, 4),", "(Sel::CarryDm, DM, 1),"]
 
 

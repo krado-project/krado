@@ -8,7 +8,7 @@ mod native_util;
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_epoch::native::model::{Check, Options, check, replay_with};
 use kd_epoch::native::synth::{
-    EpochBuilder, SynthBlock, digest, genesis_start, synthetic_start, testkit_tx_unproven, wide,
+    EpochBuilder, SynthBlock, genesis_start, synthetic_start, testkit_tx_unproven, wide,
 };
 use kd_epoch::native::{EpochData, StartState};
 use native_util::{check_replay, reject};
@@ -28,7 +28,7 @@ fn genesis_epoch() -> EpochData {
                 .payee_group(12, 3, 100)
                 .payee_group(13, 60, 6000);
             b.coinbase
-                .extend((0..3).map(|k| (digest(500 + k), 1_000_000 + k)));
+                .extend((0..3).map(|k| (wide(500 + k), 1_000_000 + k)));
             assert_eq!(b.coinbase.len(), 70);
             b
         }
@@ -36,13 +36,13 @@ fn genesis_epoch() -> EpochData {
         3 => SynthBlock::miner(h, MINER),
         4 => {
             let mut b = SynthBlock::miner(h, MINER);
-            b.coinbase.push((digest(44), 1_000_000));
+            b.coinbase.push((wide(44), 1_000_000));
             b
         }
         5 => {
             let mut b = SynthBlock::miner(h, MINER);
-            b.coinbase.push((digest(45), 1_000_000));
-            b.coinbase.push((digest(46), u64::MAX / 2));
+            b.coinbase.push((wide(45), 1_000_000));
+            b.coinbase.push((wide(46), u64::MAX / 2));
             b
         }
         6 => SynthBlock::default().payee_group(16, 2, 9),
@@ -54,7 +54,7 @@ fn genesis_epoch() -> EpochData {
             .payee_group(20, 2, 2)
             .payee_group(21, 3, 3),
         9 => SynthBlock {
-            coinbase: (0..130).map(|k| (digest(900 + k), 1_000_000 + k)).collect(),
+            coinbase: (0..130).map(|k| (wide(900 + k), 1_000_000 + k)).collect(),
             ..SynthBlock::default()
         },
         10 => SynthBlock {
@@ -146,7 +146,7 @@ fn coinbase_and_close_rules_are_enforced() {
     reject(
         &with(&g, |d| {
             let b = &mut d.blocks[idx(9)];
-            b.coinbase = (0..1025).map(|k| (digest(k), 1_000_000)).collect();
+            b.coinbase = (0..1025).map(|k| (wide(k), 1_000_000)).collect();
         }),
         "coinbase outputs > MAX_COINBASE_OUTPUTS",
     );
@@ -339,7 +339,7 @@ fn transaction_rules_are_enforced() {
         "duplicate nullifier within the block",
     );
     reject(
-        &with(&d, |d| d.blocks[1].txs[0].statement.nullifiers[1] = [0; 32]),
+        &with(&d, |d| d.blocks[1].txs[0].statement.nullifiers[1] = [0; 36]),
         "zero nullifier",
     );
     reject(
@@ -380,7 +380,7 @@ fn overlay_manifest_from_the_model() {
         fn epoch(&self) -> u64 {
             self.data.epoch
         }
-        fn last_block_id(&self) -> [u8; 32] {
+        fn last_block_id(&self) -> [u8; 48] {
             self.data.records[&self.data.last()].block_id
         }
         fn p_e(&self) -> Digest12 {

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! key    = Argon2id(password, salt, m_cost, t_cost, p_cost) → 32 bytes      (RFC 9106, v0x13)
-//! header = "KDWALLET" ‖ version (1) ‖ kdf (1 = Argon2id v0x13)
+//! header = "KDWALLET" ‖ version (3) ‖ kdf (1 = Argon2id v0x13)
 //!          ‖ m_cost KiB (u32 le) ‖ t_cost (u32 le) ‖ p_cost (u32 le) ‖ salt (16)
 //!          ‖ check_nonce (24) ‖ XChaCha20-Poly1305(key, check_nonce, 0^32, aad = CHECK_AAD ‖ header prefix)
 //! record = nonce (24, random) ‖ XChaCha20-Poly1305(key, nonce, value, aad = RECORD_AAD ‖ table ‖ record key)
@@ -42,7 +42,10 @@ const MAX_T_COST: u32 = 64;
 const MAX_P_COST: u32 = 64;
 
 const MAGIC: &[u8; 8] = b"KDWALLET";
-const VERSION: u8 = 1;
+/// File format version: 3 = the record layouts of D369 (36/52-byte digests, wide `pd`, 48-byte
+/// ids, 26-word seed; D369); version-1 and -2 files are refused (no migration: no network
+/// existed).
+const VERSION: u8 = 3;
 const KDF_ARGON2ID_13: u8 = 1;
 const PREFIX_LEN: usize = 8 + 1 + 1 + 12 + SALT_LEN;
 const CHECK_LEN: usize = 32;

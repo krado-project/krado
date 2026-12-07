@@ -45,8 +45,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Peer identifier (opaque to this module).
 pub type PeerId = u64;
-/// Transaction identifier.
-pub type TxKey = [u8; 32];
+/// Transaction identifier (a 48-byte id, D340).
+pub type TxKey = [u8; kd_core::field::ID_BYTES];
 
 /// Number of stem relays chosen per epoch (Dandelion++).
 pub const STEM_RELAYS: usize = 2;
@@ -295,6 +295,43 @@ impl Dandelion {
         }
     }
 
+    /// Routes again an own transaction whose embargo expired while the node may not fluff it
+    /// itself (a node that sends its own transactions only into the Tor zone, which carries no
+    /// fluff; 06 §6.3, D380): to a stem relay among `outbound` that has not had it yet
+    /// (`tried`) — first a relay of the current epoch, then any other outbound peer — else to
+    /// a relay of the epoch again, with a new embargo. [`Route::Hold`] without an outbound
+    /// peer. Never [`Route::Fluff`].
+    pub fn route_own_again(
+        &mut self,
+        tx: TxKey,
+        now: u64,
+        outbound: &[PeerId],
+        tried: &[PeerId],
+        rng: &mut impl Rng,
+    ) -> Route {
+        self.update_epoch(now, outbound, rng);
+        let fresh_relay = self.relays().iter().copied().find(|p| !tried.contains(p));
+        let pick = fresh_relay.or_else(|| {
+            let mut others: Vec<PeerId> = outbound
+                .iter()
+                .copied()
+                .filter(|p| !tried.contains(p))
+                .collect();
+            others.sort_unstable();
+            others.dedup();
+            let n = u64::try_from(others.len()).ok().filter(|n| *n > 0)?;
+            let i = usize::try_from(rng.below(n)).unwrap_or(0);
+            others.get(i).copied()
+        });
+        match pick.or_else(|| self.relay_for(None, None)) {
+            Some(p) => {
+                self.arm_embargo(tx, now, rng);
+                Route::Stem(p)
+            }
+            None => Route::Hold,
+        }
+    }
+
     /// The transaction was seen in fluff phase (or in a block): cancel its embargo.
     pub fn seen_fluffed(&mut self, tx: &TxKey) {
         self.cancel_embargo(tx);
@@ -369,7 +406,7 @@ mod tests {
     }
 
     fn tx(i: u8) -> TxKey {
-        [i; 32]
+        [i; 48]
     }
 
     #[test]
@@ -397,6 +434,33 @@ mod tests {
         assert!(d.expired(1000).is_empty(), "never fluffed while held");
         assert_eq!(d.route_own(tx(1), 1000, &[10], &mut rng), Route::Stem(10));
         assert_eq!(d.embargoed(), 1);
+    }
+
+    #[test]
+    fn an_expired_own_tx_goes_to_a_relay_that_has_not_had_it() {
+        let mut d = Dandelion::new(Config::default());
+        let mut rng = XorShift(5);
+        let Route::Stem(first) = d.route_own(tx(1), 0, &[10, 11, 12], &mut rng) else {
+            panic!("stemmed");
+        };
+        assert_eq!(d.expired(1000), vec![tx(1)]);
+        let mut tried = vec![first];
+        // Every outbound peer gets it once before any gets it again.
+        for t in 1..3u64 {
+            let r = d.route_own_again(tx(1), 1000 + t, &[10, 11, 12], &tried, &mut rng);
+            let Route::Stem(p) = r else { panic!("{r:?}") };
+            assert!(!tried.contains(&p), "{p} again");
+            assert_eq!(d.embargoed(), 1, "a new embargo");
+            tried.push(p);
+            assert!(d.expired(1000 + t).is_empty());
+            d.seen_fluffed(&tx(1));
+        }
+        let r = d.route_own_again(tx(1), 2000, &[10, 11, 12], &tried, &mut rng);
+        assert!(matches!(r, Route::Stem(10..=12)), "{r:?}");
+        assert_eq!(
+            d.route_own_again(tx(2), 2001, &[], &[], &mut rng),
+            Route::Hold
+        );
     }
 
     #[test]
@@ -617,7 +681,7 @@ mod tests {
         let mut rng = XorShift(42);
         let mut fluffed = 0;
         for i in 0..10_000u32 {
-            let mut t = [0u8; 32];
+            let mut t = [0u8; 48];
             t[..4].copy_from_slice(&i.to_le_bytes());
             d.route_own(t, u64::from(i / 100), &[1, 2, 3], &mut rng);
             assert!(d.embargoed() <= 100);

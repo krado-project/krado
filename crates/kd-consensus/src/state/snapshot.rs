@@ -22,7 +22,7 @@ pub struct Boundary {
     /// Height `b`.
     pub height: u64,
     /// Id of block `b`.
-    pub id: [u8; 32],
+    pub id: kd_core::ids::Id,
     /// Timestamp of block `b`.
     pub timestamp: u64,
     /// `σ_b`.

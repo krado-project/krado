@@ -1,4 +1,4 @@
-//! Single-thread phone diagnostic of consensus V1 proofs on synthetic testkit fixtures.
+//! Single-thread phone diagnostic of consensus (Q128, D350) proofs on synthetic testkit fixtures.
 use kd_alloc as _;
 
 use std::time::Instant;
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // All strings here are fixed labels and all other values are integers/booleans/null.
         println!(
-            "{{\"kind\":\"transaction_proof\",\"params\":\"ProofParams::V1\",\"fixture\":\"testkit::honest\",\"fixture_seed\":1,\"inputs\":{n},\"outputs\":2,\"threads\":1,\"iteration\":{iteration},\"fixture_us\":{fixture_us},\"setup_us\":{setup_us},\"prove_us\":{prove_us},\"proof_bytes\":{},\"verify_us\":{verify_us},\"verified\":true,\"changed_txid_rejected\":true,\"prove_process_peak_rss_kib\":{prove_peak_rss_kib},\"process_peak_rss_kib\":{}}}",
+            "{{\"kind\":\"transaction_proof\",\"params\":\"q128::PARAMS\",\"fixture\":\"testkit::honest\",\"fixture_seed\":1,\"inputs\":{n},\"outputs\":2,\"threads\":1,\"iteration\":{iteration},\"fixture_us\":{fixture_us},\"setup_us\":{setup_us},\"prove_us\":{prove_us},\"proof_bytes\":{},\"verify_us\":{verify_us},\"verified\":true,\"changed_txid_rejected\":true,\"prove_process_peak_rss_kib\":{prove_peak_rss_kib},\"process_peak_rss_kib\":{}}}",
             bytes.len(),
             peak_rss_kib()
         );

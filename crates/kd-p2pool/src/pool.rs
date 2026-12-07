@@ -327,10 +327,10 @@ struct State {
     /// change was seen since its check began).
     main_seq: u64,
     /// Last share-chain tip a template was built on.
-    built_on: Option<(Id, [u8; 32])>,
+    built_on: Option<(Id, Id)>,
     /// Transactions of the kept templates by `txid` (with the newest template holding them),
     /// served to peers (`GetShareTxs`, 06 §6.12.7).
-    txs: HashMap<[u8; 32], (u64, HeldTx)>,
+    txs: HashMap<Id, (u64, HeldTx)>,
     /// Own shares not yet propagated by other nodes (06 §6.12.6, D196).
     own: OwnShares,
 }
@@ -1257,7 +1257,10 @@ impl Pool {
             let stale = last_build.elapsed() >= self.cfg.refresh;
             let tip_moved = {
                 let st = self.lock();
-                let tip = st.chain.tip().map_or([0; 32], |t| t.id);
+                let tip = st
+                    .chain
+                    .tip()
+                    .map_or([0; kd_core::field::ID_BYTES], |t| t.id);
                 st.built_on != Some((tip, info.tip))
             };
             if !(forced || main_changed || stale || tip_moved) {
@@ -1302,7 +1305,12 @@ impl Pool {
                 .chain
                 .split_entries(&node, d_main)
                 .map_err(|e| format!("window: {e}"))?;
-            (side, entries, tip.map_or([0; 32], |t| t.0), st.main_seq)
+            (
+                side,
+                entries,
+                tip.map_or([0; kd_core::field::ID_BYTES], |t| t.0),
+                st.main_seq,
+            )
         };
         let req = TemplateRequest {
             seed: split_seed(&self.consensus_id, &info.tip, &side.parent),
@@ -1667,11 +1675,11 @@ mod tests {
             header: Header {
                 height: h,
                 timestamp: 1_800_000_000 + h,
-                prev_id: [1; 32],
-                tx_root: [2; 32],
-                witness_root: [0; 32],
-                state_root: [0; 48],
-                epoch_root: [0; 32],
+                prev_id: [1; 48],
+                tx_root: [2; 48],
+                witness_root: [0; 48],
+                state_root: [0; 52],
+                epoch_root: [0; 48],
                 weight: 1,
                 fees: 0,
                 generated: 0,
@@ -1684,14 +1692,14 @@ mod tests {
                 claims: vec![],
                 extra_nonce: vec![],
             },
-            txids: vec![[3; 32]],
+            txids: vec![[3; 48]],
             side: SideData {
-                parent: [4; 32],
+                parent: [4; 48],
                 uncles: vec![],
                 side_height: h + 1,
                 difficulty: 5,
                 cum_difficulty: 5,
-                pd: [6; 32],
+                pd: [6; 52],
                 salt: [7; 16],
             },
         }
@@ -1700,7 +1708,7 @@ mod tests {
     fn orphan_test_state() -> State {
         State::new(
             ShareChain::new(ChainParams::devnet(), [0; 32], 1),
-            Payout::fixed([0; 32]),
+            Payout::fixed([0; 52]),
             OwnShares::new(),
         )
     }
@@ -1739,8 +1747,8 @@ mod tests {
             pruned: false,
             from: Some(42),
         };
-        let expired = [10; 32];
-        let fresh = [11; 32];
+        let expired = [10; 48];
+        let fresh = [11; 48];
         for h in 0..MAX_ORPHANS_PER_PEER {
             state.keep_orphan(expired, share(h as u64), mode, false, None);
         }
@@ -1775,8 +1783,8 @@ mod tests {
             pruned: false,
             from: Some(42),
         };
-        let first = [10; 32];
-        let second = [11; 32];
+        let first = [10; 48];
+        let second = [11; 48];
         for h in 0..MAX_ORPHANS_PER_PEER {
             state.keep_orphan(first, share(h as u64), mode, false, None);
         }
@@ -1812,7 +1820,7 @@ mod tests {
     async fn poll_withdraws_stale_stratum_template_without_replacement() {
         let mut rpc = jsonrpsee::server::RpcModule::new(());
         rpc.register_method("get_info", |_, _, _| {
-            json!({"tip": hex::encode([9; 32]), "height": 2, "target": format!("{:#066x}", U256::MAX)})
+            json!({"tip": hex::encode([9; 48]), "height": 2, "target": format!("{:#066x}", U256::MAX)})
         })
         .expect("register tip");
         let server = jsonrpsee::server::Server::builder()
@@ -1825,7 +1833,7 @@ mod tests {
             PoolConfig::new(ChainParams::devnet(), [0; 32]),
             MainRpc::new(&url, Duration::from_secs(5)).expect("local RPC"),
             Arc::new(RandomxPow(kd_stratum::verify::ShareVerifier::new(1))),
-            Payout::fixed([0; 32]),
+            Payout::fixed([0; 52]),
         )
         .expect("pool");
         let header = share(2).header;
@@ -1859,7 +1867,7 @@ mod tests {
             .expect("withdrawal deadline")
             .expect("job source live");
         assert!(jobs.borrow_and_update().is_none());
-        assert_eq!(pool.main_info().map(|m| m.tip), Some([9; 32]));
+        assert_eq!(pool.main_info().map(|m| m.tip), Some([9; 48]));
         assert!(source.is_stale(&old));
         assert!(!pool.build_template(old_info).await.expect("stale build"));
         runner.abort();
@@ -1869,7 +1877,7 @@ mod tests {
     #[tokio::test]
     async fn orphan_deadline_covers_running_header_check() {
         let usage = Arc::new(Mutex::new(OrphanUsage::default()));
-        let mut hold = OrphanHold::reserve(&usage, [1; 32], Some(7), 64).expect("reservation");
+        let mut hold = OrphanHold::reserve(&usage, [1; 48], Some(7), 64).expect("reservation");
         assert_eq!(hold.before_expiry(async { 7 }).await, Some(7));
         hold.deadline = tokio::time::Instant::now() + Duration::from_millis(20);
         assert_eq!(hold.before_expiry(std::future::pending::<()>()).await, None);
@@ -1903,7 +1911,7 @@ mod tests {
             PoolConfig::new(ChainParams::devnet(), [0; 32]),
             MainRpc::new(&url, Duration::from_secs(5)).expect("local RPC"),
             Arc::new(RandomxPow(kd_stratum::verify::ShareVerifier::new(1))),
-            Payout::fixed([0; 32]),
+            Payout::fixed([0; 52]),
         )
         .expect("pool");
         let outcome = pool.accept_base_from_peer(share(1), Some(7), false).await;
@@ -1930,7 +1938,7 @@ mod tests {
             cfg,
             MainRpc::new("http://127.0.0.1:1", Duration::from_secs(5)).expect("unused RPC"),
             Arc::new(RandomxPow(kd_stratum::verify::ShareVerifier::new(1))),
-            Payout::fixed([0; 32]),
+            Payout::fixed([0; 52]),
         )
         .expect("local pool");
         let mut share = share(1);

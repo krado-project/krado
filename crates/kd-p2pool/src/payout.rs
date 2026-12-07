@@ -88,7 +88,7 @@ impl Payout {
             policy,
             index_path,
             index: 0,
-            current: [0; 32],
+            current: [0; 52],
             since: None,
             rotate: false,
             own: HashMap::new(),
@@ -180,7 +180,7 @@ mod tests {
     struct Seq;
     impl PdSource for Seq {
         fn pd(&self, j: u32) -> Option<Pd> {
-            let mut p = [0u8; 32];
+            let mut p = [0u8; 52];
             p[..4].copy_from_slice(&j.to_le_bytes());
             Some(p)
         }
@@ -234,15 +234,15 @@ mod tests {
         let p = Payout::rotating(Box::new(Seq), Policy::Share, Some(path)).expect("payout");
         assert_eq!(p.index(), 6);
         assert!((0..=6).all(|j| p.is_own(&Seq.pd(j).expect("pd"))));
-        assert!(!p.is_own(&[0xee; 32]));
-        let f = Payout::fixed([7; 32]);
-        assert!(f.is_own(&[7; 32]) && !f.is_own(&[8; 32]));
+        assert!(!p.is_own(&[0xee; 52]));
+        let f = Payout::fixed([7; 52]);
+        assert!(f.is_own(&[7; 52]) && !f.is_own(&[8; 52]));
     }
 
     #[test]
     fn fixed_never_rotates() {
-        let mut p = Payout::fixed([7; 32]);
+        let mut p = Payout::fixed([7; 52]);
         p.on_own_share(1);
-        assert_eq!(p.current(Some(100), Some(1)), [7; 32]);
+        assert_eq!(p.current(Some(100), Some(1)), [7; 52]);
     }
 }

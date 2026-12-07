@@ -7,7 +7,7 @@
 //! and the list.
 
 pub use kd_core::payee::*;
-use kd_core::types::{Digest, ProofDigest};
+use kd_core::types::{ProofDigest, WideDigest};
 use kd_crypto::poseidon::DS_PAYEE;
 
 use crate::econ::split_payout;
@@ -21,12 +21,12 @@ use crate::state::ConsensusCrypto;
 /// `(k − 1, 2i + 1)` exists, else `S12(DS_PAYEE, pd(k, i) ‖ Y(k − 1, 2i))` (padded), up to the
 /// root `Y(d, 0)`, and last `Y = S12(DS_PAYEE, pd(d, 0) ‖ Y(d, 0))`: the chain step reuses the
 /// root position's `pd` (D145), so a chain proof made with any other `pd` matches no list.
-/// `None` unless `1 ≤ n ≤ 2^23` and `pds.len() = P(n)`. The `pd` must be canonical digests
-/// (decoded data).
+/// `None` unless `1 ≤ n ≤ 2^23` and `pds.len() = P(n)`. The `pd` must be canonical wide
+/// digests (decoded data; 13 elements, D338, D369).
 pub fn position_digests(
     c: &impl ConsensusCrypto,
     n: u64,
-    pds: &[Digest],
+    pds: &[WideDigest],
 ) -> Option<Vec<ProofDigest>> {
     if !valid_leaf_count(n) || pds.len() != payee_count(n) {
         return None;
@@ -68,7 +68,7 @@ pub fn position_digests(
 
 /// The positional payee digest `Y` of the chain statement (04 §4.5.7): the last of
 /// [`position_digests`]. `None` for an invalid leaf count or a list of the wrong length.
-pub fn payee_digest(c: &impl ConsensusCrypto, n: u64, pds: &[Digest]) -> Option<ProofDigest> {
+pub fn payee_digest(c: &impl ConsensusCrypto, n: u64, pds: &[WideDigest]) -> Option<ProofDigest> {
     position_digests(c, n, pds)?.last().copied()
 }
 
@@ -88,10 +88,10 @@ mod tests {
     use super::*;
     use crate::crypto::PoseidonCrypto;
 
-    fn pd(i: u32) -> Digest {
-        let mut d = [0u8; 32];
+    fn pd(i: u32) -> WideDigest {
+        let mut d = [0u8; 52];
         d[..4].copy_from_slice(&i.to_le_bytes());
-        d[28..].copy_from_slice(&(i * 7 + 1).to_le_bytes());
+        d[48..].copy_from_slice(&(i * 7 + 1).to_le_bytes());
         d
     }
 
@@ -100,7 +100,7 @@ mod tests {
         let c = PoseidonCrypto;
         for n in [1u64, 2, 3, 4, 5, 63, 64, 65, 127, 128, 129, 1000] {
             let p = payee_count(n);
-            let pds: Vec<Digest> = (0..p).map(|i| pd(u32::try_from(i).unwrap_or(0))).collect();
+            let pds: Vec<WideDigest> = (0..p).map(|i| pd(u32::try_from(i).unwrap_or(0))).collect();
             let all = position_digests(&c, n, &pds).expect("valid");
             assert_eq!(all.len(), p + 1);
             let y = payee_digest(&c, n, &pds).expect("valid");

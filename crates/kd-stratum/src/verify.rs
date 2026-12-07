@@ -16,18 +16,21 @@ pub struct ShareHash {
 }
 use tokio::sync::Semaphore;
 
+/// A RandomX key: the first 32 bytes of the seed block id (05 §5.2, D344).
+type Seed = [u8; 32];
+
 /// RandomX caches kept (one per seed, ~256 MiB each): the current and the previous seed.
 const CACHE_SLOTS: usize = 2;
 
 #[derive(Debug, Default)]
 struct Inner {
-    caches: Mutex<VecDeque<([u8; 32], Arc<Cache>)>>,
-    vms: Mutex<Vec<([u8; 32], Vm)>>,
+    caches: Mutex<VecDeque<(Seed, Arc<Cache>)>>,
+    vms: Mutex<Vec<(Seed, Vm)>>,
     max_vms: usize,
 }
 
 impl Inner {
-    fn cache(&self, seed: &[u8; 32]) -> Option<Arc<Cache>> {
+    fn cache(&self, seed: &Seed) -> Option<Arc<Cache>> {
         // Held while a new cache is built, so concurrent requests for a new seed build it once.
         let mut g = self.caches.lock().ok()?;
         if let Some((_, c)) = g.iter().find(|(s, _)| s == seed) {
@@ -41,7 +44,7 @@ impl Inner {
         Some(c)
     }
 
-    fn hash(&self, seed: &[u8; 32], blob: &[u8]) -> Option<ShareHash> {
+    fn hash(&self, seed: &Seed, blob: &[u8]) -> Option<ShareHash> {
         let pooled = self.vms.lock().ok().and_then(|mut v| {
             let i = v.iter().position(|(s, _)| s == seed)?;
             Some(v.swap_remove(i).1)
@@ -87,7 +90,7 @@ impl ShareVerifier {
 
     /// RandomX v2 hash and proof-of-work value of `blob` under `seed`; `None` if RandomX could
     /// not be initialised.
-    pub async fn hash(&self, seed: [u8; 32], blob: Vec<u8>) -> Option<ShareHash> {
+    pub async fn hash(&self, seed: Seed, blob: Vec<u8>) -> Option<ShareHash> {
         let _permit = self.permits.acquire().await.ok()?;
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || inner.hash(&seed, &blob))
@@ -97,7 +100,7 @@ impl ShareVerifier {
     }
 
     /// Builds the cache for `seed` ahead of the first share (~256 MiB, about a second).
-    pub async fn prepare(&self, seed: [u8; 32]) -> bool {
+    pub async fn prepare(&self, seed: Seed) -> bool {
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || inner.cache(&seed).is_some())
             .await

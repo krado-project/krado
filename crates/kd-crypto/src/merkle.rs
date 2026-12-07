@@ -1,31 +1,31 @@
-//! SHA3-256 Merkle roots of block data (spec 05 §5.2).
+//! SHA3-384 Merkle roots of block data (spec 05 §5.2, D340).
 //!
 //! ```text
-//! leaf(x)    = SHA3-256("krado/v1/leaf" ‖ x)
-//! node(l, r) = SHA3-256("krado/v1/node" ‖ l ‖ r)
-//! tree_root  : leaves padded with 32 zero bytes to the next power of two
+//! leaf(x)    = SHA3-384("krado/v1/leaf" ‖ x)
+//! node(l, r) = SHA3-384("krado/v1/node" ‖ l ‖ r)
+//! tree_root  : leaves padded with 48 zero bytes to the next power of two
 //!              (an empty list is one zero leaf; a single leaf is its own root), then node() pairwise
-//! root(list) = SHA3-256("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root)
+//! root(list) = SHA3-384("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root)
 //! ```
 //!
 //! [`merkle_root`] takes already-leafed values. Padding is computed implicitly with
 //! the hashes of all-zero subtrees, so no padded copy of the leaves is allocated.
 
-use crate::kdf::{Sha3Label, sha3_labeled, sha3_labeled_parts};
+use crate::kdf::{ID_BYTES, Id, Sha3Label, sha3_labeled, sha3_labeled_parts};
 
-/// A 32-byte SHA3-256 digest.
-pub type Hash = [u8; 32];
+/// A 48-byte SHA3-384 digest.
+pub type Hash = Id;
 
-/// The padding leaf (32 zero bytes).
-pub const ZERO_LEAF: Hash = [0u8; 32];
+/// The padding leaf (48 zero bytes).
+pub const ZERO_LEAF: Hash = [0u8; ID_BYTES];
 
-/// `leaf(x) = SHA3-256("krado/v1/leaf" ‖ x)`.
+/// `leaf(x) = SHA3-384("krado/v1/leaf" ‖ x)`.
 #[must_use]
 pub fn leaf(x: &[u8]) -> Hash {
     sha3_labeled(Sha3Label::Leaf, x)
 }
 
-/// `node(l, r) = SHA3-256("krado/v1/node" ‖ l ‖ r)`.
+/// `node(l, r) = SHA3-384("krado/v1/node" ‖ l ‖ r)`.
 #[must_use]
 pub fn node(l: &Hash, r: &Hash) -> Hash {
     sha3_labeled_parts(Sha3Label::Node, &[l, r])
@@ -63,7 +63,7 @@ fn pair_up(level: &[Hash], pad: &Hash) -> Vec<Hash> {
         .collect()
 }
 
-/// `root(list) = SHA3-256("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root(list))`.
+/// `root(list) = SHA3-384("krado/v1/root" ‖ u64le(len(list)) ‖ tree_root(list))`.
 #[must_use]
 pub fn merkle_root(leaves: &[Hash]) -> Hash {
     let len = leaves.len() as u64;

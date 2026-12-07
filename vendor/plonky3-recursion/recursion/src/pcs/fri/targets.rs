@@ -26,7 +26,7 @@ use super::context::{
     CheckedFriCommitment, CheckedFriOpening, ValidatedFriContext, validate_counted_fri_raw,
     validate_fri_context_with_caps, validate_fri_replacement_with_caps,
 };
-use super::{FriVerifierParams, NativeFriParams, verify_fri_circuit};
+use super::{FriVerifierParams, NativeFriParams, verify_fri_circuit_with_geometry};
 use crate::Target;
 use crate::challenger::CircuitChallenger;
 use crate::input_contract::FriOpeningLayout;
@@ -34,6 +34,7 @@ use crate::input_contract::fri::{
     FriCommitStepShape, FriInputBatchShape, FriShape, HidingFriShape, HidingOpeningAdviceShape,
     MerkleCapShape,
 };
+use crate::pcs::rate_squeeze::FriMmcsSiblingTargets;
 use crate::prepared::ConstrainConstantCommitment;
 use crate::traits::{
     CheckedRecursive, ComsWithOpeningsTargets, PreparedRecursive, Recursive, RecursiveChallenger,
@@ -314,6 +315,11 @@ pub struct FriProofTargets<
     pub log_arities: Vec<usize>,
     /// Batch-phase proof-of-work witness (krado patch).
     pub batch_pow_witness: Witness,
+    /// Merkle siblings under [`crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze`] (krado patch, pq128 §2.3):
+    /// `None` from [`Recursive::new`]; the caller allocates them with
+    /// [`FriMmcsSiblingTargets::alloc`] before verifying (their shape depends on the blowup and
+    /// cap height, which the proof does not carry). Unused under the table's Merkle mode.
+    pub rate_squeeze_siblings: Option<FriMmcsSiblingTargets>,
 }
 
 impl<
@@ -393,6 +399,7 @@ where
             pow_witness: Witness::new(circuit, &input.query_pow_witness),
             log_arities,
             batch_pow_witness: Witness::new(circuit, &input.batch_pow_witness),
+            rate_squeeze_siblings: None,
         }
     }
 
@@ -966,6 +973,33 @@ where
     EF: ExtensionField<F>,
     I: Iterator<Item = usize> + Clone,
 {
+    validate_merkle_cap_context_with_geometry::<F, EF, DIGEST_ELEMS, I>(
+        cap,
+        permutation_config,
+        crate::pcs::rate_squeeze::MmcsHashGeometry::TableMerkle,
+        index_bit_len,
+        heights,
+    )
+}
+
+/// [`validate_merkle_cap_context`] under an explicit MMCS hash geometry (krado patch): the
+/// rate-squeeze digest is 13 lifted base elements on the D=1 width-24 table.
+pub(crate) fn validate_merkle_cap_context_with_geometry<F, EF, const DIGEST_ELEMS: usize, I>(
+    cap: &ValMmcsCommitment<F, DIGEST_ELEMS>,
+    permutation_config: PermConfig,
+    geometry: crate::pcs::rate_squeeze::MmcsHashGeometry,
+    index_bit_len: usize,
+    heights: I,
+) -> Result<(), VerificationError>
+where
+    F: Field,
+    EF: ExtensionField<F>,
+    I: Iterator<Item = usize> + Clone,
+{
+    if geometry == crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze {
+        crate::pcs::rate_squeeze::check_rate_squeeze_config(permutation_config)
+            .map_err(|e| VerificationError::InvalidProofShape(format!("{e:?}")))?;
+    }
     let roots = cap.num_roots();
     let mut max_height = 0usize;
     let mut has_height = false;
@@ -1009,6 +1043,9 @@ where
     }
     let chunk_ext = if permutation_config.is_arity4_shape() {
         permutation_config.capacity_ext()
+    } else if geometry == crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze {
+        // 13 lifted base elements per cap entry on the D=1 table (krado).
+        crate::pcs::rate_squeeze::RATE_SQUEEZE_DIGEST
     } else {
         permutation_config.rate_ext()
     };
@@ -2227,7 +2264,7 @@ where
             .map(|_| challenger.sample_bits(circuit, log_max_height))
             .collect::<Result<Vec<_>, _>>()?;
 
-        verify_fri_circuit(
+        verify_fri_circuit_with_geometry(
             circuit,
             opening_proof,
             alpha,
@@ -2236,6 +2273,7 @@ where
             commitments_with_opening_points,
             log_blowup,
             permutation_config,
+            params.mmcs_hash_geometry(),
         )
     }
 
@@ -2737,7 +2775,7 @@ where
             &opening_proof.random_opened_values.rounds,
         )?;
 
-        verify_fri_circuit(
+        verify_fri_circuit_with_geometry(
             circuit,
             fri_proof,
             alpha,
@@ -2746,6 +2784,7 @@ where
             &merged_commitments,
             log_blowup,
             permutation_config,
+            params.mmcs_hash_geometry(),
         )
     }
 

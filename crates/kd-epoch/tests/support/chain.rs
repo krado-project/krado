@@ -29,12 +29,12 @@ use kd_core::payee::payee_count;
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::{DEPTH, auth_path, empty_roots, root_from_path};
 use kd_core::types::{
-    BlockBody, Coinbase, CoinbaseOutput, Digest, EpochProof, Header, KEM_CT_BYTES, Output, Proof,
-    Shape, Tx, WideDigest, Witness,
+    BlockBody, Coinbase, CoinbaseOutput, EpochProof, Header, KEM_CT_BYTES, Output, Proof, Shape,
+    Tx, WideDigest, Witness,
 };
 use kd_core::witness::{OutputNote, SpendInput, TxWitnessData};
 use kd_crypto::kem;
-use kd_crypto::poseidon::{self, DS_AK, DS_NK, DigestFe, Fe};
+use kd_crypto::poseidon::{self, DS_AK, DS_NK, DigestFe, Fe, WideFe};
 use kd_epoch::native::{ChainTracker, Record};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -259,7 +259,7 @@ struct Key {
     sk: DigestFe,
     d: [Fe; 4],
     nk: DigestFe,
-    pd: DigestFe,
+    pd: WideFe,
 }
 
 #[derive(Clone, Debug)]
@@ -343,7 +343,7 @@ pub struct Builder {
     r: StdRng,
     prover: StarkProver,
     keys: Vec<Key>,
-    key_of_pd: HashMap<Digest, usize>,
+    key_of_pd: HashMap<WideDigest, usize>,
     notes: Vec<Note>,
     /// Notes not yet in the tree, by commitment.
     unplaced: HashMap<WideDigest, usize>,
@@ -359,6 +359,10 @@ fn fe(r: &mut StdRng) -> Fe {
 }
 
 fn rand_digest(r: &mut StdRng) -> DigestFe {
+    core::array::from_fn(|_| fe(r))
+}
+
+fn rand_wide(r: &mut StdRng) -> WideFe {
     core::array::from_fn(|_| fe(r))
 }
 
@@ -388,7 +392,7 @@ impl Builder {
         let key_of_pd = keys
             .iter()
             .enumerate()
-            .map(|(i, k)| (digest_bytes(&k.pd), i))
+            .map(|(i, k)| (wide_bytes(&k.pd), i))
             .collect();
         let mut seed32 = [0u8; 32];
         r.fill(&mut seed32);
@@ -444,10 +448,10 @@ impl Builder {
             out_notes.extend(notes);
         }
         let eps = self.epoch_proofs(plan.claims);
-        let miner: Vec<Digest> = (0..plan.miner_outputs)
+        let miner: Vec<WideDigest> = (0..plan.miner_outputs)
             .map(|_| {
                 let k = self.r.random_range(0..self.keys.len());
-                digest_bytes(&self.keys[k].pd)
+                wide_bytes(&self.keys[k].pd)
             })
             .collect();
         let mut extra = vec![0u8; plan.extra_nonce];
@@ -520,12 +524,12 @@ impl Builder {
         for i in 0..k {
             let epoch = base + i as u64;
             let n_leaves = self.state().leaf_count(epoch).expect("complete epoch");
-            let payees: Vec<Digest> = (0..payee_count(n_leaves))
+            let payees: Vec<WideDigest> = (0..payee_count(n_leaves))
                 .map(|j| {
                     if j % 2 == 0 {
-                        digest_bytes(&self.keys[(j / 2 + i) % 3].pd)
+                        wide_bytes(&self.keys[(j / 2 + i) % 3].pd)
                     } else {
-                        digest_bytes(&rand_digest(&mut self.r))
+                        wide_bytes(&rand_wide(&mut self.r))
                     }
                 })
                 .collect();
@@ -580,6 +584,18 @@ impl Builder {
                 .max_by_key(|&&i| self.notes[i].v)
                 .expect("candidate");
             pick[0] = best;
+            // Q128 fees (D351) can exceed the largest note: add the largest further candidates
+            // while the shape has input slots left.
+            while total(&pick, &self.notes) < u128::from(fee) && pick.len() < tp.shape.inputs() {
+                let Some(&next) = cands
+                    .iter()
+                    .filter(|&&i| !pick.contains(&i))
+                    .max_by_key(|&&i| self.notes[i].v)
+                else {
+                    break;
+                };
+                pick.push(next);
+            }
             assert!(
                 total(&pick, &self.notes) >= u128::from(fee),
                 "inputs below the fee at anchor {a} for {tp:?}"
@@ -605,7 +621,7 @@ impl Builder {
             self.r.fill(&mut tag);
             self.r.fill(&mut enc_v);
             outputs.push(Output {
-                cm: [0; 40],
+                cm: [0; kd_core::field::WIDE_BYTES],
                 tag,
                 enc_v,
                 kem_ct: tp.fc[j].then(|| ct(&mut self.r, &self.kem_pk)),
@@ -616,7 +632,7 @@ impl Builder {
             shape: tp.shape,
             fee_tier: tp.tier,
             anchor: u8::try_from(a % 256).expect("anchor"),
-            nullifiers: vec![[0; 32]; n_in],
+            nullifiers: vec![[0; 36]; n_in],
             outputs: [outputs[0].clone(), outputs[1].clone()],
         };
         assert_eq!(self.state().resolve_anchor(h, tx.anchor), Some(a));
@@ -644,7 +660,6 @@ impl Builder {
                 path,
                 position: pos,
                 dummy: false,
-                authorized: false,
             });
             total = total.checked_add(n.v).expect("value");
             self.notes[i].spent = true;
@@ -663,10 +678,9 @@ impl Builder {
                 value: 0,
                 rho: digest_bytes(&rho),
                 rcm: digest_bytes(&rcm),
-                path: vec![[0u8; 40]; DEPTH],
+                path: vec![[0u8; kd_core::field::WIDE_BYTES]; DEPTH],
                 position: 0,
                 dummy: true,
-                authorized: false,
             });
         }
         let rest = total - fee;
@@ -682,7 +696,7 @@ impl Builder {
             let cm = wide_bytes(&note_commitment(&pd, v, &rho, &rcm).expect("cm"));
             tx.outputs[j].cm = cm;
             wouts.push(OutputNote {
-                pd: digest_bytes(&pd),
+                pd: wide_bytes(&pd),
                 value: v,
                 rcm: digest_bytes(&rcm),
             });
@@ -704,7 +718,6 @@ impl Builder {
         let witness = TxWitnessData {
             inputs,
             outputs: [wouts[0].clone(), wouts[1].clone()],
-            auth: None,
         };
         let bytes = self
             .prover
@@ -726,7 +739,7 @@ pub fn assemble(
     st: &ChainState,
     txs: &[(Tx, Witness)],
     eps: Vec<EpochProof>,
-    miner: &[Digest],
+    miner: &[WideDigest],
     extra_nonce: Vec<u8>,
     timestamp: u64,
 ) -> (Header, BlockBody, Vec<Witness>) {
@@ -747,10 +760,10 @@ pub fn assemble(
         height: h,
         timestamp: timestamp.max(st.min_next_timestamp()),
         prev_id: st.tip().id,
-        tx_root: [0; 32],
-        witness_root: [0; 32],
-        state_root: [0; 48],
-        epoch_root: [0; 32],
+        tx_root: [0; 48],
+        witness_root: [0; 48],
+        state_root: [0; kd_core::field::PROOF_DIGEST_BYTES],
+        epoch_root: [0; 48],
         weight: 0,
         fees,
         generated: 0,
@@ -839,7 +852,7 @@ fn coinbase_outputs(
     p: &Params,
     e: &HeaderEcon,
     eps: &[EpochProof],
-    miner: &[Digest],
+    miner: &[WideDigest],
 ) -> Vec<CoinbaseOutput> {
     let mut out = Vec::new();
     for (claim, ep) in e.claims.iter().zip(eps) {

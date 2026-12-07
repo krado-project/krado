@@ -46,6 +46,8 @@ rand.workspace = true
 rayon = "=1.12.0"
 serde.workspace = true
 thiserror.workspace = true
+# epoch-tool: optional AIR-shape logs (RUST_LOG), table row counts for profile fitting.
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # Differential test of packing v1 against the aggregator overlay's copy (non-consensus).
@@ -54,6 +56,8 @@ hex.workspace = true
 # The vendored Poseidon1 table's constants are compared with `π`'s (tests/patches.rs).
 p3-poseidon1-circuit-air.workspace = true
 serde_json.workspace = true
+# EF5 lift of the permutation (tests/hash_gadgets.rs).
+p3-test-utils = { path = "../../vendor/plonky3-recursion/test-utils" }
 
 [lints]
 workspace = true

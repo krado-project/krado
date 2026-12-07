@@ -26,6 +26,7 @@
 
 use std::collections::VecDeque;
 
+use kd_core::ids::Id;
 use kd_core::statement::ChainStatement;
 use kd_core::types::{Header, ProofDigest};
 use kd_core::wire::{DecodeError, Reader, Writer, varint_len};
@@ -33,7 +34,7 @@ use kd_crypto::poseidon::{DS_HIST, DS_PREC, DS_PRECNODE};
 use ruint::aliases::U256;
 
 use crate::params::{LONG_TERM_WINDOW, Params, REC_SLOTS, SHORT_TERM_WINDOW, VK_C};
-use crate::reward::{base, base_full};
+use crate::reward::{agg_accrual, base, base_full};
 use crate::sigma::{elements, limbs16_u64, limbs16_u128};
 use crate::state::{BlockError, ConsensusCrypto};
 use crate::weight::{f_min, long_term_weight, penalty};
@@ -123,12 +124,13 @@ pub fn last_of(params: &Params, epoch: u64) -> Option<u64> {
         .checked_sub(1)
 }
 
-/// `S12(DS_PREC, …)`: the header record of 04 §4.5.1 (72 elements).
+/// `S12(DS_PREC, …)`: the header record of 04 §4.5.1 (77 elements; `pack_fixed(block_id)` is
+/// 16 elements for the 48-byte SHA3-384 id, D340).
 #[allow(clippy::too_many_arguments)]
 pub fn header_record(
     c: &impl ConsensusCrypto,
     h: u64,
-    block_id: &[u8; 32],
+    block_id: &Id,
     state_root: &ProofDigest,
     f_min: u128,
     w_prime: u64,
@@ -136,7 +138,7 @@ pub fn header_record(
     cb_total: u128,
     payouts: &[u64],
 ) -> ProofDigest {
-    let mut x = Vec::with_capacity(72);
+    let mut x = Vec::with_capacity(77);
     x.extend_from_slice(&limbs16_u64(h));
     x.extend(kd_crypto::encoding::pack_bytes_fixed(block_id));
     x.extend(elements(state_root));
@@ -168,13 +170,13 @@ pub fn record_root(
     for j in 0..REC_SLOTS {
         let hj = start + j as i128;
         if hj < 0 || hj > last {
-            level.push([0; 48]);
+            level.push([0; 52]);
         } else {
             level.push(rec(u64::try_from(hj).ok()?)?);
         }
     }
     // Hash all-zero subtrees once per level.
-    let mut zero = [0u8; 48];
+    let mut zero = [0u8; 52];
     while level.len() > 1 {
         let zero_node = node(c, DS_PRECNODE, &zero, &zero);
         level = level
@@ -520,7 +522,7 @@ impl EconState {
             miner_cap: U256::ZERO,
             cb_total: 0,
             w_prime: wp,
-            rec: [0; 48],
+            rec: [0; 52],
         };
         let mut s = Self {
             tip: EconTip::genesis(),
@@ -642,7 +644,7 @@ impl EconState {
         let b = base(params, h, g);
         let bp = penalty(b, weight, m_s);
         let fmin = f_min(params, g, m_l);
-        let agg = bp / 100 + fees / 4;
+        let agg = agg_accrual(bp, fees);
         // Rule 4, second part: every payout_i < 2^64.
         let cap = U256::from(fmin) * U256::from(params.epoch_proof_weight);
         let mut claims = Vec::new();
@@ -661,7 +663,7 @@ impl EconState {
         }
         let claimed = claims.iter().fold(U256::ZERO, |a, c| a + c.agg);
         let incl_sum = claims.iter().fold(U256::ZERO, |a, c| a + c.incl);
-        // base' + fees − agg ≥ 0: agg ≤ base'/100 + fees/4.
+        // base' + fees − agg ≥ 0: agg ≤ 3 · base'/100 + fees/2 (D367).
         let miner_cap = U256::from(bp) + U256::from(fees) - U256::from(agg) + incl_sum;
         Ok(HeaderEcon {
             height: h,
@@ -680,7 +682,7 @@ impl EconState {
             miner_cap,
             cb_total: 0,
             w_prime: 0,
-            rec: [0; 48],
+            rec: [0; 52],
         })
     }
 
@@ -828,7 +830,7 @@ impl Econ {
         params: &Params,
         c: &impl ConsensusCrypto,
         header: &Header,
-        block_id: &[u8; 32],
+        block_id: &Id,
     ) -> Result<Self, BlockError> {
         let (state, mut e) = EconState::genesis(params, header)?;
         e.rec = header_record(
@@ -984,7 +986,7 @@ impl Econ {
         params: &Params,
         c: &impl ConsensusCrypto,
         header: &Header,
-        block_id: &[u8; 32],
+        block_id: &Id,
     ) -> Result<HeaderEcon, BlockError> {
         let mut e = self.state.check_next(params, header)?;
         let payouts: Vec<u64> = e.claims.iter().map(|c| c.payout).collect();
@@ -1025,8 +1027,8 @@ impl Econ {
         let prev = epoch
             .checked_sub(1)
             .and_then(|p| self.epoch_commitment(p))
-            .map_or([0; 48], |x| x.1);
-        let p_e = record_root(c, params, epoch, |h| self.record(h)).unwrap_or([0; 48]);
+            .map_or([0; 52], |x| x.1);
+        let p_e = record_root(c, params, epoch, |h| self.record(h)).unwrap_or([0; 52]);
         self.epochs
             .push((header.state_root, accumulate(c, &prev, &p_e, epoch)));
         (evicted, true)
@@ -1216,10 +1218,10 @@ mod tests {
                 height: h,
                 timestamp: prev.timestamp + 120,
                 prev_id: kd_core::ids::block_id(&prev),
-                tx_root: [0; 32],
-                witness_root: [0; 32],
-                state_root: [h.to_le_bytes()[0] & 0x0f; 48],
-                epoch_root: [0; 32],
+                tx_root: [0; 48],
+                witness_root: [0; 48],
+                state_root: [h.to_le_bytes()[0] & 0x0f; 52],
+                epoch_root: [0; 48],
                 weight,
                 fees: 0,
                 generated: u128::try_from(gmax).expect("G"),

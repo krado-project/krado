@@ -39,22 +39,25 @@ use crate::statement::{DIG8, WIDE, limbs16_u64};
 pub mod rl {
     /// `limbs16_u64(h)`.
     pub const H: usize = 0;
-    /// `pack_fixed(block_id)`.
+    /// `pack_fixed(block_id)` (the 48-byte SHA3-384 block id is 16 elements, D340).
     pub const BLOCK_ID: usize = 4;
-    /// `R_h`.
-    pub const R: usize = 15;
+    /// `R_h` (a 13-element proof digest, D370).
+    pub const R: usize = BLOCK_ID + 16;
     /// `limbs16_u128(F_min)`.
-    pub const F_MIN: usize = 27;
+    pub const F_MIN: usize = R + crate::config::DIGEST;
     /// `limbs16_u64(W')`.
-    pub const W: usize = 35;
+    pub const W: usize = F_MIN + 8;
     /// `limbs16_u128(fees)`.
-    pub const FEES: usize = 39;
+    pub const FEES: usize = W + 4;
     /// `limbs16_u128(cb_total)`.
-    pub const CB_TOTAL: usize = 47;
+    pub const CB_TOTAL: usize = FEES + 8;
     /// `[k_h]`.
-    pub const K: usize = 55;
+    pub const K: usize = CB_TOTAL + 8;
     /// `limbs16_u64(payout_0) ‖ … ‖ limbs16_u64(payout_3)`.
-    pub const PAYOUTS: usize = 56;
+    pub const PAYOUTS: usize = K + 1;
+    /// Length (78).
+    pub const LEN: usize = PAYOUTS + 16;
+    const _: () = assert!(LEN == 78 && LEN == crate::gadgets::trees::REC_LEN);
 }
 
 /// Consensus constants the item gadgets hard-code (from `kd-consensus` / `kd-core`; the
@@ -86,7 +89,7 @@ pub fn plain_tx_len(n_in: usize) -> u64 {
         Shape::TwoToTwo
     };
     let out = || Output {
-        cm: [0; 40],
+        cm: [0; kd_core::field::WIDE_BYTES],
         tag: [0; 8],
         enc_v: [0; 8],
         kem_ct: None,
@@ -95,7 +98,7 @@ pub fn plain_tx_len(n_in: usize) -> u64 {
         shape,
         fee_tier: 0,
         anchor: 0,
-        nullifiers: vec![[0; 32]; shape.inputs()],
+        nullifiers: vec![[0; kd_core::field::DIGEST_BYTES]; shape.inputs()],
         outputs: [out(), out()],
     };
     t.encode().len() as u64
@@ -114,7 +117,7 @@ impl Consts {
             fee_tiers: p.fee_tiers,
             nominal_base: [nominal(0, 2), nominal(1, 8)],
             kem_weight: p.perm_mult * kd_core::types::KEM_CT_BYTES as u64,
-            pd_bytes: core::mem::size_of::<kd_core::types::Digest>() as u64,
+            pd_bytes: core::mem::size_of::<kd_core::types::WideDigest>() as u64,
         }
     }
 
@@ -340,7 +343,7 @@ impl CoinbaseOut {
         let f = flag.id(0);
         let n_out = Inputs::new(cb, 1);
         let advance = Inputs::bools(cb, 1);
-        let pd = Inputs::new(cb, DIG8);
+        let pd = Inputs::new(cb, crate::statement::PD);
         let v = Inputs::new(cb, 4);
         touch(cb, &pd.ids);
         let zero = cb.define_const(Challenge::ZERO);
@@ -394,7 +397,7 @@ impl CoinbaseOut {
         constrain_equal(cb, carry, zero);
         st.grp_acc = ga;
 
-        // Miner output: v ≥ MIN_COINBASE_OUTPUT (< 2^20), weight += PERM_MULT·(32 + len(v)).
+        // Miner output: v ≥ MIN_COINBASE_OUTPUT (< 2^20), weight += PERM_MULT·(|pd| + len(v)), |pd| = 44 B.
         let s7 = suffix_or(cb, &vb, 7);
         let len = varint_len(cb, 64, &s7);
         let s20 = s7[20 - 7];

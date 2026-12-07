@@ -4,14 +4,17 @@
 //! change (`docs/design/hw-wallets-multisig.md` §12).
 
 use kd_epoch::leaf::{self, Template, TxContext};
-use kd_epoch::system::ParamSet;
 
 #[test]
 #[ignore = "measurement: builds both sample transaction proofs and the four leaf circuits"]
 fn leaf_counts() {
-    let tx = TxContext::new(ParamSet::V1.tx).expect("tx context");
+    let p = kd_circuit::q128::PARAMS;
+    let tx = TxContext::new(p).expect("tx context");
     for n_in in [2, 8] {
-        let air = kd_circuit::air::TxAir::new(n_in, ParamSet::V1.tx.trace_height(n_in));
+        let air = kd_circuit::air::TxAir::new(
+            n_in,
+            p.trace_height_for(n_in, kd_circuit::q128::EXT_DEGREE),
+        );
         eprintln!(
             "tx {n_in}->2: height {}, periodic columns {}",
             air.height(),

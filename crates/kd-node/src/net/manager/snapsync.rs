@@ -32,7 +32,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kd_consensus::econ::last_of;
-use kd_consensus::imt::{NfLeaf, chunk_len, chunk_root, n_chunks, root_from_chunk_roots};
+use kd_consensus::imt::{
+    NF_LEAF_BYTES, NfLeaf, chunk_len, chunk_root, n_chunks, root_from_chunk_roots,
+};
 use kd_consensus::sigma::StateVector;
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
 use kd_core::ids;
@@ -95,7 +97,9 @@ pub(crate) enum SnapCheck {
     Proof {
         peer: PeerId,
         proof: EpochProof,
-        checked: Option<(ChainStatement, bool)>,
+        /// Boxed: the 58-element chain statement with 52-byte digests (D372) makes this the
+        /// largest variant.
+        checked: Box<Option<(ChainStatement, bool)>>,
     },
     /// The state part of a manifest was checked.
     Manifest {
@@ -480,10 +484,10 @@ fn encode_nf_chunk(leaves: &[NfLeaf]) -> Vec<u8> {
 }
 
 fn decode_nf_chunk(b: &[u8]) -> Option<Vec<NfLeaf>> {
-    if b.is_empty() || !b.len().is_multiple_of(64) {
+    if b.is_empty() || !b.len().is_multiple_of(NF_LEAF_BYTES) {
         return None;
     }
-    b.chunks_exact(64).map(NfLeaf::decode).collect()
+    b.chunks_exact(NF_LEAF_BYTES).map(NfLeaf::decode).collect()
 }
 
 fn manifest_sigma(m: &SnapshotManifest) -> Option<StateVector> {
@@ -579,7 +583,7 @@ impl<N: NetNode> Manager<N> {
             peer,
             Message::GetHeaders {
                 locator,
-                stop: [0; 32],
+                stop: [0; 48],
             },
         ) && let Some(p) = self.peers.get_mut(&peer)
         {
@@ -683,7 +687,7 @@ impl<N: NetNode> Manager<N> {
                 peer,
                 proof,
                 checked,
-            } => self.snap_proof_checked(peer, proof, checked).await,
+            } => self.snap_proof_checked(peer, proof, *checked).await,
             SnapCheck::Manifest { peer, manifest, ok } => {
                 self.snap_manifest_checked(peer, manifest, ok).await;
             }
@@ -922,7 +926,7 @@ impl<N: NetNode> Manager<N> {
                     SnapCheck::Proof {
                         peer,
                         proof: e,
-                        checked,
+                        checked: Box::new(checked),
                     },
                 ))
                 .await;
@@ -1281,6 +1285,7 @@ impl<N: NetNode> Manager<N> {
             .iter()
             .filter(|(id, p)| {
                 p.ready
+                    && p.zone == super::Zone::Clearnet
                     && p.services.contains(Services::SNAPSHOT)
                     && !self.snap.no_chunks.contains(id)
             })
@@ -1918,7 +1923,9 @@ impl<N: NetNode> Manager<N> {
         let mut sources: Vec<PeerId> = self
             .peers
             .iter()
-            .filter(|(_, p)| p.ready && p.services.contains(Services::HISTORY))
+            .filter(|(_, p)| {
+                p.ready && p.zone == super::Zone::Clearnet && p.services.contains(Services::HISTORY)
+            })
             .map(|(id, _)| *id)
             .collect();
         sources.sort_unstable();
@@ -1995,10 +2002,10 @@ mod tests {
     fn snapshot_proof_verdict_requires_the_current_statement() {
         let current = ChainStatement {
             epoch: 1,
-            state_root: [0; 48],
-            accumulator: [0; 48],
-            vk: [0; 48],
-            payees: [0; 48],
+            state_root: [0; 52],
+            accumulator: [0; 52],
+            vk: [0; 52],
+            payees: [0; 52],
             n_leaves: 1,
         };
         let stale = ChainStatement {
@@ -2027,7 +2034,7 @@ mod tests {
         let slots = Arc::new(Semaphore::new(2));
         let normal = super::super::HeadersChecked {
             peer: 1,
-            parent: [0; 32],
+            parent: [0; 48],
             presync_keep: None,
             base_work: U256::ZERO,
             base_height: 0,
@@ -2040,7 +2047,7 @@ mod tests {
         let mut snap = Snap::new(4);
         snap.phase = Phase::Headers;
         snap.hdr_checking.insert(2);
-        snap.hdr_deferred.insert(3, Some([3; 32]));
+        snap.hdr_deferred.insert(3, Some([3; 48]));
         let previous = snap_event(
             snap.generation,
             SnapCheck::Headers {
@@ -2165,7 +2172,7 @@ mod tests {
         let t0 = Instant::now();
         let timeout = Duration::from_secs(30);
         let mut h = HistoryFetch::default();
-        let (a, b) = ([1; 32], [2; 32]);
+        let (a, b) = ([1; 48], [2; 48]);
         h.inflight.insert(a, (1, t0));
         assert_eq!(
             h.expire(t0 + Duration::from_secs(31), timeout),

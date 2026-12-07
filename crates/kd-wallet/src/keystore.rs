@@ -1,10 +1,8 @@
 //! Key material, subaddresses and deposit addresses (spec 02, 07 §7.4).
 //!
 //! A wallet holds one account's keys at one of three capability levels (02 §2.3): spending key
-//! (from a 24-word seed), full viewing key, or incoming viewing key. A spending wallet holds
-//! either a type-0 account (`sk`) or an authorized account (owner type 1, 02 §2.8: the prover's
-//! `nsk` and the type-1 FVK; the signing key belongs to the signer, [`crate::signer`]). The set of *watched*
-//! subaddresses and deposit addresses is the issued/used range plus the gap limit
+//! (from a 26-word seed), full viewing key, or incoming viewing key. Every account has owner
+//! type 0 (02 §2.2; types 1 and 2 are reserved, D390). The set of *watched* subaddresses and deposit addresses is the issued/used range plus the gap limit
 //! ([`crate::SUBADDRESS_GAP`], [`crate::DEPOSIT_GAP`]).
 //!
 //! All in-memory key material is zeroised on drop (the key types of `kd-core` / `kd-crypto`
@@ -14,13 +12,12 @@
 
 use std::collections::HashMap;
 
-use kd_core::crypto::digest_bytes;
-use kd_core::keys::{DepositAddress, Fvk, Ivk, MiningKey, SpendingKey, authorized_secrets};
-use kd_core::types::Digest;
+use kd_core::crypto::{digest_bytes, wide_bytes};
+use kd_core::keys::{DepositAddress, Fvk, Ivk, MiningKey, SpendingKey};
+use kd_core::types::{Digest, WideDigest};
 use kd_crypto::address::Network;
-use kd_crypto::kdf::{self, u32_input};
 use kd_crypto::kem::XWingDecapsKey;
-use kd_crypto::poseidon::{self, DS_NK, DigestFe};
+use kd_crypto::poseidon::WideFe;
 use kd_crypto::seed::{ENTROPY_BYTES, MasterSecret, Seed};
 use zeroize::Zeroizing;
 
@@ -33,25 +30,7 @@ pub enum KeyMaterial {
     Spending {
         /// The account key.
         key: SpendingKey,
-        /// The 24-word phrase (absent when created from a raw master).
-        phrase: Option<Zeroizing<String>>,
-    },
-    /// An authorized account (owner type 1, 02 §2.8) derived from a seed: the prover's `nsk`
-    /// and the type-1 FVK. The signing key is not held here: the in-process software signer
-    /// ([`crate::signer::SoftwareSigner`]) derives it from `master` when it is first needed
-    /// (key generation of height `height` takes a while), and `fvk` caches its auth root.
-    Authorized {
-        /// Account index `a`.
-        account: u32,
-        /// `nsk_a` (proves for the account's notes; useless without a signature).
-        nsk: Zeroizing<DigestFe>,
-        /// The type-1 full viewing key (`X_a = A_a`).
-        fvk: Fvk,
-        /// Tree height of the signing key.
-        height: u8,
-        /// The master secret (the software signer's key source).
-        master: MasterSecret,
-        /// The 24-word phrase (absent when created from a raw master).
+        /// The 26-word phrase (absent when created from a raw master).
         phrase: Option<Zeroizing<String>>,
     },
     /// Full viewing key (view-only, complete history).
@@ -64,7 +43,6 @@ impl std::fmt::Debug for KeyMaterial {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             KeyMaterial::Spending { .. } => "KeyMaterial::Spending(<redacted>)",
-            KeyMaterial::Authorized { .. } => "KeyMaterial::Authorized(<redacted>)",
             KeyMaterial::Full(_) => "KeyMaterial::Full(<redacted>)",
             KeyMaterial::Incoming(_) => "KeyMaterial::Incoming(<redacted>)",
         })
@@ -91,38 +69,6 @@ impl KeyMaterial {
         ))
     }
 
-    /// The authorized account `account` of `master` (02 §2.8) whose signing key has the auth
-    /// root `auth_root` (computed by the signer; it is not re-derived here).
-    pub fn authorized(
-        master: MasterSecret,
-        account: u32,
-        height: u8,
-        auth_root: DigestFe,
-        phrase: Option<Zeroizing<String>>,
-    ) -> Result<Self> {
-        let (nsk, _) = authorized_secrets(master.as_bytes(), account)?;
-        let nk = poseidon::sponge_digest(DS_NK, &nsk[..])
-            .map_err(|e| WalletError::Invalid(e.to_string()))?;
-        let a = u32_input(account);
-        let view = Zeroizing::new(
-            kdf::kdf_array::<32>("view", &[master.as_bytes(), &a])
-                .map_err(|e| WalletError::Invalid(e.to_string()))?,
-        );
-        let out = Zeroizing::new(
-            kdf::kdf_array::<32>("out", &[master.as_bytes(), &a])
-                .map_err(|e| WalletError::Invalid(e.to_string()))?,
-        );
-        let fvk = Fvk::from_parts_authorized(*view, *out, auth_root, nk)?;
-        Ok(KeyMaterial::Authorized {
-            account,
-            nsk,
-            fvk,
-            height,
-            master,
-            phrase,
-        })
-    }
-
     /// A fresh seed with OS randomness.
     pub fn generate_seed(birthday: u16) -> Result<Seed> {
         let mut entropy = Zeroizing::new([0u8; ENTROPY_BYTES]);
@@ -144,7 +90,7 @@ impl KeyMaterial {
     pub fn ivk(&self) -> &Ivk {
         match self {
             KeyMaterial::Spending { key, .. } => key.ivk(),
-            KeyMaterial::Authorized { fvk, .. } | KeyMaterial::Full(fvk) => fvk.ivk(),
+            KeyMaterial::Full(fvk) => fvk.ivk(),
             KeyMaterial::Incoming(i) => i,
         }
     }
@@ -153,7 +99,7 @@ impl KeyMaterial {
     pub fn fvk(&self) -> Option<&Fvk> {
         match self {
             KeyMaterial::Spending { key, .. } => Some(key.fvk()),
-            KeyMaterial::Authorized { fvk, .. } | KeyMaterial::Full(fvk) => Some(fvk),
+            KeyMaterial::Full(fvk) => Some(fvk),
             KeyMaterial::Incoming(_) => None,
         }
     }
@@ -166,51 +112,33 @@ impl KeyMaterial {
         }
     }
 
-    /// Whether the wallet can spend (a type-0 spending key or an authorized account; the
-    /// latter also needs its signer).
+    /// Whether the wallet can spend (it holds a spending key).
     pub fn can_spend(&self) -> bool {
-        matches!(
-            self,
-            KeyMaterial::Spending { .. } | KeyMaterial::Authorized { .. }
-        )
+        matches!(self, KeyMaterial::Spending { .. })
     }
 
-    /// What a spending wallet puts into its inputs: its FVK, the input secret (`sk` of a type-0
-    /// account, `nsk` of an authorized one, canonical bytes) and whether the inputs are
-    /// authorized (owner type 1).
-    pub fn spend_parts(&self) -> Option<(&Fvk, Zeroizing<Digest>, bool)> {
+    /// What a spending wallet puts into its inputs: its FVK and `sk` (canonical bytes).
+    pub fn spend_parts(&self) -> Option<(&Fvk, Zeroizing<Digest>)> {
         match self {
             KeyMaterial::Spending { key, .. } => {
-                Some((key.fvk(), Zeroizing::new(digest_bytes(key.sk())), false))
-            }
-            KeyMaterial::Authorized { fvk, nsk, .. } => {
-                Some((fvk, Zeroizing::new(digest_bytes(nsk)), true))
+                Some((key.fvk(), Zeroizing::new(digest_bytes(key.sk()))))
             }
             _ => None,
         }
-    }
-
-    /// The owner type of the account (0 key, 1 authorized; 02 §2.2), if the material holds a
-    /// full viewing key (an incoming viewing key does not tell).
-    pub fn owner_type(&self) -> Option<u8> {
-        self.fvk().map(Fvk::owner_type)
     }
 
     /// The seed phrase, if the material was created from one.
     pub fn phrase(&self) -> Option<&Zeroizing<String>> {
         match self {
-            KeyMaterial::Spending { phrase, .. } | KeyMaterial::Authorized { phrase, .. } => {
-                phrase.as_ref()
-            }
+            KeyMaterial::Spending { phrase, .. } => phrase.as_ref(),
             _ => None,
         }
     }
 
-    /// Capability name (an authorized account with its signer can spend: `"spending"`; see
-    /// [`Self::owner_type`]).
+    /// Capability name.
     pub fn level(&self) -> &'static str {
         match self {
-            KeyMaterial::Spending { .. } | KeyMaterial::Authorized { .. } => "spending",
+            KeyMaterial::Spending { .. } => "spending",
             KeyMaterial::Full(_) => "full-view",
             KeyMaterial::Incoming(_) => "incoming-view",
         }
@@ -221,9 +149,9 @@ impl KeyMaterial {
 #[derive(Clone)]
 pub struct SubKey {
     /// `pd_{a,i}` (bytes).
-    pub pd: Digest,
+    pub pd: WideDigest,
     /// `pd_{a,i}` (elements).
-    pub pd_fe: DigestFe,
+    pub pd_fe: WideFe,
     /// Expanded X-Wing decapsulation key (expanded once, reused for every trial).
     pub dk: XWingDecapsKey,
 }
@@ -244,7 +172,7 @@ pub struct Keystore {
     /// Watched subaddresses `0..subs.len()`.
     pub subs: Vec<SubKey>,
     /// `pd → i` for watched subaddresses (coinbase detection).
-    pub sub_map: HashMap<Digest, u32>,
+    pub sub_map: HashMap<WideDigest, u32>,
     /// Number of watched deposit addresses.
     pub deposits_watched: u32,
     /// Number of X-Wing key expansions performed (one per watched subaddress).
@@ -252,7 +180,7 @@ pub struct Keystore {
     /// The account's mining key (02 §2.7).
     pub mining: MiningKey,
     /// `pd → j` for the watched mining destinations `0..mining_watched` (07 §7.12).
-    pub mining_map: HashMap<Digest, u32>,
+    pub mining_map: HashMap<WideDigest, u32>,
     /// Number of watched mining destinations.
     pub mining_watched: u32,
 }
@@ -285,7 +213,7 @@ impl Keystore {
             let pd_fe = ivk.subaddress_pd(i)?;
             let (dk, _) = ivk.kem_decaps_key(i)?;
             self.kem_expansions += 1;
-            let pd = digest_bytes(&pd_fe);
+            let pd = wide_bytes(&pd_fe);
             self.sub_map.insert(pd, i);
             self.subs.push(SubKey { pd, pd_fe, dk });
         }

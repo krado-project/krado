@@ -16,8 +16,8 @@ use kd_p2pool::main_rpc::MainRpc;
 use ruint::aliases::U256;
 use serde_json::{Value, json};
 
-fn pd(b: u8) -> [u8; 32] {
-    [b & 0x3f; 32]
+fn pd(b: u8) -> [u8; 52] {
+    [b & 0x3f; 52]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -126,7 +126,7 @@ async fn pools_mine_a_block_that_pays_the_window() {
         );
     }
     // The window holds shares of all three miners, and the outputs sum to the miner total.
-    let paid: Vec<[u8; 32]> = body.coinbase.outputs.iter().map(|o| o.pd).collect();
+    let paid: Vec<[u8; 52]> = body.coinbase.outputs.iter().map(|o| o.pd).collect();
     for p in pools {
         assert!(paid.contains(&p.pd), "{} paid", hex::encode(p.pd));
     }

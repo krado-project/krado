@@ -34,7 +34,7 @@ pub struct OutputRef {
     /// Height of the including block.
     pub height: u64,
     /// Transaction id.
-    pub txid: [u8; 32],
+    pub txid: kd_core::ids::Id,
     /// Output index.
     pub index: u8,
 }
@@ -94,7 +94,8 @@ impl std::fmt::Debug for PaymentProof {
     }
 }
 
-const VERSION: u8 = 1;
+/// Proof encoding version: 3 = 48-byte txids and 52-byte `pd` (D369).
+const VERSION: u8 = 3;
 
 fn w_ref(w: &mut Writer, r: &OutputRef) {
     w.u64_le(r.height);
@@ -221,14 +222,14 @@ fn fetch(
 fn check_output(
     k: &ChannelKey,
     n: u32,
-    pd: &[u8; 32],
+    pd: &kd_core::types::WideDigest,
     out: &Output,
     rho: &kd_crypto::poseidon::DigestFe,
 ) -> Result<u64> {
     if tag(k, n)? != out.tag {
         return Err(WalletError::ProofRejected("tag mismatch"));
     }
-    let pd = digest_fe(pd).map_err(|_| WalletError::ProofRejected("pd"))?;
+    let pd = wide_fe(pd).map_err(|_| WalletError::ProofRejected("pd"))?;
     let cm = wide_fe(&out.cm).map_err(|_| WalletError::ProofRejected("cm"))?;
     open_channel_output(k, n, &pd, rho, &out.enc_v, &cm)?
         .map(|note| note.v)
@@ -287,7 +288,7 @@ pub fn verify_payment_proof(
             check_output(
                 &dep.key(),
                 *n,
-                &kd_core::crypto::digest_bytes(&dep.pd),
+                &kd_core::crypto::wide_bytes(&dep.pd),
                 &o,
                 &rho,
             )
@@ -300,7 +301,7 @@ pub fn verify_payment_proof(
 
 impl Wallet {
     /// Create a payment proof for the payment output of a mined transaction of this wallet.
-    pub fn payment_proof(&self, txid: &[u8; 32]) -> Result<PaymentProof> {
+    pub fn payment_proof(&self, txid: &kd_core::ids::Id) -> Result<PaymentProof> {
         let r = self.db.read()?;
         let sent = SentRec::decode(
             &r.get(T::Sent, txid)?
@@ -311,7 +312,7 @@ impl Wallet {
             .iter()
             .find(|o| o.role == OutRole::Payment)
             .ok_or_else(|| WalletError::NotFound("payment output".into()))?;
-        let height_of = |t: &[u8; 32]| -> Result<u64> {
+        let height_of = |t: &kd_core::ids::Id| -> Result<u64> {
             let b = r
                 .get(T::TxHeights, t)?
                 .ok_or_else(|| WalletError::NotFound("transaction is not mined".into()))?;

@@ -1,92 +1,92 @@
 {
  "canonical": [
   {
-   "hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2130706433,
    "canonical": true
   },
   {
-   "hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2130706433,
    "canonical": true
   },
   {
-   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
    "p": 2147483647,
    "canonical": false
   },
   {
-   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
+   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
    "p": 2130706433,
    "canonical": true
   },
   {
-   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
+   "hex": "0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f0000007f",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
+   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
+   "hex": "0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f0100007f",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
+   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
+   "hex": "feffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7ffeffff7f",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000",
+   "hex": "ffffff7f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
    "p": 2147483647,
    "canonical": false
   },
   {
-   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000100007f",
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100007f",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000100007f",
+   "hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100007f",
    "p": 2147483647,
    "canonical": true
   },
   {
-   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
+   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
    "p": 2130706433,
    "canonical": false
   },
   {
-   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
+   "hex": "0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f0200007f",
    "p": 2147483647,
    "canonical": true
   }
@@ -99,7 +99,7 @@
  ],
  "seed_features": [
   {
-   "entropy_hex": "e667c0088ea6dc6609720001dec535fae5629d96914b17c5bb0d8f2f04a1",
+   "entropy_hex": "e667c0088ea6dc6609720001dec535fae5629d96914b17c5bb0d8f2f04a10d05",
    "birthday": 3,
    "features": 1,
    "words": [
@@ -125,13 +125,15 @@
     "bundle",
     "utility",
     "explain",
-    "add",
-    "basic"
+    "cross",
+    "parade",
+    "sniff",
+    "unable"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "ab32aaaffd6299e70485a0ed159965c4a694dd8990a8ccb29bf670b508cb",
+   "entropy_hex": "ab32aaaffd6299e70485a0ed159965c4a694dd8990a8ccb29bf670b508cb1940",
    "birthday": 3,
    "features": 2,
    "words": [
@@ -157,13 +159,15 @@
     "thumb",
     "explain",
     "grain",
-    "addict",
-    "yard"
+    "govern",
+    "abandon",
+    "space",
+    "rack"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "daf9e0200094f1cfaa0ef48787d3ef1bd99f9b0290190a8866e340968c26",
+   "entropy_hex": "daf9e0200094f1cfaa0ef48787d3ef1bd99f9b0290190a8866e340968c26af83",
    "birthday": 3,
    "features": 3,
    "words": [
@@ -188,14 +192,16 @@
     "rhythm",
     "license",
     "hand",
-    "basic",
-    "address",
-    "unfold"
+    "battle",
+    "safe",
+    "gas",
+    "syrup",
+    "segment"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "b6f54df084ebc5683a6011e0067b0788c2d3c3317d8228be724707c415c5",
+   "entropy_hex": "b6f54df084ebc5683a6011e0067b0788c2d3c3317d8228be724707c415c5e97f",
    "birthday": 3,
    "features": 4,
    "words": [
@@ -220,14 +226,16 @@
     "mushroom",
     "auto",
     "donor",
-    "tip",
-    "adjust",
-    "pistol"
+    "title",
+    "planet",
+    "theme",
+    "thunder",
+    "silk"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "3b15294945064049a4db0009269425fd58bb0608934e58ca583295e27b7d",
+   "entropy_hex": "3b15294945064049a4db0009269425fd58bb0608934e58ca583295e27b7d4a9d",
    "birthday": 3,
    "features": 5,
    "words": [
@@ -252,14 +260,16 @@
     "arrow",
     "cloth",
     "chicken",
-    "salon",
-    "admit",
-    "rich"
+    "salt",
+    "clerk",
+    "parade",
+    "tribe",
+    "kid"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "ff9877c4564442d05fcca5fedd587f33296d32cd8e6e6b7f98201289b169",
+   "entropy_hex": "ff9877c4564442d05fcca5fedd587f33296d32cd8e6e6b7f98201289b1692971",
    "birthday": 3,
    "features": 6,
    "words": [
@@ -285,13 +295,15 @@
     "celery",
     "only",
     "region",
-    "adult",
-    "feature"
+    "place",
+    "cactus",
+    "warrior",
+    "buddy"
    ],
    "decode_error": "UnsupportedVersion"
   },
   {
-   "entropy_hex": "6b7f62f20b67bcc3b9c592ced829dc44900a0ef099cc11748853d8c61619",
+   "entropy_hex": "6b7f62f20b67bcc3b9c592ced829dc44900a0ef099cc11748853d8c6161979bc",
    "birthday": 3,
    "features": 7,
    "words": [
@@ -316,9 +328,11 @@
     "belt",
     "ranch",
     "gesture",
-    "arrive",
-    "advance",
-    "rose"
+    "arrow",
+    "tragic",
+    "length",
+    "you",
+    "neutral"
    ],
    "decode_error": "UnsupportedVersion"
   }
@@ -347,9 +361,11 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha",
-    "wool"
+    "artefact",
+    "spice",
+    "lens",
+    "shock",
+    "truly"
    ],
    "reason": "checksum"
   },
@@ -376,9 +392,11 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha",
-    "wood"
+    "artefact",
+    "spice",
+    "lens",
+    "shock",
+    "true"
    ],
    "reason": "checksum"
   },
@@ -405,10 +423,12 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha"
+    "artefact",
+    "spice",
+    "lens",
+    "shock"
    ],
-   "reason": "23 words"
+   "reason": "25 words"
   },
   {
    "words": [
@@ -433,12 +453,43 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha",
-    "wood",
+    "artefact",
+    "spice",
+    "lens",
+    "shock",
+    "true",
     "grit"
    ],
-   "reason": "25 words"
+   "reason": "27 words"
+  },
+  {
+   "words": [
+    "grit",
+    "eager",
+    "round",
+    "hospital",
+    "patrol",
+    "flash",
+    "jeans",
+    "rather",
+    "thing",
+    "amount",
+    "aware",
+    "cherry",
+    "flavor",
+    "denial",
+    "bottom",
+    "arrange",
+    "reward",
+    "indoor",
+    "liberty",
+    "unusual",
+    "aware",
+    "artefact",
+    "spice",
+    "lens"
+   ],
+   "reason": "24 words (pre-D341 length)"
   },
   {
    "words": [
@@ -463,9 +514,11 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha",
-    "wood"
+    "artefact",
+    "spice",
+    "lens",
+    "shock",
+    "true"
    ],
    "reason": "upper-case word"
   },
@@ -492,9 +545,11 @@
     "liberty",
     "unusual",
     "aware",
-    "arrive",
-    "alpha",
-    "wood"
+    "artefact",
+    "spice",
+    "lens",
+    "shock",
+    "true"
    ],
    "reason": "unknown word"
   }
@@ -522,8 +577,8 @@
   {
    "kind": "deposit",
    "network": "testnet",
-   "encoded": "KDDT1753QDM6MD6T82X0QNN39RWTUUUTESHXT32N0HVSFEPQQ0603YHLKSC3ZH9X4FVD4H7LE2DRLZ2CH4QYQT729R3HRFNXDDMY2AVDXKHMXW9G502H04LES4PD0UK",
-   "payload_hex": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+   "encoded": "KDDT1GCYCXTEG9HC0ELXMTK78H6J22V467FKH4FJZLHGJGZR949K3QWXE4S5ZW9NP0AV49W5H4P2A59GM7V4G62LZ8CH9WJ3KTVVTPKWDGG0DECRA734F0K2RDUJNDZC428U9MU27JNZ2NWC0KJFMHSVS0X7A3P",
+   "payload_hex": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
   }
  ]
 }

@@ -7,7 +7,8 @@ Adds the algorithm "rx/xkd" (alias "randomx/xkd", id 0x72151262) to xmrig v6.26.
   with only ArgonSalt = "kradoRX\x01" (8 bytes). As for rx/2, the value compared with the target
   and submitted as "result" is the commitment Blake2b-256(blob || hash), and the RandomX v2 hash
   is submitted as "commitment" (JobResult).
-* Nonce: the blob is the krado block header (variable length, 183-186 bytes); its last 8
+* Nonce: the blob is the krado block header (variable length, 259-331 bytes since the 48-byte
+  ids of krado D340/D344; xmrig's Job buffer kMaxBlobSize = 408 is unchanged); its last 8
   bytes are the header nonce. The miner writes its 4-byte nonce at blob_size - 8 and leaves the
   last 4 bytes (the pool's per-job extra nonce) unchanged.
 * Fast mode only: in xmrig v6.26.0 only the fast-mode JIT implements RandomX v2 (the light-mode

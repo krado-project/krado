@@ -20,7 +20,7 @@ pub use targets::{
     fri_proof_num_queries,
 };
 pub(crate) use verifier::commitment_cap_rows_from_lifted;
-pub use verifier::verify_fri_circuit;
+pub use verifier::{verify_fri_circuit, verify_fri_circuit_with_geometry};
 
 /// The log arity of one native commit-phase round, read off its sibling rows.
 ///

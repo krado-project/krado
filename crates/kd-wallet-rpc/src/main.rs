@@ -78,6 +78,10 @@ struct Args {
     /// Do not verify the RandomX proof of work of block headers (saves ~256 MiB).
     #[arg(long)]
     no_verify_pow: bool,
+    /// Threads for trial-decapsulating first-contact outputs while scanning (default: the
+    /// available parallelism, at most 16; `1`: one thread). The scan result does not depend on it.
+    #[arg(long)]
+    scan_threads: Option<usize>,
     /// DEVNET ONLY, INSECURE: prove with the mock prover (pairs with the daemon's
     /// `--insecure-mock-proofs`; needs a build with the `mock-prover` feature).
     #[arg(long)]
@@ -117,6 +121,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.override_initial_difficulty(&a.network, a.initial_difficulty)?;
     if a.no_verify_pow {
         cfg.verify_pow = false;
+    }
+    if let Some(n) = a.scan_threads {
+        cfg.scan_threads = n;
     }
     if a.insecure_mock_proofs {
         if a.network != "devnet" {

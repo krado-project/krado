@@ -23,34 +23,37 @@
 //! | 0009 `p3-poseidon1-air` resolved to the vendored copy in the recursion's workspace (and `vendor/patches/plonky3/0009`: dense full-round matrix) | vendored test `dense_non_circulant_matrix_matches_textbook_permutation` (p3-poseidon1-air); the vendored `w24_d1_*` AIR tests and every proving test here (a circulant product would break the Cauchy table) |
 //! | 0010 lookup PoW replayed by the in-circuit batch verifier (D192) | `p0010_lookup_pow_is_checked_natively_and_in_circuit` |
 //! | 0011 artifact `Writer`: geometric buffer growth capped at the limit (same bytes) | vendored unit test `writer_grows_geometrically_within_the_limit`; `keys.rs`, `decode.rs`, `p0003_keys_and_proofs_round_trip_and_reject_mutations` (bytes and keys unchanged) |
+//! | 0013 degree-16 circuits (`X^16 - 3`: degree dispatch, the width-24 D=1 table with a 16-wide witness bus, recompose / statement preprocessors, batch-transcript replay) | `q128_d16.rs` (arithmetic with `W = 3` against native, decomposition and the width-24 sponge, a degree-16 relation proven and verified under the Q128 node geometry, tampered statements, ALU and permutation traces refused); `keys.rs` (V1 keys unchanged) |
+//! | 0014 in-circuit challenger at rate 11 on the width-24 table (`narrow_rate_inputs`) | `q128_challenger.rs` (23 scripts equal the native Q128 challenger, row counts, wrong observations and PoW witnesses, a degree-16 transcript proven, tampered statement and permutation inputs refused); `keys.rs` (V1 keys unchanged) |
+//! | 0015 rate-squeeze MMCS gadget (`pcs::rate_squeeze`; wired into the in-circuit FRI verifier by 0017, row below) | `q128_mmcs.rs` (hash, compress, plain / hiding / extension openings against native, wrong values, salts, siblings and index bits fail) |
+//! | 0016 Q128 node-proof artifacts (`artifact::custom_q128`) | `q128_artifact.rs` (key and proof round-trip, decoded proof verifies, malformed keys and proofs refused) |
+//! | 0017 rate-squeeze MMCS wired into the in-circuit FRI verifier (`MmcsHashGeometry::RateSqueeze`) | `q128_fri.rs` (Q128 transaction and node PCS openings match native and prove at degree 16; tampered siblings, challenges, index, values, codewords, salts refused); `q128_mmcs.rs` (`proves_at_degree_16`) |
 
 mod common;
 
-use kd_circuit::{ProofParams, StarkProver};
+use kd_circuit::{ProofParams, StarkProver, q128};
 use kd_epoch::EpochError;
 use kd_epoch::config::{Challenge, F, NodeParams, SPONGE_RATE, WIDTH};
-use kd_epoch::gadgets::basic::sponge12_circuit;
+use kd_epoch::gadgets::hash::h13_circuit;
 use kd_epoch::geometry::{PERM_CONFIG, enable_ops};
 use kd_epoch::inner;
-use kd_epoch::leaf::{TxComm, TxInputProof, TxKey, TxOpeningProof, TxVerifierInputs};
+use kd_epoch::leaf::{TxComm, TxInputProof, TxKey, TxOpeningProof, TxProof, TxVerifierInputs};
 use kd_epoch::node::{self, NodeProof};
 use kd_epoch::profile::Profile;
 use kd_epoch::statement::{self, NodeStatement};
 use kd_epoch::system::{ParamSet, Relation, RelationId};
 use kd_epoch::testing;
 use p3_circuit::ops::{Poseidon1PermCall, Poseidon1Trace};
-use p3_circuit::{
-    CircuitBuilder, CircuitBuilderError, ExprId, NonPrimitiveOpId, NpoTypeId, StatementExport,
-};
+use p3_circuit::{CircuitBuilder, CircuitBuilderError, ExprId, NpoTypeId, StatementExport};
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 
-fn tx(n_in: usize, seed: u64) -> (kd_circuit::codec::TxProof, Vec<F>) {
+fn tx(n_in: usize, seed: u64) -> (TxProof, Vec<F>) {
     let t = kd_circuit::testkit::honest(n_in, seed);
     let bytes = StarkProver::new()
         .insecure_seeded(seed)
         .prove_bytes(&t.statement, &t.witness)
         .expect("tx proof");
-    let proof = kd_circuit::codec::decode(&bytes).expect("decode");
+    let proof = kd_circuit::codec::decode_as::<TxProof>(&bytes).expect("decode");
     (
         proof,
         kd_circuit::witness::public_values(&t.statement).expect("pv"),
@@ -63,17 +66,16 @@ struct TxCircuit {
     circuit: p3_circuit::Circuit<Challenge>,
     schema: p3_circuit::StatementSchema,
     inputs: TxVerifierInputs,
-    ops: Vec<NonPrimitiveOpId>,
 }
 
-fn tx_circuit(key: &TxKey, sample: &kd_circuit::codec::TxProof) -> Result<TxCircuit, String> {
+fn tx_circuit(key: &TxKey, sample: &TxProof) -> Result<TxCircuit, String> {
     key.check_params().map_err(|e| e.to_string())?;
     let mut cb = CircuitBuilder::<Challenge>::new();
     enable_ops(&mut cb);
     let inputs = TxVerifierInputs::allocate(&mut cb, sample, None, key.num_public_values());
-    let ops = p3_recursion::verify_p3_uni_proof_circuit::<
+    p3_recursion::verify_p3_uni_proof_circuit::<
         kd_circuit::air::TxAir,
-        kd_circuit::config::Config,
+        kd_circuit::q128::Config,
         TxComm,
         TxInputProof,
         TxOpeningProof,
@@ -104,7 +106,6 @@ fn tx_circuit(key: &TxKey, sample: &kd_circuit::codec::TxProof) -> Result<TxCirc
         circuit,
         schema,
         inputs,
-        ops,
     })
 }
 
@@ -112,10 +113,11 @@ impl TxCircuit {
     fn run(
         &self,
         key: &TxKey,
-        proof: &kd_circuit::codec::TxProof,
+        proof: &TxProof,
         pv: &[F],
     ) -> Result<p3_circuit::tables::Traces<Challenge>, EpochError> {
-        let (public, private) = self.inputs.pack_values(pv, proof, &None);
+        let (public, mut private) = self.inputs.pack_values(pv, proof, &None);
+        private.extend(key.sibling_values(proof, pv)?);
         let mut runner = self.circuit.runner();
         runner
             .set_public_inputs(&public)
@@ -123,7 +125,6 @@ impl TxCircuit {
         runner
             .set_private_inputs(&private)
             .map_err(|e| EpochError::Circuit(format!("{e:?}")))?;
-        key.set_mmcs_data(&mut runner, &self.ops, proof, pv)?;
         runner
             .run()
             .map_err(|e| EpochError::Circuit(format!("{e:?}")))
@@ -210,7 +211,9 @@ fn p0001_w24_table_shape() {
         base.len(),
         ext.len()
     );
-    assert_eq!((main, prep, tuples, degree), (240, 90, 33, 3));
+    // Patch 0019: 12 capacity input lanes and 13 output lanes per compact row (90 -> 93
+    // preprocessed columns, 35 -> 38 lookup tuples).
+    assert_eq!((main, prep, tuples, degree), (240, 93, 38, 3));
     // Distinct constants of the constraints: the in-circuit verifier materialises each as a row
     // of the CONST table (`p3_circuit::symbolic::compiler`).
     let mut seen = std::collections::HashSet::new();
@@ -256,15 +259,15 @@ fn collect_constants(
 fn p0001_w24_table_matches_native_sponge() {
     for len in [1usize, 11, 12, 13, 24, 25, 44, 62, 110] {
         let input: Vec<F> = (0..len).map(|i| F::from_usize(7 + 1000 * i)).collect();
-        let native = statement::sponge12(&input);
+        let native = statement::s12(5, &input);
         for honest in [true, false] {
             let mut cb = CircuitBuilder::<Challenge>::new();
             enable_ops(&mut cb);
             let ins: Vec<_> = (0..len).map(|_| cb.public_input()).collect();
-            let out = sponge12_circuit(&mut cb, &ins).expect("hash");
+            let out = h13_circuit(&mut cb, 5, &ins).expect("hash");
             let mut expect = native;
             if !honest {
-                expect[len % 12] += F::ONE;
+                expect[len % 13] += F::ONE;
             }
             for (o, e) in out.iter().zip(expect) {
                 let c = cb.define_const(Challenge::from(e));
@@ -290,7 +293,7 @@ fn p0001_salted_children_and_periodic_columns() {
     // Without the salt-claiming hunk, preparing a circuit that verifies a hiding (salted) proof
     // on the D=1 table fails with `UnclaimedPrivateInput`; without the periodic-column hunk,
     // building the verifier of the transaction AIR (51 periodic columns) panics.
-    let k8 = TxKey::new(8, ProofParams::V1);
+    let k8 = TxKey::new(8, q128::PARAMS);
     assert!(p3_air::BaseAir::<F>::num_periodic_columns(k8.air()) > 0);
     let (p, pv) = tx(8, 3);
     let c = tx_circuit(&k8, &p).expect("tx verifier builds");
@@ -378,7 +381,7 @@ fn one_slot(
         statement: el,
         source: 0,
     };
-    let (public, private) = slot.pack(&child(packed))?;
+    let (public, private) = slot.pack_with_paths(&child(packed), &child(honest))?;
     let mut runner = circuit.runner();
     runner
         .set_public_inputs(&public)
@@ -386,7 +389,6 @@ fn one_slot(
     runner
         .set_private_inputs(&private)
         .map_err(|e| circ(format!("{e:?}")))?;
-    slot.set_mmcs(&mut runner, &child(honest))?;
     runner.run().map(|_| ()).map_err(|e| circ(format!("{e:?}")))
 }
 
@@ -567,17 +569,17 @@ fn p0010_lookup_pow_is_checked_natively_and_in_circuit() {
 fn p0005_tx_verifier_refuses_separate_layout_tx_proofs() {
     // V1 transaction proofs commit the randomizer in the quotient tree. A proof with a
     // separate randomization commitment is refused.
-    let k2 = TxKey::new(2, ProofParams::V1);
+    let k2 = TxKey::new(2, q128::PARAMS);
     let separate = ProofParams {
         randomizer_in_quotient: false,
-        ..ProofParams::V1
+        ..q128::PARAMS
     };
     let t = kd_circuit::testkit::honest(2, 5);
     let bytes = StarkProver::with_params(separate)
         .insecure_seeded(5)
         .prove_bytes(&t.statement, &t.witness)
         .expect("prove (separate layout)");
-    let sep = kd_circuit::codec::decode(&bytes).expect("decode");
+    let sep = kd_circuit::codec::decode_as::<TxProof>(&bytes).expect("decode");
     assert!(sep.commitments.random.is_some());
     let pv = kd_circuit::witness::public_values(&t.statement).expect("pv");
     // A verifier circuit is not built from a separate-layout sample ...
@@ -602,13 +604,16 @@ fn p0006_batch_paths_refuse_the_randomizer_option() {
     // A zero-knowledge configuration with the option (the transaction proofs') is refused on
     // the batch-STARK paths; the same configuration without it, and the (non-ZK) node
     // configuration, are accepted.
-    let tx = ProofParams::V1.config(2, &mut rng);
+    let tx = q128::config(&q128::PARAMS, 2, &mut rng);
     assert!(check_batch_randomization_layout(&tx).is_err());
-    let off = ProofParams {
-        randomizer_in_quotient: false,
-        ..ProofParams::V1
-    }
-    .config(2, &mut rng);
+    let off = q128::config(
+        &ProofParams {
+            randomizer_in_quotient: false,
+            ..q128::PARAMS
+        },
+        2,
+        &mut rng,
+    );
     assert!(check_batch_randomization_layout(&off).is_ok());
     assert!(check_batch_randomization_layout(&NodeParams::V1.config()).is_ok());
 }
@@ -664,13 +669,13 @@ fn deep_copy(r: &Relation, p: &NodeProof) -> NodeProof {
     r.decode_proof(&bytes).expect("decode")
 }
 
-// ------------------------------------------------------------------ patch 0007: H2 rows
+// ------------------------------------------------------------------ patches 0007/0019: f rows
 
-/// In-circuit `H2(a, b) = first10(π(a ‖ b ‖ 0^4) + (a ‖ b ‖ 0^4))` (spec 01 §1.2) on the D=1 W24
-/// table: one sponge chain-start row with `a` in lanes 0..10 and `b` in lanes 10..20 (lanes
-/// 12..20 are the capacity input lanes of patch 0007; a short `b` leaves lanes to the builder's
-/// zero-fill), lanes 20..24 zero-pinned, the first 10 outputs plus the feed-forward of `a`.
-/// `extra` feeds further lanes (negative tests).
+/// In-circuit `f(a ‖ b) = first13(π(a ‖ b) + (a ‖ b))` (spec 01 §1.2, D371) on the D=1 W24
+/// table as raw rows (patch 0007 as re-laid by 0019): one sponge chain-start row with `a` (13) in
+/// lanes 0..13 and `b` (11) in lanes 13..24 — lanes 12..24 are the 12 capacity input lanes, all
+/// or none fed — 13 outputs plus the feed-forward of `a` (the feed-forward of `b` is outside the
+/// 13 outputs). A short `b` leaves capacity lanes unfed (refused); `extra` feeds further lanes.
 fn h2_row(
     cb: &mut CircuitBuilder<Challenge>,
     a: &[ExprId],
@@ -691,12 +696,12 @@ fn h2_row(
         mmcs_bit: None,
         mmcs_bit2: None,
         inputs,
-        out_ctl: (0..12).map(|i| i < 10).collect(),
+        out_ctl: vec![true; 13],
         return_all_outputs: false,
         absorb_len,
     })?;
     out.iter()
-        .take(10)
+        .take(13)
         .zip(a)
         .map(|(o, &x)| {
             let o = o.ok_or(CircuitBuilderError::MissingOutput)?;
@@ -718,15 +723,14 @@ fn elems(seed: u64, n: usize) -> Vec<F> {
         .collect()
 }
 
-/// Native `H2` of `kd_crypto` (independent of the circuit stack); `b` is zero-padded to 10.
+/// Native `f(a ‖ b)` of `kd_crypto` (independent of the circuit stack; `a` 13, `b` 11 elements).
 fn h2_native(a: &[F], b: &[F]) -> Vec<F> {
-    use kd_crypto::poseidon::{Fe, h2};
-    let fe = |v: &[F]| -> [Fe; 10] {
-        core::array::from_fn(|i| {
-            Fe::new(v.get(i).map_or(0, PrimeField32::as_canonical_u32)).expect("canonical")
-        })
-    };
-    h2(&fe(a), &fe(b))
+    use kd_crypto::poseidon::{Fe, compress};
+    let x: Vec<F> = a.iter().chain(b).copied().collect();
+    let x: [Fe; 24] = core::array::from_fn(|i| {
+        Fe::new(x.get(i).map_or(0, PrimeField32::as_canonical_u32)).expect("canonical")
+    });
+    compress(&x)
         .iter()
         .map(|x| F::from_u32(x.value()))
         .collect()
@@ -763,8 +767,8 @@ fn h2_case(pairs: &[(Vec<F>, Vec<F>)]) -> H2Case {
         .iter()
         .map(|&x| cb.define_const(Challenge::from(x)))
         .collect();
-    outs.extend(sponge12_circuit(&mut cb, &ts).expect("sponge"));
-    statement.extend(statement::sponge12(&sponge_in));
+    outs.extend(h13_circuit(&mut cb, 0, &ts).expect("sponge"));
+    statement.extend(statement::s12(0, &sponge_in));
     let exports: Vec<StatementExport> = outs.iter().map(|&t| StatementExport::Base(t)).collect();
     let schema = cb.set_statement_exports::<F>(&exports).expect("exports");
     let circuit = cb.build().expect("build");
@@ -804,14 +808,13 @@ impl H2Case {
 #[test]
 fn p0007_h2_rows_prove_and_match_native() {
     let pairs: Vec<(Vec<F>, Vec<F>)> = (0..3)
-        .map(|k| (elems(2 * k, 10), elems(2 * k + 1, 10)))
-        .chain(std::iter::once((elems(77, 10), elems(78, 4))))
+        .map(|k| (elems(2 * k, 13), elems(2 * k + 1, 11)))
         .collect();
     let case = h2_case(&pairs);
     let traces = case.traces();
     assert!(case.accepts(&traces, &case.statement), "honest H2 rows");
     // No other statement (outputs, feed-forward, the sponge digest) is accepted.
-    for i in [0, 9, 10, 25, 39, case.statement.len() - 1] {
+    for i in [0, 12, 13, 25, 38, case.statement.len() - 1] {
         let mut st = case.statement.clone();
         st[i] += F::ONE;
         assert!(!case.accepts(&traces, &st), "tampered output {i} accepted");
@@ -819,10 +822,10 @@ fn p0007_h2_rows_prove_and_match_native() {
     // In-circuit: outputs constrained to the native value reject other inputs.
     let mut cb = CircuitBuilder::<Challenge>::new();
     enable_ops(&mut cb);
-    let ta: Vec<ExprId> = (0..10).map(|_| cb.public_input()).collect();
-    let tb: Vec<ExprId> = (0..10).map(|_| cb.public_input()).collect();
+    let ta: Vec<ExprId> = (0..13).map(|_| cb.public_input()).collect();
+    let tb: Vec<ExprId> = (0..11).map(|_| cb.public_input()).collect();
     let out = h2_row(&mut cb, &ta, &tb, true, &[], 0).expect("H2 row");
-    for (o, e) in out.iter().zip(&case.statement[..10]) {
+    for (o, e) in out.iter().zip(&case.statement[..13]) {
         let c = cb.define_const(Challenge::from(*e));
         cb.connect(*o, c);
     }
@@ -835,12 +838,12 @@ fn p0007_h2_rows_prove_and_match_native() {
     };
     let (a, b) = &pairs[0];
     assert!(run(a, b), "honest inputs");
-    for lane in [0, 9, 10, 11, 12, 19] {
+    for lane in [0, 11, 12, 13, 14, 23] {
         let (mut a2, mut b2) = (a.clone(), b.clone());
-        if lane < 10 {
+        if lane < 13 {
             a2[lane] += F::ONE;
         } else {
-            b2[lane - 10] += F::ONE;
+            b2[lane - 13] += F::ONE;
         }
         assert!(!run(&a2, &b2), "tampered input lane {lane} accepted");
     }
@@ -848,7 +851,7 @@ fn p0007_h2_rows_prove_and_match_native() {
 
 #[test]
 fn p0007_tampered_h2_traces_are_rejected() {
-    let case = h2_case(&[(elems(5, 10), elems(6, 10))]);
+    let case = h2_case(&[(elems(5, 13), elems(6, 11))]);
     let id = NpoTypeId::poseidon1_perm(PERM_CONFIG);
     let honest = case.traces();
     assert!(case.accepts(&honest, &case.statement), "honest");
@@ -859,12 +862,12 @@ fn p0007_tampered_h2_traces_are_rejected() {
     let row = p2
         .operations
         .iter()
-        .position(|r| r.in_ctl.len() > 19 && r.in_ctl[12] && r.in_ctl[19])
+        .position(|r| r.in_ctl.len() > 23 && r.in_ctl[12] && r.in_ctl[23])
         .expect("a capacity-fed row");
-    // A prover that changes an input lane of the H2 row (rate, capacity input lanes 12..20,
-    // zero-pinned lanes 20..24) and recomputes the permutation is rejected: the lane no longer
-    // matches the witness bus, a zero pin fails, or the outputs no longer match.
-    for lane in [0, 11, 12, 15, 19, 20, 23] {
+    // A prover that changes an input lane of the `f` row (rate lanes 0..12, capacity input
+    // lanes 12..24 — all fed since patch 0019) and recomputes the permutation is rejected: the
+    // lane no longer matches the witness bus, or the outputs no longer match.
+    for lane in [0, 11, 12, 15, 21, 22, 23] {
         let mut traces = case.traces();
         let mut t = p2.clone();
         t.operations[row].input_values[lane] += F::ONE;
@@ -876,25 +879,61 @@ fn p0007_tampered_h2_traces_are_rejected() {
     }
 }
 
+/// A short `b` (5 elements): the builder zero-fills capacity lanes 18..24 from the bus (patch
+/// 0007 builder). A trace with another value in one of them is rejected. Not isolated to the
+/// bus binding of those lanes: the permutation output is not recomputed, so the permutation
+/// constraints refuse it too; with the capacity sends of lanes 18..24 replaced by zero (a
+/// scratch edit of the Poseidon1 AIR) this test still passes.
+#[test]
+fn p0007_zero_filled_capacity_lanes_are_bound() {
+    let id = NpoTypeId::poseidon1_perm(PERM_CONFIG);
+    let case = h2_case(&[(elems(9, 13), elems(10, 5))]);
+    let p2 = case
+        .traces()
+        .non_primitive_trace::<Poseidon1Trace<F>>(&id)
+        .expect("Poseidon1 trace")
+        .clone();
+    let row = p2
+        .operations
+        .iter()
+        .position(|r| r.in_ctl.len() > 23 && r.in_ctl[12] && r.in_ctl[23])
+        .expect("a capacity-fed row with a short b");
+    assert!(
+        case.accepts(&case.traces(), &case.statement),
+        "honest short b"
+    );
+    for lane in [18, 20, 23] {
+        let mut traces = case.traces();
+        let mut t = p2.clone();
+        t.operations[row].input_values[lane] += F::ONE;
+        traces.non_primitive_traces.insert(id.clone(), Box::new(t));
+        assert!(
+            !case.accepts(&traces, &case.statement),
+            "zero-filled lane {lane} of a short b accepted"
+        );
+    }
+}
+
 #[test]
 fn p0007_capacity_input_layouts_are_restricted() {
-    // Builds and prepares a circuit with one H2-shaped row; returns the error, if any.
-    let attempt = |new_start: bool, extra_lane: Option<usize>, absorb_len: usize| {
+    // Builds and prepares a circuit with one `f`-shaped row (patch 0019: rate lanes 0..12 and
+    // all 12 capacity lanes 12..24 fed, 13 outputs); `b_len` < 11 feeds only part of the
+    // capacity. Returns the error, if any.
+    let attempt = |new_start: bool, b_len: usize, absorb_len: usize| {
         let mut cb = CircuitBuilder::<Challenge>::new();
         enable_ops(&mut cb);
         let two = cb.define_const(Challenge::TWO);
-        let a: Vec<ExprId> = (0..10).map(|_| cb.alloc_private_input("a")).collect();
-        let b: Vec<ExprId> = (0..10).map(|_| cb.alloc_private_input("b")).collect();
+        let a: Vec<ExprId> = (0..13).map(|_| cb.alloc_private_input("a")).collect();
+        let b: Vec<ExprId> = (0..11).map(|_| cb.alloc_private_input("b")).collect();
         for &t in a.iter().chain(&b) {
             let _ = cb.mul(t, two);
         }
         if !new_start {
             // An ordinary (rate-only) sponge chain start to continue from.
-            h2_row(&mut cb, &a, &b[..2], true, &[], 0).map_err(|e| format!("{e:?}"))?;
+            h2_row(&mut cb, &a[..12], &[], true, &[], 0).map_err(|e| format!("{e:?}"))?;
         }
-        let extra: Vec<(usize, ExprId)> = extra_lane.map(|l| (l, a[0])).into_iter().collect();
-        let out =
-            h2_row(&mut cb, &a, &b, new_start, &extra, absorb_len).map_err(|e| format!("{e:?}"))?;
+        let out = h2_row(&mut cb, &a, &b[..b_len], new_start, &[], absorb_len)
+            .map_err(|e| format!("{e:?}"))?;
         let exports: Vec<StatementExport> = out.iter().map(|&t| StatementExport::Base(t)).collect();
         let schema = cb
             .set_statement_exports::<F>(&exports)
@@ -909,14 +948,21 @@ fn p0007_capacity_input_layouts_are_restricted() {
         .map(|_| ())
         .map_err(|e| e.to_string())
     };
-    attempt(true, None, 0).expect("the H2 layout");
-    for lane in 20..24 {
-        let err = attempt(true, Some(lane), 0).expect_err("zero-pinned capacity lane fed");
-        assert!(err.contains("capacity input slots must be empty"), "{err}");
+    attempt(true, 11, 0).expect("the f layout");
+    // A short `b`: the builder zero-fills the unset capacity lanes with explicit constant
+    // inputs (patch 0007 builder), so every capacity lane is still fed from the bus.
+    for b_len in [1, 5, 10] {
+        attempt(true, b_len, 0).expect("short b, zero-filled capacity");
     }
-    let err = attempt(false, None, 0).expect_err("capacity inputs on a continuation row");
+    // What patches 0018/0019 still refuse (executor `compact_sponge_capacity_fed`): capacity
+    // inputs on a continuation row, with a length tag, or on part of the capacity (the builder
+    // zero-fills a short `b`, so that layout is reached only by a trace edit, below and in
+    // `p0007_tampered_capacity_layouts_are_rejected`). Its "capacity input slots must be empty"
+    // refusal of lanes past the fed ones (upstream: lanes 20..24) is unreachable on this shape
+    // since 0019: all 12 capacity lanes are input lanes.
+    let err = attempt(false, 11, 0).expect_err("capacity inputs on a continuation row");
     assert!(err.contains("capacity-fed compact D=1 sponge row"), "{err}");
-    let err = attempt(true, None, 3).expect_err("capacity inputs with a length tag");
+    let err = attempt(true, 11, 3).expect_err("capacity inputs with a length tag");
     assert!(err.contains("capacity-fed compact D=1 sponge row"), "{err}");
 }
 
@@ -932,7 +978,7 @@ fn p0007_capacity_input_layouts_are_restricted() {
 /// `docs/reviews/poseidon1-audit-p1.md`, I4).
 #[test]
 fn p0007_tampered_capacity_layouts_are_rejected() {
-    let case = h2_case(&[(elems(5, 10), elems(6, 10)), (elems(7, 10), elems(8, 10))]);
+    let case = h2_case(&[(elems(5, 13), elems(6, 11)), (elems(7, 13), elems(8, 11))]);
     let id = NpoTypeId::poseidon1_perm(kd_epoch::geometry::PERM_CONFIG);
     let honest = case.traces();
     assert!(case.accepts(&honest, &case.statement), "honest");
@@ -944,13 +990,13 @@ fn p0007_tampered_capacity_layouts_are_rejected() {
     let h2 = p2
         .operations
         .iter()
-        .rposition(|r| r.in_ctl.len() > 19 && r.in_ctl[12] && r.in_ctl[19])
+        .rposition(|r| r.in_ctl.len() > 23 && r.in_ctl[12] && r.in_ctl[23])
         .expect("a capacity-fed row");
     assert!(h2 > 0, "the second H2 row has a predecessor");
     let plain = p2
         .operations
         .iter()
-        .position(|r| r.new_start && !r.merkle_path && r.in_ctl.len() > 19 && !r.in_ctl[12])
+        .position(|r| r.new_start && !r.merkle_path && r.in_ctl.len() > 23 && !r.in_ctl[12])
         .expect("an ordinary sponge chain start");
     let run = |t: Poseidon1Trace<F>| {
         let mut traces = case.traces();
@@ -959,7 +1005,7 @@ fn p0007_tampered_capacity_layouts_are_rejected() {
     };
     // An ordinary chain start claims the H2 row's capacity inputs (flag, indices and values).
     let mut t = p2.clone();
-    for lane in 12..20 {
+    for lane in 12..24 {
         t.operations[plain].in_ctl[lane] = true;
         t.operations[plain].input_indices[lane] = p2.operations[h2].input_indices[lane];
         t.operations[plain].input_values[lane] = p2.operations[h2].input_values[lane];
@@ -981,13 +1027,13 @@ fn p0007_tampered_capacity_layouts_are_rejected() {
     // chain start from it, a layout it can represent, and then proves against the committed
     // preprocessing (the bus reads and the flag are fixed by the key), so this is the honest proof.
     let mut t = p2.clone();
-    for lane in 12..20 {
+    for lane in 12..24 {
         t.operations[h2].in_ctl[lane] = false;
     }
     assert!(run(t), "the trace's in_ctl is not committed");
     // The flag dropped and the capacity zeroed (another permutation input).
     let mut t = p2.clone();
-    for lane in 12..20 {
+    for lane in 12..24 {
         t.operations[h2].in_ctl[lane] = false;
         t.operations[h2].input_values[lane] = F::ZERO;
     }
@@ -1013,7 +1059,7 @@ fn p0007_tampered_capacity_layouts_are_rejected() {
     // input is the one a continuation would permute, the previous row's output capacity in lanes
     // 12..24 (no length tag: `absorb_len` 0) with the row's own rate lanes. The prover proves
     // it; the verifier rejects it, because the pinned preprocessing still makes the row a
-    // capacity-fed chain start (bus reads of lanes 12..20, zero pins of lanes 20..24; its
+    // capacity-fed chain start (bus reads of lanes 12..24; its
     // outputs no longer match the witness bus either). Both are constraints of the key. In a
     // debug build the prover itself evaluates every constraint and lookup on the trace before
     // committing (`p3-batch-stark` `check_constraints`, `p3-lookup` `check_lookups` under

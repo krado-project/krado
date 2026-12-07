@@ -1,5 +1,7 @@
 # Hardware / cold-storage wallets and m-of-n multisig: design study
 
+*Record.* D390 removed authorized accounts (owner type 1), the authorization signature and the transaction circuit's signature slot before publication: hardware wallets are not planned, and the slot cost every transaction 3 056 of the 4 080 rows of the 2→2 trace. Consensus accepts only owner type 0; types 1 and 2 are reserved (spec 02 §2.2). The study and its implementation notes below describe the removed variant; only the block layout and factored selectors of §12 remain in the circuit.
+
 Status: **design study for an owner decision**, 2026-11-12. Nothing here is specified or
 implemented yet. The owner asked for two things: all viable hardware and cold-storage variants
 weighed against each other, and multisig **before the testnet**. Everything below is based on
@@ -1129,6 +1131,8 @@ Work items:
 ---
 
 ## 12. Implementation: selector rework and the production slot (D151–D157)
+
+*Record: the slot described here was removed by D390; the block layout and the factored selectors stay in the transaction AIR (spec 04 §4.3).*
 
 Branch `hw-slot`. The slot of §11 became the consensus circuit (no feature flag); this section
 records what changed against the prototype and the measurements.

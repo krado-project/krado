@@ -10,34 +10,35 @@
 //! source must be checked by the caller once the relation it names exists ([`same_shape`] — the
 //! fixed point of a cyclic relation).
 
-use p3_circuit::{CircuitRunner, ExprId, NonPrimitiveOpId};
+use p3_circuit::ExprId;
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_lookup::logup::LogUpGadget;
 use p3_recursion::backend::transcript::replay_trusted_batch_layer_transcript;
 use p3_recursion::pcs::fri::{
     FriProofTargets, InputProofTargets, MerkleCapTargets, RecExtensionValMmcs, RecValMmcs, Witness,
 };
-use p3_recursion::pcs::{restore_fri_query_paths, set_fri_mmcs_private_data};
+use p3_recursion::pcs::rate_squeeze::rate_squeeze_fri_private_values;
+use p3_recursion::pcs::restore_fri_query_paths;
 use p3_recursion::traits::Recursive;
 use p3_recursion::verifier::verify_trusted_p3_batch_proof_circuit;
 use p3_recursion::{BatchStarkVerifierInputsBuilder, OpeningTranscript, observe_opened_values};
 
 use crate::config::{
-    Challenge, DIGEST, F, NodeConfig, NodeMerkleCompress, NodeMerkleHash, NodeParams, SPONGE_RATE,
-    WIDTH,
+    Challenge, F, NODE_DIGEST, NodeConfig, NodeMerkleCompress, NodeMerkleHash, NodeParams,
+    SPONGE_RATE, WIDTH,
 };
 use crate::error::EpochError;
 use crate::gadgets::basic::{Cb, constrain_equal};
 use crate::geometry::PERM_CONFIG;
 use crate::node::{D, NodeProof, NodeVerifier, attached_statement};
 
-type NodeComm = MerkleCapTargets<F, DIGEST>;
-type NodeRecMmcs = RecValMmcs<F, DIGEST, NodeMerkleHash, NodeMerkleCompress>;
+type NodeComm = MerkleCapTargets<F, NODE_DIGEST>;
+type NodeRecMmcs = RecValMmcs<F, NODE_DIGEST, NodeMerkleHash, NodeMerkleCompress>;
 type NodeInputProof = InputProofTargets<F, Challenge, NodeRecMmcs>;
 type NodeOpening = FriProofTargets<
     F,
     Challenge,
-    RecExtensionValMmcs<F, Challenge, DIGEST, NodeRecMmcs>,
+    RecExtensionValMmcs<F, Challenge, NODE_DIGEST, NodeRecMmcs>,
     NodeInputProof,
     Witness<F>,
 >;
@@ -146,7 +147,7 @@ pub fn same_shape(a: &NodeVerifier, st_a: &[F], b: &NodeVerifier, st_b: &[F]) ->
 pub enum Source<'a> {
     /// A pinned relation: its commitment is a circuit constant.
     Pinned(&'a NodeVerifier),
-    /// A commitment given by `DIGEST` circuit targets.
+    /// A commitment given by `NODE_DIGEST` circuit targets.
     Target(&'a [ExprId]),
 }
 
@@ -162,7 +163,6 @@ impl core::fmt::Debug for Source<'_> {
 /// One child slot of a node circuit.
 pub struct Slot {
     inputs: NodeVerifierInputs,
-    mmcs_ops: Vec<NonPrimitiveOpId>,
     template: NodeVerifier,
     sample_statement: Vec<F>,
     params: NodeParams,
@@ -239,10 +239,16 @@ impl Slot {
             PERM_CONFIG,
         )
         .map_err(rel)?;
+        // Under the rate-squeeze geometry no MMCS op takes private data: the siblings are
+        // private inputs (`Slot::pack`).
+        if !mmcs_ops.is_empty() {
+            return Err(rel(
+                "MMCS ops with private data under the rate-squeeze geometry",
+            ));
+        }
         let statement = inputs.air_public_targets[stmt_instance].clone();
         Ok(Self {
             inputs,
-            mmcs_ops,
             template: template.clone(),
             sample_statement,
             params: *params,
@@ -293,7 +299,7 @@ impl Slot {
                     values.push(c.iter().map(|&x| cb.define_const(x)).collect());
                 }
                 Source::Target(t) => {
-                    if t.len() != DIGEST {
+                    if t.len() != NODE_DIGEST {
                         return Err(rel("commitment target length"));
                     }
                     values.push(t.to_vec());
@@ -306,7 +312,7 @@ impl Slot {
             .preprocessed_commitment()
             .ok_or_else(|| rel("child targets without preprocessing"))?;
         let targets: Vec<ExprId> = comm.cap_targets.iter().flatten().copied().collect();
-        if targets.len() != DIGEST {
+        if targets.len() != NODE_DIGEST {
             return Err(rel("commitment length"));
         }
         for (j, &t) in targets.iter().enumerate() {
@@ -357,15 +363,29 @@ impl Slot {
         Ok(comm.cap_targets.iter().flatten().copied().collect())
     }
 
-    /// Public and private input values of the verifier part.
+    /// Public and private input values of the verifier part: the proof's values, then the
+    /// rate-squeeze Merkle siblings of the FRI openings (`docs/design/pq128-epoch.md` §2.3; the
+    /// in-circuit FRI verifier allocates them after the proof's targets).
     pub fn pack(&self, child: &Child<'_>) -> Result<(Vec<Challenge>, Vec<Challenge>), EpochError> {
-        let tables = child
+        self.pack_with_paths(child, child)
+    }
+
+    /// [`Slot::pack`] with the proof values of `packed` and the FRI Merkle siblings restored
+    /// from `paths` (tests: a change of a packed value that leaves the transcript alone).
+    pub fn pack_with_paths(
+        &self,
+        packed: &Child<'_>,
+        paths: &Child<'_>,
+    ) -> Result<(Vec<Challenge>, Vec<Challenge>), EpochError> {
+        let tables = packed
             .verifier
-            .table_public_values(child.statement)
+            .table_public_values(packed.statement)
             .map_err(|e| EpochError::Circuit(e.to_string()))?;
-        Ok(self
-            .inputs
-            .pack_values(&tables, &child.proof.proof, child.verifier.common_data()))
+        let (public, mut private) =
+            self.inputs
+                .pack_values(&tables, &packed.proof.proof, packed.verifier.common_data());
+        private.extend(self.sibling_values(paths)?);
+        Ok((public, private))
     }
 
     /// Selector values (private inputs of [`Slot::pin`]); empty with one source. `forced`
@@ -398,12 +418,8 @@ impl Slot {
             .collect())
     }
 
-    /// Loads the child's FRI Merkle paths into the runner.
-    pub fn set_mmcs(
-        &self,
-        runner: &mut CircuitRunner<'_, Challenge>,
-        child: &Child<'_>,
-    ) -> Result<(), EpochError> {
+    /// The child's FRI Merkle siblings (rate-squeeze private inputs, allocation order).
+    fn sibling_values(&self, child: &Child<'_>) -> Result<Vec<Challenge>, EpochError> {
         let circ = |e: String| EpochError::Circuit(e);
         let OpeningTranscript {
             mut challenger,
@@ -434,13 +450,7 @@ impl Slot {
             &claims,
         )
         .map_err(|e| circ(format!("restore paths: {e:?}")))?;
-        set_fri_mmcs_private_data::<F, Challenge, DIGEST>(
-            runner,
-            &self.mmcs_ops,
-            &paths,
-            PERM_CONFIG,
-        )
-        .map_err(|e| circ(format!("set mmcs data: {e}")))
+        Ok(rate_squeeze_fri_private_values::<F, Challenge, NODE_DIGEST>(&paths))
     }
 }
 
@@ -482,9 +492,6 @@ pub fn execute(
         runner
             .set_private_inputs(&private)
             .map_err(|e| circ(format!("{e:?}")))?;
-        for (s, c) in slots {
-            s.set_mmcs(&mut runner, c)?;
-        }
         runner.run().map_err(|e| circ(format!("{e:?}")))
     }))
     .map_err(|_| EpochError::Panicked("node circuit runner"))?

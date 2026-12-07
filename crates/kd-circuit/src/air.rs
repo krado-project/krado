@@ -5,8 +5,9 @@
 //! (the permutation rounds), [`Group::Sponge`] (domain separator, length and zero capacity of
 //! the first permutation of every protocol sponge `H`, spec 01 §1.2, D64) and [`Group::Regs`]
 //! (register carries) implement the hash and data movement that all numbered constraints rely
-//! on. `H(ds, x) = Sponge12([ds, len] ‖ x)` absorbs by overwriting: a chunk of `r` elements
-//! replaces `S[0..r]` and `S[r..24]` keep the previous output.
+//! on. `H(ds, x) = Sponge11([ds, len] ‖ x)` (D368) absorbs by overwriting: a chunk of `r`
+//! elements replaces `S[0..r]` and `S[r..24]` keep the previous output; a 13-element output
+//! takes one more squeeze permutation. Merkle levels are the MD2 node of D371 (`[RISK]`).
 //!
 //! Constraint code indexes trace cells by their positions in the spec's hash inputs, so index
 //! loops are used deliberately.
@@ -53,9 +54,6 @@ pub enum Group {
     C10,
     /// Integer balance.
     C11,
-    /// The signature slot (constraints 12–15: digest, encoding, chains, compressions, XMSS
-    /// path, auth root and its register).
-    Slot,
 }
 
 /// The transaction AIR for one shape.
@@ -67,9 +65,9 @@ pub struct TxAir {
     /// Factorised logical selectors (short periodic columns, `layout::Factored`).
     factored: layout::Factored,
     disabled: Option<Group>,
-    /// Test hook: constraint index replaced by the trivial constraint `0 = 0`.
+    /// Test hook: constraint indices replaced by the trivial constraint `0 = 0`.
     #[cfg(test)]
-    skip: Option<usize>,
+    skip: Vec<usize>,
 }
 
 /// A gated full round: selector, `A` from `S`, next `S` from `A`.
@@ -90,7 +88,7 @@ impl TxAir {
             factored,
             disabled: None,
             #[cfg(test)]
-            skip: None,
+            skip: Vec::new(),
         }
     }
 
@@ -119,8 +117,14 @@ impl TxAir {
     /// indices (negative tests, mutation analysis).
     #[cfg(test)]
     pub(crate) fn without_constraint(&self, idx: usize) -> Self {
+        self.without_constraints(&[idx])
+    }
+
+    /// [`Self::without_constraint`] for a set of constraint indices.
+    #[cfg(test)]
+    pub(crate) fn without_constraints(&self, idx: &[usize]) -> Self {
         Self {
-            skip: Some(idx),
+            skip: idx.to_vec(),
             ..self.clone()
         }
     }
@@ -192,8 +196,8 @@ impl BaseAir<F> for TxAir {
 impl<AB: AirBuilder<F = F>> Air<AB> for TxAir {
     fn eval(&self, b: &mut AB) {
         #[cfg(test)]
-        if let Some(skip) = self.skip {
-            self.eval_constraints(&mut skip_one::SkipOne::new(b, skip));
+        if !self.skip.is_empty() {
+            self.eval_constraints(&mut skip_one::SkipOne::new(b, &self.skip));
             return;
         }
         self.eval_constraints(b);
@@ -271,8 +275,8 @@ impl TxAir {
             }
         }
 
-        // ------------------------------------------------------------ sponge headers
-        // First chunk of every `H`: S = [ds, len, x[0..10] | 0^12].
+        // ------------------------------------------------------------ sponge headers, squeeze
+        // First chunk of every `H`: S = [ds, len, x[0..9] | 0^13] (rate 11, D368).
         if self.on(Group::Sponge) {
             let g = sel(Sel::First);
             b.assert_zero(g.clone() * s[0].clone() - sel(Sel::DsV));
@@ -280,121 +284,136 @@ impl TxAir {
             for k in RATE..WIDTH {
                 b.assert_zero(g.clone() * s[k].clone());
             }
+            // A 13-element output: the absorbed state enters the squeeze permutation whole;
+            // the digest is its rate `A[0..11]` and the squeeze output `A[0..2]`, kept in R_a.
+            let g = sel(Sel::SqChain);
+            for k in 0..WIDTH {
+                gate!(g, ns[k].clone(), a[k].clone());
+            }
+            for k in 0..RATE {
+                gate!(g, loc[RA + k].clone(), a[k].clone());
+            }
+            let g = sel(Sel::SqOut);
+            for k in 0..2 {
+                gate!(g, loc[RA + RATE + k].clone(), a[k].clone());
+            }
         }
 
         // ------------------------------------------------------------ C1: ak, nk
         if self.on(Group::C1) {
-            // NK, AK = [ds, 8, sk, 0, 0 | 0^12].
+            // NK, AK = [ds, 9, sk | 0^13].
             let g = sel(Sel::SkIn);
-            for k in 0..8 {
+            for k in 0..9 {
                 gate!(g, s[2 + k].clone(), loc[RA + k].clone());
             }
-            for k in 10..RATE {
-                b.assert_zero(g.clone() * s[k].clone());
-            }
             let g = sel(Sel::SetNk);
-            for k in 0..8 {
+            for k in 0..9 {
                 gate!(g, loc[RB + k].clone(), a[k].clone());
             }
         }
 
         // ------------------------------------------------------------ C2: ok
         if self.on(Group::C2) {
-            // ak (AK output) into OK1 = [DS_OK, 17, 0, ak, nk[0] | 0^12].
+            // ok = H(DS_OK, [t] ‖ ak ‖ nk) with t = 0 (D390): OK1 = [DS_OK, 19, 0, ak[0..8] |
+            // 0^13], OK2 = [ak[8], nk, state[10..24]], OK3 = squeeze; ak[8] waits in R_a[12].
             let g = sel(Sel::ChainAk);
-            // X = ak (type 0) or the auth root `AR` (type 1, `t = OK1.S[2]`).
             for k in 0..8 {
-                let x = a[k].clone() + ns[2].clone() * (loc[layout::AR + k].clone() - a[k].clone());
-                gate!(g, ns[3 + k].clone(), x);
+                gate!(g, ns[3 + k].clone(), a[k].clone());
             }
-            let g = sel(Sel::Ok1In);
-            b.assert_zero(g.clone() * s[2].clone() * (s[2].clone() - AB::Expr::ONE));
-            gate!(g, s[11].clone(), loc[RB].clone());
-            // OK2 = [nk[1..8], state[7..24]].
+            gate!(sel(Sel::SetX), loc[RA + 12].clone(), a[8].clone());
+            b.assert_zero(sel(Sel::Ok1In) * s[2].clone());
             let g = sel(Sel::ChainOk);
-            for k in 0..WIDTH {
-                let x = if k < 7 {
-                    loc[RB + 1 + k].clone()
-                } else {
-                    a[k].clone()
-                };
-                gate!(g, ns[k].clone(), x);
+            gate!(g, ns[0].clone(), loc[RA + 12].clone());
+            for k in 0..9 {
+                gate!(g, ns[1 + k].clone(), loc[RB + k].clone());
             }
-            // ok (OK2 output) into PD1 = [DS_PD, 12, ok, d[0..2] | 0^12].
+            for k in 10..WIDTH {
+                gate!(g, ns[k].clone(), a[k].clone());
+            }
+            // ok (R_a after OK3) into PD1 = [DS_PD, 17, ok[0..9] | 0^13].
             let g = sel(Sel::ChainPd);
-            for k in 0..8 {
-                gate!(g, ns[2 + k].clone(), a[k].clone());
+            for k in 0..9 {
+                gate!(g, ns[2 + k].clone(), loc[RA + k].clone());
             }
         }
 
         // ------------------------------------------------------------ C3: pd
         if self.on(Group::C3) {
-            // PD2 = [d[2..4], state[2..24]].
+            // PD2 = [ok[9..13], d, state[8..24]], PD3 = squeeze.
             let g = sel(Sel::ChainPd2);
-            for k in 2..WIDTH {
+            for k in 0..4 {
+                gate!(g, ns[k].clone(), loc[RA + 9 + k].clone());
+            }
+            for k in 8..WIDTH {
                 gate!(g, ns[k].clone(), a[k].clone());
             }
-            let g = sel(Sel::SetPd);
-            for k in 0..8 {
-                gate!(g, loc[RA + k].clone(), a[k].clone());
-            }
-            // pd absorbed by CM1 of the input.
+            // pd (R_a after PD3) absorbed by CM1 (pd[0..9]) and CM2 (pd[9..13]).
             let g = sel(Sel::Cm1In);
-            for k in 0..8 {
+            for k in 0..9 {
                 gate!(g, s[2 + k].clone(), loc[RA + k].clone());
+            }
+            let g = sel(Sel::ChainCm2In);
+            for k in 0..4 {
+                gate!(g, ns[k].clone(), loc[RA + 9 + k].clone());
             }
         }
 
         // ------------------------------------------------------------ C4: input cm
+        // CM1 = [DS_CM, 35, pd[0..9] | 0^13]; CM2 = [pd[9..13], v, rho[0..3], state[11..24]];
+        // CM3 = [rho[3..9], rcm[0..5], state[11..24]]; CM4 = [rcm[5..9], state[4..24]];
+        // CM5 = squeeze. Inputs take v and rho from the registers (`In`), outputs v from V and
+        // rho_out from R_b (`Out`, group C8/C9).
+        let cm_chain = |b: &mut AB, g2: AB::Expr, g3: AB::Expr, g4: AB::Expr, v: bool| {
+            if v {
+                for k in 0..4 {
+                    b.assert_zero(g2.clone() * (ns[4 + k].clone() - loc[V + k].clone()));
+                }
+                for k in 0..3 {
+                    b.assert_zero(g2.clone() * (ns[8 + k].clone() - loc[RB + k].clone()));
+                }
+                for k in 0..6 {
+                    b.assert_zero(g3.clone() * (ns[k].clone() - loc[RB + 3 + k].clone()));
+                }
+            } else {
+                for k in RATE..WIDTH {
+                    b.assert_zero(g2.clone() * (ns[k].clone() - a[k].clone()));
+                    b.assert_zero(g3.clone() * (ns[k].clone() - a[k].clone()));
+                }
+                for k in 4..WIDTH {
+                    b.assert_zero(g4.clone() * (ns[k].clone() - a[k].clone()));
+                }
+            }
+        };
         if self.on(Group::C4) {
-            // CM1 = [DS_CM, 28, pd, v[0..2] | 0^12].
-            let g = sel(Sel::Cm1In);
-            for k in 0..2 {
-                gate!(g, s[10 + k].clone(), loc[V + k].clone());
-            }
-            // CM2 = [v[2..4], rho, rcm[0..2], state[12..24]]; CM3 = [rcm[2..8], state[6..24]].
-            let g = sel(Sel::ChainCm2In);
-            for k in 0..2 {
-                gate!(g, ns[k].clone(), loc[V + 2 + k].clone());
-            }
-            for k in 0..8 {
-                gate!(g, ns[2 + k].clone(), loc[RB + k].clone());
-            }
-            for k in RATE..WIDTH {
-                gate!(g, ns[k].clone(), a[k].clone());
-            }
-            let g = sel(Sel::ChainCm3In);
-            for k in 6..WIDTH {
-                gate!(g, ns[k].clone(), a[k].clone());
-            }
-            // cm (CM3 output) is the Merkle leaf, left child iff the position bit is 0.
-            let g = sel(Sel::ChainLeaf);
-            let bit = nxt[BIT].clone();
-            for k in 0..10 {
-                let cur = a[k].clone();
-                b.assert_zero(
-                    g.clone() * (AB::Expr::ONE - bit.clone()) * (ns[k].clone() - cur.clone()),
-                );
-                b.assert_zero(g.clone() * bit.clone() * (ns[10 + k].clone() - cur));
-            }
+            cm_chain(
+                b,
+                sel(Sel::ChainCm2In),
+                sel(Sel::ChainCm3In),
+                sel(Sel::ChainCm4In),
+                true,
+            );
+            cm_chain(
+                b,
+                sel(Sel::ChainCm2In),
+                sel(Sel::ChainCm3In),
+                sel(Sel::ChainCm4In),
+                false,
+            );
+            // cm (R_a after CM5) is the Merkle leaf (below).
+            self.place(b, sel(Sel::ChainLeaf), &nxt, |k| loc[RA + k].clone());
         }
 
         // ------------------------------------------------------------ C5: nf
         if self.on(Group::C5) {
-            // NF1 = [DS_NF, 16, nk, rho[0..2] | 0^12]: nk from the register, rho from R_b.
-            let g = sel(Sel::ChainNf1);
-            for k in 0..8 {
-                gate!(g, ns[2 + k].clone(), loc[RB + k].clone());
-            }
+            // NF1 = [DS_NF, 18, nk | 0^13] (nk from R_b); NF2 = [rho, state[9..24]].
             let g = sel(Sel::Nf1In);
-            for k in 0..2 {
-                gate!(g, s[10 + k].clone(), loc[RB + k].clone());
+            for k in 0..9 {
+                gate!(g, s[2 + k].clone(), loc[RB + k].clone());
             }
-            // NF2 = [rho[2..8], state[6..24]].
             let g = sel(Sel::ChainNf2);
             for k in 0..WIDTH {
-                let x = if k < 6 {
-                    loc[RB + 2 + k].clone()
+                let x = if k < 9 {
+                    loc[RB + k].clone()
                 } else {
                     a[k].clone()
                 };
@@ -402,7 +421,7 @@ impl TxAir {
             }
             for i in 0..n_in {
                 let g = per[layout::sel_nf_out(i)].clone();
-                for k in 0..8 {
+                for k in 0..9 {
                     gate!(g, a[k].clone(), pubv[pv::nf(i) + k].clone());
                 }
             }
@@ -410,28 +429,34 @@ impl TxAir {
 
         // ------------------------------------------------------------ C6: Merkle, dummy
         if self.on(Group::C6) {
-            // H2 input = left ‖ right ‖ 0^4; R[0..10] keeps the left child for the feed-forward.
-            let g = sel(Sel::MerkleIn);
-            for k in 20..WIDTH {
-                b.assert_zero(g.clone() * s[k].clone());
-            }
-            for k in 0..10 {
+            // MD2 (D371, [RISK]): MA = f(left ‖ right[0..11]), MB = f(h1 ‖ right[11..13] ‖
+            // [DS_NODE] ‖ 0^8), f(x) = π(x)[0..13] + x[0..13]; FF = R[0..13] keeps x[0..13].
+            let g = sel(Sel::MaIn);
+            for k in 0..13 {
                 gate!(g, loc[R + k].clone(), s[k].clone());
             }
-            // H2 output = π(in)[0..10] + left, placed by the next level's position bit.
-            let g = sel(Sel::ChainNode);
-            let bit = nxt[BIT].clone();
-            for k in 0..10 {
-                let cur = a[k].clone() + loc[R + k].clone();
-                b.assert_zero(
-                    g.clone() * (AB::Expr::ONE - bit.clone()) * (ns[k].clone() - cur.clone()),
-                );
-                b.assert_zero(g.clone() * bit.clone() * (ns[10 + k].clone() - cur));
+            let g = sel(Sel::MaOut);
+            for k in 0..13 {
+                gate!(g, ns[k].clone(), a[k].clone() + loc[R + k].clone());
             }
+            let g = sel(Sel::MbIn);
+            for k in 0..13 {
+                gate!(g, loc[R + k].clone(), s[k].clone());
+            }
+            for k in 0..2 {
+                gate!(g, s[13 + k].clone(), loc[layout::C2 + k].clone());
+            }
+            gate!(g, s[15].clone(), c(kd_crypto::poseidon::DS_NODE));
+            for k in 16..WIDTH {
+                b.assert_zero(g.clone() * s[k].clone());
+            }
+            self.place(b, sel(Sel::ChainNode), &nxt, |k| {
+                a[k].clone() + loc[R + k].clone()
+            });
             // Root unless dummy.
             let g = sel(Sel::Root);
             let real = AB::Expr::ONE - loc[DM].clone();
-            for k in 0..10 {
+            for k in 0..13 {
                 b.assert_zero(
                     g.clone()
                         * real.clone()
@@ -449,52 +474,58 @@ impl TxAir {
             let d = loc[DM].clone();
             b.assert_zero(d.clone() * (d - AB::Expr::ONE));
             let bit = loc[BIT].clone();
-            b.assert_zero(sel(Sel::MerkleIn) * bit.clone() * (bit - AB::Expr::ONE));
+            b.assert_zero(sel(Sel::MaIn) * bit.clone() * (bit - AB::Expr::ONE));
         }
 
         // ------------------------------------------------------------ C8: rho_out
         if self.on(Group::C8) {
-            // RHO_j = [DS_RHO, 9, nf0, j, 0 | 0^12].
+            // RHO1 = [DS_RHO, 10, nf0 | 0^13], RHO2 = [j, state[1..24]].
             let g = sel(Sel::RhoIn);
-            for k in 0..8 {
+            for k in 0..9 {
                 gate!(g, s[2 + k].clone(), pubv[pv::nf(0) + k].clone());
             }
-            b.assert_zero(g.clone() * s[10].clone() - sel(Sel::JV));
-            b.assert_zero(g.clone() * s[11].clone());
+            let g = sel(Sel::ChainRho);
+            b.assert_zero(g.clone() * ns[0].clone() - sel(Sel::JV));
+            for k in 1..WIDTH {
+                gate!(g, ns[k].clone(), a[k].clone());
+            }
             let g = sel(Sel::SetRho);
-            for k in 0..8 {
+            for k in 0..9 {
                 gate!(g, loc[RB + k].clone(), a[k].clone());
             }
-            // rho_out absorbed by the output commitment (CM2).
-            let g = sel(Sel::ChainCm2Out);
-            for k in 0..8 {
-                gate!(g, ns[2 + k].clone(), loc[RB + k].clone());
+            // rho_out absorbed by the output commitment (CM2, CM3).
+            let g2 = sel(Sel::ChainCm2Out);
+            for k in 0..3 {
+                gate!(g2, ns[8 + k].clone(), loc[RB + k].clone());
+            }
+            let g3 = sel(Sel::ChainCm3Out);
+            for k in 0..6 {
+                gate!(g3, ns[k].clone(), loc[RB + 3 + k].clone());
             }
         }
 
         // ------------------------------------------------------------ C9: cm_out
         if self.on(Group::C9) {
-            // CM1 = [DS_CM, 28, pd_j, v_j[0..2] | 0^12]; pd_j is free.
-            let g = sel(Sel::Cm1Out);
-            for k in 0..2 {
-                gate!(g, s[10 + k].clone(), loc[V + k].clone());
+            // pd_j and rcm are free; v_j from V.
+            let g2 = sel(Sel::ChainCm2Out);
+            for k in 0..4 {
+                gate!(g2, ns[4 + k].clone(), loc[V + k].clone());
             }
-            // CM2 = [v_j[2..4], rho_out, rcm[0..2], state[12..24]]; CM3 = [rcm[2..8], state[6..24]].
-            let g = sel(Sel::ChainCm2Out);
-            for k in 0..2 {
-                gate!(g, ns[k].clone(), loc[V + 2 + k].clone());
-            }
-            for k in RATE..WIDTH {
-                gate!(g, ns[k].clone(), a[k].clone());
-            }
-            let g = sel(Sel::ChainCm3Out);
-            for k in 6..WIDTH {
-                gate!(g, ns[k].clone(), a[k].clone());
-            }
+            cm_chain(
+                b,
+                sel(Sel::ChainCm2Out),
+                sel(Sel::ChainCm3Out),
+                sel(Sel::ChainCm4Out),
+                false,
+            );
             for j in 0..layout::N_OUT {
                 let g = per[layout::sel_cm_out(n_in, j)].clone();
-                for k in 0..10 {
-                    gate!(g, a[k].clone(), pubv[pv::cm_out(n_in, j) + k].clone());
+                for k in 0..13 {
+                    gate!(
+                        g,
+                        loc[RA + k].clone(),
+                        pubv[pv::cm_out(n_in, j) + k].clone()
+                    );
                 }
             }
         }
@@ -548,16 +579,13 @@ impl TxAir {
             }
         }
 
-        if self.on(Group::Slot) {
-            self.eval_slot(b, &loc, &nxt, &per, &pubv);
-        }
-
         // ------------------------------------------------------------ register carries
         if self.on(Group::Regs) {
             let carries = [
-                (Sel::CarryA, RA, 8),
-                (Sel::CarryB, RB, 8),
-                (Sel::CarryFf, R, 10),
+                (Sel::CarryA, RA, 13),
+                (Sel::CarryB, RB, 9),
+                (Sel::CarryFf, R, 13),
+                (Sel::CarryC2, layout::C2, 2),
                 (Sel::CarryV, V, 4),
                 (Sel::CarryDm, DM, 1),
                 (Sel::CarryBit, BIT, 1),
@@ -580,213 +608,35 @@ impl TxAir {
 }
 
 impl TxAir {
-    /// Constraints of the signature slot (layout in [`layout::slot`]).
-    #[allow(clippy::too_many_lines)]
-    fn eval_slot<AB: AirBuilder<F = F>>(
+    /// Places the node `cur` (13 elements) entering a Merkle level by the next row's position
+    /// bit: `bit = 0` ⇒ the left child `next S[0..13]`; `bit = 1` ⇒ the right child, its first
+    /// 11 elements in `next S[13..24]` and the last two in the next row's MD2 carry `C2`.
+    fn place<AB: AirBuilder<F = F>>(
         &self,
         b: &mut AB,
-        loc: &[AB::Expr],
+        g: AB::Expr,
         nxt: &[AB::Expr],
-        per: &[AB::Expr],
-        pubv: &[AB::Expr],
+        cur: impl Fn(usize) -> AB::Expr,
     ) {
-        use crate::hwsig::DS_WLEAF;
-        use layout::slot::*;
-        use layout::{A, AR, S};
-        let sel = |s: Sel| per[s as usize].clone();
-        let one = || AB::Expr::ONE;
-        let s = |k: usize| loc[S + k].clone();
-        let a = |k: usize| loc[A + k].clone();
-        let ns = |k: usize| nxt[S + k].clone();
-        macro_rules! gate {
-            ($g:expr, $x:expr, $y:expr) => {
-                b.assert_zero($g.clone() * ($x - $y))
-            };
+        use layout::{BIT, C2, S};
+        let bit = nxt[BIT].clone();
+        let left = g.clone() * (AB::Expr::ONE - bit.clone());
+        let right = g * bit;
+        for k in 0..13 {
+            b.assert_zero(left.clone() * (nxt[S + k].clone() - cur(k)));
         }
-        let bool_ = |b: &mut AB, g: &AB::Expr, x: AB::Expr| {
-            b.assert_zero(g.clone() * x.clone() * (x - AB::Expr::ONE));
-        };
-
-        // MSG.0 = [DS_SIGMSG, q, ρ, txid, 0^7].
-        let g = sel(Sel::MsgIn);
-        gate!(g, s(0), sel(Sel::SDsV));
-        gate!(g, s(1), loc[Q].clone());
-        for k in 0..crate::hwsig::TXID_ELEMS {
-            gate!(g, s(6 + k), pubv[pv::txid(self.n_in) + k].clone());
+        for k in 0..11 {
+            b.assert_zero(right.clone() * (nxt[S + 13 + k].clone() - cur(k)));
         }
-        for k in 17..WIDTH {
-            b.assert_zero(g.clone() * s(k));
-        }
-        // MSG.4: the digest elements into MU.
-        let g = sel(Sel::MsgOut);
-        for e in 0..MSG_ELEMS {
-            gate!(g, nxt[MU + e].clone(), a(e));
-        }
-        // QB row: q_e bits, q_e ≠ 127, MU ← μ − 2^24·q (the remainders r_e); chain start:
-        // ACCW = [DS_WLEAF, 0^7], CSUM = KC = 0.
-        let g = sel(Sel::QbRow);
-        for e in 0..MSG_ELEMS {
-            let mut q = AB::Expr::ZERO;
-            for j in 0..7 {
-                let x = loc[8 * e + j].clone();
-                bool_(b, &g, x.clone());
-                q += x * AB::Expr::from_u32(1 << j);
-            }
-            gate!(
-                g,
-                (q.clone() - AB::Expr::from_u32(127)) * loc[8 * e + 7].clone(),
-                one()
-            );
-            gate!(
-                g,
-                nxt[MU + e].clone(),
-                loc[MU + e].clone() - q * AB::Expr::from_u32(1 << BITS_PER_ELEM)
-            );
-        }
-        gate!(g, nxt[ACCW].clone(), AB::Expr::from_u32(DS_WLEAF));
-        for k in 1..8 {
-            b.assert_zero(g.clone() * nxt[ACCW + k].clone());
-        }
-        b.assert_zero(g.clone() * nxt[CSUM].clone());
-        b.assert_zero(g.clone() * nxt[KC].clone());
-        // STEP.0 = [DS_WCHAIN, k, x, 0^14].
-        let g = sel(Sel::StepIn);
-        gate!(g, s(0), sel(Sel::SDsV));
-        gate!(g, s(1), loc[KC].clone());
-        for k in 10..WIDTH {
-            b.assert_zero(g.clone() * s(k));
-        }
-        // STEP.4: β boolean; the next chain index; the bits of the current element; checksum.
-        let beta = loc[BETA].clone();
-        let g = sel(Sel::StepOut);
-        bool_(b, &g, beta.clone());
-        gate!(g, nxt[KC].clone(), loc[KC].clone() + one());
-        let rem_in = sel(Sel::ContRem) * loc[REM].clone()
-            + sel(Sel::LoadMu) * loc[MU].clone()
-            + sel(Sel::LoadCs) * loc[CSUM].clone();
-        b.assert_zero(
-            rem_in
-                - sel(Sel::StepOut) * beta.clone()
-                - sel(Sel::RemNext) * nxt[REM].clone() * AB::Expr::TWO,
-        );
-        let g = sel(Sel::LoadMu);
-        for e in 0..MSG_ELEMS - 1 {
-            gate!(g, nxt[MU + e].clone(), loc[MU + e + 1].clone());
-        }
-        gate!(
-            sel(Sel::CsUpd),
-            nxt[CSUM].clone(),
-            loc[CSUM].clone() + one() - beta.clone()
-        );
-        // Chain ends: β = 0 ⇒ end = F(k, x) (β = 1: the end is the signature value itself).
-        let not_beta = one() - beta;
-        let g = sel(Sel::Step1Out) * not_beta.clone();
-        for k in 0..8 {
-            gate!(g, loc[PEND + k].clone(), a(k));
-        }
-        let g = sel(Sel::Step2Out) * not_beta;
-        for k in 0..8 {
-            gate!(g, ns(16 + k), a(k));
-        }
-        // ABS.0 = acc ‖ end_2t ‖ end_2t+1; ABS.4: acc ← out + acc.
-        let g = sel(Sel::AbsIn);
-        for k in 0..8 {
-            gate!(g, s(k), loc[ACCW + k].clone());
-            gate!(g, s(8 + k), loc[PEND + k].clone());
-        }
-        let g = sel(Sel::AbsOut);
-        for k in 0..8 {
-            gate!(g, nxt[ACCW + k].clone(), a(k) + loc[ACCW + k].clone());
-        }
-        // The last chain row: the leaf into path level 0, placed by its bit.
-        let g = sel(Sel::PathLeaf);
-        let nb = nxt[BITP].clone();
-        for k in 0..8 {
-            let leaf = loc[ACCW + k].clone();
-            b.assert_zero(g.clone() * (one() - nb.clone()) * (ns(2 + k) - leaf.clone()));
-            b.assert_zero(g.clone() * nb.clone() * (ns(10 + k) - leaf));
-        }
-        // PATH.0 = [DS_XNODE, l, left, right, 0^6]; LEFT = left; flags.
-        let g = sel(Sel::PathIn);
-        gate!(g, s(0), sel(Sel::SDsV));
-        gate!(g, s(1), sel(Sel::SLevV));
-        for k in 18..WIDTH {
-            b.assert_zero(g.clone() * s(k));
-        }
-        for k in 0..8 {
-            gate!(g, loc[LEFT + k].clone(), s(2 + k));
-        }
-        bool_(b, &g, loc[BITP].clone());
-        bool_(b, &g, loc[PASS].clone());
-        b.assert_zero(g.clone() * loc[PASS].clone() * loc[BITP].clone());
-        let g = sel(Sel::PathInit);
-        b.assert_zero(g.clone() * loc[QACC].clone());
-        b.assert_zero(g.clone() * loc[NPASS].clone());
-        // PATH.4: node = pass ? LEFT : out, placed by the next level's bit (a pass level is
-        // followed by a pass level, whose bit is 0).
-        let pass = loc[PASS].clone();
-        let g = sel(Sel::PathOut);
-        for k in 0..8 {
-            b.assert_zero(g.clone() * (one() - nb.clone() - pass.clone()) * (ns(2 + k) - a(k)));
-            b.assert_zero(g.clone() * nb.clone() * (ns(10 + k) - a(k)));
-            b.assert_zero(g.clone() * pass.clone() * (ns(2 + k) - loc[LEFT + k].clone()));
-        }
-        b.assert_zero(
-            g.clone() * (nxt[QACC].clone() - loc[QACC].clone())
-                - sel(Sel::Pow2V) * loc[BITP].clone(),
-        );
-        gate!(g, nxt[NPASS].clone(), loc[NPASS].clone() + pass.clone());
-        b.assert_zero(g.clone() * pass.clone() * (one() - nxt[PASS].clone()));
-        // Last level: root and h into AUTH; the leaf index matches the path bits.
-        let g = sel(Sel::PathRoot);
-        for k in 0..8 {
-            let out = a(k) + pass.clone() * (loc[LEFT + k].clone() - a(k));
-            gate!(g, ns(2 + k), out);
-        }
-        let h_max = AB::Expr::from_usize(H_MAX);
-        gate!(g, ns(1), h_max - loc[NPASS].clone() - pass);
-        b.assert_zero(
-            g.clone() * (loc[Q].clone() - loc[QACC].clone())
-                - sel(Sel::Pow2VRoot) * loc[BITP].clone(),
-        );
-        // AUTH.0 = [DS_AUTH, h, root, 0^14]; AUTH.4 output into AR.
-        let g = sel(Sel::AuthIn);
-        gate!(g, s(0), sel(Sel::SDsV));
-        for k in 10..WIDTH {
-            b.assert_zero(g.clone() * s(k));
-        }
-        let g = sel(Sel::AuthOut);
-        for k in 0..8 {
-            gate!(g, nxt[AR + k].clone(), a(k));
-        }
-        // Register carries.
-        let carries: [(Sel, usize, usize); 9] = [
-            (Sel::CarryQ, Q, 1),
-            (Sel::CarryMu, MU, MSG_ELEMS),
-            (Sel::CarryRem, REM, 1),
-            (Sel::CarryCs, CSUM, 1),
-            (Sel::CarryKc, KC, 1),
-            (Sel::CarryPend, PEND, 8),
-            (Sel::CarryAccW, ACCW, 8),
-            (Sel::CarryAr, AR, 8),
-            (Sel::CarryPath, LEFT, 8),
-        ];
-        for (s_c, at, len) in carries {
-            let g = sel(s_c);
-            for k in at..at + len {
-                gate!(g, nxt[k].clone(), loc[k].clone());
-            }
-        }
-        let g = sel(Sel::CarryPath);
-        for k in [BITP, PASS, QACC, NPASS] {
-            gate!(g, nxt[k].clone(), loc[k].clone());
+        for k in 0..2 {
+            b.assert_zero(right.clone() * (nxt[C2 + k].clone() - cur(11 + k)));
         }
     }
 }
 
 /// Test hook behind [`TxAir::without_constraint`]: a builder that forwards everything to the
-/// inner builder except one constraint, which it replaces by `0 = 0` (so that every constraint
-/// keeps its index and the constraint count is unchanged).
+/// inner builder except the listed constraints, which it replaces by `0 = 0` (so that every
+/// constraint keeps its index and the constraint count is unchanged).
 #[cfg(test)]
 mod skip_one {
     use p3_air::AirBuilder;
@@ -794,12 +644,12 @@ mod skip_one {
 
     pub(super) struct SkipOne<'a, AB> {
         inner: &'a mut AB,
-        skip: usize,
+        skip: &'a [usize],
         next: usize,
     }
 
     impl<'a, AB> SkipOne<'a, AB> {
-        pub(super) fn new(inner: &'a mut AB, skip: usize) -> Self {
+        pub(super) fn new(inner: &'a mut AB, skip: &'a [usize]) -> Self {
             Self {
                 inner,
                 skip,
@@ -844,7 +694,7 @@ mod skip_one {
         fn assert_zero<I: Into<Self::Expr>>(&mut self, x: I) {
             let idx = self.next;
             self.next += 1;
-            if idx == self.skip {
+            if self.skip.contains(&idx) {
                 self.inner.assert_zero(Self::Expr::ZERO);
             } else {
                 self.inner.assert_zero(x);

@@ -6,7 +6,6 @@
 //! (`vendor/plonky3-recursion/recursion/src/pcs/mmcs.rs`). The transaction side is
 //! `kd-circuit/tests/p3_fixes.rs::transaction_commitments_have_cap_height_zero`.
 
-use kd_circuit::ProofParams;
 use kd_epoch::config::{Challenge, F, NodeParams};
 use kd_epoch::system::ParamSet;
 use p3_commit::Mmcs;
@@ -14,7 +13,7 @@ use p3_field::PrimeCharacteristicRing;
 use p3_matrix::dense::RowMajorMatrix;
 use p3_recursion::profile::HashProfile;
 
-const _: () = assert!(ProofParams::V1.cap_height == 0);
+const _: () = assert!(kd_circuit::q128::PARAMS.cap_height == 0);
 const _: () = assert!(ParamSet::V1.tx.cap_height == 0);
 const _: () = assert!(ParamSet::TEST.tx.cap_height == 0);
 

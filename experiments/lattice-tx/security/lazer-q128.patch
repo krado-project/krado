@@ -1,0 +1,22 @@
+--- a/src/labrados/data.h
++++ b/src/labrados/data.h
+@@ -7,7 +7,7 @@
+ #endif
+ #define QBYTES ((LOGQ+7)/8)
+ #define POLZBYTES ((N/32*LOGQ+15)/16*64)
+-#define LOGDELTA log2(1.00444)
++#define LOGDELTA log2(1.00345) // q128: BKZ beta>=490 -> 0.265*beta >= 129.8 quantum Core-SVP (was 1.00444: beta 342, ~91 bits)
+ #define LIFTS ((128+LOGQ-1)/LOGQ)
+ #define SLACK 2
+ 
+--- a/src/labrados/lnp.h
++++ b/src/labrados/lnp.h
+@@ -23,7 +23,7 @@
+ // with binary error, i.e. root Hermite factor < 1.00444 as assumed by
+ // sis_secure (6 polynomials give ~318, 8 give ~472). The value is also safe
+ // for LOGQ = 32, 36 (smaller q makes the instance harder).
+-#define LNP_MLWE_DIM    7
++#define LNP_MLWE_DIM    9 // q128: dim 7 gives 105.5-bit quantum (estimator, dual_hybrid); see lattice-tx/security
+ // upper bound on rslen, rvlen (size of the stack buffers in lnp_prove)
+ #define LNP_MAXRAND     32
+ 

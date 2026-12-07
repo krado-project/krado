@@ -29,8 +29,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 /// Onion port of the simulated services.
 const ONION_PORT: u16 = 18_485;
 
-fn pd(b: u8) -> [u8; 32] {
-    [b & 0x3f; 32]
+fn pd(b: u8) -> [u8; 52] {
+    [b & 0x3f; 52]
 }
 
 /// A 56-character onion host of letter `c`.
@@ -523,7 +523,7 @@ async fn own_shares_are_originated_in_the_home_zone_only() {
     let cum = |id: &Id| a.pool.share(id).expect("stored").side.cum_difficulty;
     let (cum0, cum1) = (cum(&s0), cum(&s1));
     assert!(cum0 + 1 < cum1);
-    let probe = [0x5a; 32];
+    let probe = [0x5a; 48];
     let n = log.len();
     c.write_frame(
         &PoolMessage::PoolTip {
@@ -538,7 +538,7 @@ async fn own_shares_are_originated_in_the_home_zone_only() {
     assert!(
         log.wait(
             n,
-            |m| matches!(m, PoolMessage::GetShareChain { from, .. } if *from == [0x5a; 32])
+            |m| matches!(m, PoolMessage::GetShareChain { from, .. } if *from == [0x5a; 48])
         )
         .await
         .is_some(),

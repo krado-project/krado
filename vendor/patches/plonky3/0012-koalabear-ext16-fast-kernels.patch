@@ -1,0 +1,376 @@
+Project patch, no upstream counterpart (applies after 0001..0011): fast arithmetic for the
+degree-16 binomial extension `X^16 - 3` of KoalaBear (patch 0010; the challenge field of the
+experimental Q128 profile, `docs/benchmarks/q128.md`). Patch 0010 multiplied and squared through
+p3-field's generic schoolbook `binomial_mul` (256 products, each reduced on its own) and added,
+subtracted and scaled coefficient by coefficient. The new module `p3-monty-31/src/ext16.rs`
+writes each product coefficient as one length-16 dot product,
+`c_k = sum_{j<=k} a_j b_{k-j} + sum_{j>k} a_j (W b_{k+16-j})`, and evaluates all 16 at once as a
+mixed dot product of packed rows: with `buf = [W b, b]`, row `j` is the contiguous window
+`buf[16-j..32-j]` (one AVX-512 vector, two AVX2 or four NEON vectors; without packing 16
+scalar delayed-reduction dot products). `ext_square` is the same product; `ext_add`, `ext_sub`
+and `ext_base_mul` run on the base field's packing. Every Montgomery value of `MontyField31` is
+canonical, so the results are bit-identical to the schoolbook: Q128 proofs, transcripts and keys
+do not change. Degrees 4, 5 and 8 are untouched. Not covered: the packed extension
+`PackedBinomialExtensionField` (p3-field, not vendored) still multiplies through `binomial_mul`.
+Test module `extension_test::test_sedecic_fast_kernels`: mul / square / add / sub / base mul
+against the schoolbook and coefficient-wise reference on edge and 400 seeded random inputs,
+inverses, and the packed extension's lanes against the scalar kernels (run on the default,
+AVX2 and AVX-512 builds).
+
+--- a/p3-koala-bear/src/extension_test.rs
++++ b/p3-koala-bear/src/extension_test.rs
+@@ -343,3 +343,113 @@ mod test_quintic_extension {
+         &super::PACKED_ONES
+     );
+ }
++
++#[cfg(test)]
++mod test_sedecic_fast_kernels {
++    //! krado patch 0012: the packed degree-16 kernels of p3-monty-31 (`ext16`) against p3-field's
++    //! generic schoolbook (`binomial_mul` at degree 16), on edge and random inputs. Every
++    //! `MontyField31` value is canonical, so equal field elements are equal bits.
++    use alloc::vec::Vec;
++
++    use p3_field::extension::{BinomialExtensionField, binomial_mul};
++    use p3_field::{
++        BasedVectorSpace, Field, PackedFieldExtension, PackedValue, PrimeCharacteristicRing,
++        PrimeField32,
++    };
++    use rand::{RngExt, SeedableRng};
++    use rand_xoshiro::Xoroshiro128Plus;
++
++    use crate::KoalaBear;
++
++    type F = KoalaBear;
++    type EF = BinomialExtensionField<F, 16>;
++    type PF = <F as Field>::Packing;
++    type PEF = <EF as p3_field::ExtensionField<F>>::ExtensionPacking;
++
++    fn coeffs(x: &EF) -> [F; 16] {
++        x.as_basis_coefficients_slice().try_into().unwrap()
++    }
++
++    fn ef(c: [F; 16]) -> EF {
++        EF::from_basis_coefficients_slice(&c).unwrap()
++    }
++
++    fn reference_mul(a: &EF, b: &EF) -> EF {
++        let mut r = [F::ZERO; 16];
++        binomial_mul::<F, F, F, 16>(&coeffs(a), &coeffs(b), &mut r, F::from_u32(3));
++        ef(r)
++    }
++
++    /// Edge elements (zero, one, `X^15`, all coefficients `P - 1`, alternating extremes) and
++    /// seeded random ones, some with many zero or `P - 1` coefficients.
++    fn inputs() -> Vec<EF> {
++        let max = F::from_u32(F::ORDER_U32 - 1);
++        let mut v = alloc::vec![
++            EF::ZERO,
++            EF::ONE,
++            ef(core::array::from_fn(|i| if i == 15 { F::ONE } else { F::ZERO })),
++            ef([max; 16]),
++            ef(core::array::from_fn(|i| if i % 2 == 0 { max } else { F::ZERO })),
++            ef(core::array::from_fn(|i| if i % 3 == 0 { max } else { F::ONE })),
++            ef(core::array::from_fn(|i| F::from_u32(F::ORDER_U32 - 1 - i as u32))),
++        ];
++        let mut rng = Xoroshiro128Plus::seed_from_u64(16);
++        for k in 0..400 {
++            let mut c: [F; 16] = core::array::from_fn(|_| rng.random());
++            if k % 4 == 1 {
++                for x in c.iter_mut().filter(|_| rng.random::<bool>()) {
++                    *x = max;
++                }
++            }
++            if k % 4 == 2 {
++                for x in c.iter_mut().filter(|_| rng.random::<bool>()) {
++                    *x = F::ZERO;
++                }
++            }
++            v.push(ef(c));
++        }
++        v
++    }
++
++    #[test]
++    fn mul_square_add_sub_base_mul_match_the_schoolbook() {
++        let xs = inputs();
++        for (i, a) in xs.iter().enumerate() {
++            assert_eq!(a.square(), reference_mul(a, a), "square {i}");
++            let s = coeffs(&xs[(i * 7 + 3) % xs.len()])[i % 16];
++            let scaled = ef(coeffs(a).map(|x| x * s));
++            assert_eq!(*a * s, scaled, "base mul {i}");
++            for (j, b) in xs.iter().enumerate().step_by(5) {
++                assert_eq!(*a * *b, reference_mul(a, b), "mul {i} {j}");
++                let (ca, cb) = (coeffs(a), coeffs(b));
++                let sum = ef(core::array::from_fn(|k| ca[k] + cb[k]));
++                let diff = ef(core::array::from_fn(|k| ca[k] - cb[k]));
++                assert_eq!(*a + *b, sum, "add {i} {j}");
++                assert_eq!(*a - *b, diff, "sub {i} {j}");
++            }
++        }
++    }
++
++    #[test]
++    fn inverse_and_packed_products_agree_with_the_schoolbook() {
++        let xs = inputs();
++        for a in xs.iter().filter(|a| !a.is_zero()) {
++            assert_eq!(reference_mul(a, &a.inverse()), EF::ONE);
++        }
++        // The packed extension multiplies through p3-field's own generic code (not `ext16`);
++        // its lanes must equal the scalar kernels.
++        let w = PF::WIDTH;
++        for (ca, cb) in xs.chunks_exact(w).zip(xs.chunks_exact(w).skip(1)) {
++            let pa = PEF::from_ext_fn(|l| ca[l]);
++            let pb = PEF::from_ext_fn(|l| cb[l]);
++            let prod: Vec<EF> = <PEF as PackedFieldExtension<F, EF>>::to_ext_iter([pa * pb]).collect();
++            let sq: Vec<EF> = <PEF as PackedFieldExtension<F, EF>>::to_ext_iter([pa.square()]).collect();
++            let by_scalar: Vec<EF> = <PEF as PackedFieldExtension<F, EF>>::to_ext_iter([pa * cb[0]]).collect();
++            for l in 0..w {
++                assert_eq!(prod[l], ca[l] * cb[l]);
++                assert_eq!(sq[l], ca[l].square());
++                assert_eq!(by_scalar[l], ca[l] * cb[0]);
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/p3-monty-31/src/ext16.rs
+@@ -0,0 +1,126 @@
++//! krado patch 0012 (degree 16, Q128 profile): fast arithmetic of the binomial extension
++//! `F[X]/(X^16 - W)` on the packing of the base field.
++//!
++//! Patch 0010 added degree 16 through p3-field's generic schoolbook product (256 multiplications,
++//! each with its own Montgomery reduction). The product here writes every output coefficient as
++//! one dot product of length 16,
++//!
++//! ```text
++//!     c_k = sum_{j <= k} a_j * b_{k-j}  +  sum_{j > k} a_j * (W * b_{k+16-j}),
++//! ```
++//!
++//! and computes all 16 coefficients at once: with `buf = [W*b_0, ..., W*b_15, b_0, ..., b_15]`,
++//! lane `k` of row `j` is `buf[16 - j + k]`, so row `j` is the contiguous window
++//! `buf[16 - j..32 - j]` and `c = sum_j a_j * row_j`, a mixed dot product of packed rows with
++//! scalar `a_j` (delayed reduction: one reduction per lane and block of products). On AVX-512
++//! that is one vector, on AVX2 two, on NEON four; without packing it is 16 scalar dot products.
++//!
++//! Every Montgomery-form value of `MontyField31` is canonical (`< P`), so every correct product
++//! has the same bits as the schoolbook reference.
++
++use core::array;
++
++use p3_field::{Algebra, Field, PackedValue, PrimeCharacteristicRing};
++
++use crate::{FieldParameters, MontyField31};
++
++const D: usize = 16;
++
++type Packed<FP> = <MontyField31<FP> as Field>::Packing;
++
++/// The number of packed vectors of one extension element.
++const fn chunks<FP: FieldParameters>() -> usize {
++    let width = <Packed<FP> as PackedValue>::WIDTH;
++    assert!(D % width == 0);
++    D / width
++}
++
++/// `a * b` modulo `X^16 - w`.
++#[inline(always)]
++pub(crate) fn ext16_mul<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    b: &[MontyField31<FP>; D],
++    w: MontyField31<FP>,
++) -> [MontyField31<FP>; D] {
++    let width = <Packed<FP> as PackedValue>::WIDTH;
++    // `buf[0] = w * b_0` is never read (lane k < j of row j reads index 16 - j + k >= 1).
++    let mut buf = [MontyField31::<FP>::ZERO; 2 * D];
++    buf[D..].copy_from_slice(b);
++    for c in 0..chunks::<FP>() {
++        let lanes = c * width..(c + 1) * width;
++        let wb = *Packed::<FP>::from_slice(&b[lanes.clone()]) * w;
++        buf[lanes].copy_from_slice(wb.as_slice());
++    }
++    let mut res = [MontyField31::<FP>::ZERO; D];
++    for c in 0..chunks::<FP>() {
++        let base = D + c * width;
++        let rows: [Packed<FP>; D] =
++            array::from_fn(|j| *Packed::<FP>::from_slice(&buf[base - j..base - j + width]));
++        let r = <Packed<FP> as Algebra<MontyField31<FP>>>::mixed_dot_product::<D>(&rows, a);
++        res[c * width..(c + 1) * width].copy_from_slice(r.as_slice());
++    }
++    res
++}
++
++/// `a^2` modulo `X^16 - w` (the product of `a` with itself).
++#[inline(always)]
++pub(crate) fn ext16_square<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    w: MontyField31<FP>,
++) -> [MontyField31<FP>; D] {
++    ext16_mul(a, a, w)
++}
++
++/// Applies a lane-wise packed operation to two extension elements.
++#[inline(always)]
++fn zip_packed<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    b: &[MontyField31<FP>; D],
++    op: impl Fn(Packed<FP>, Packed<FP>) -> Packed<FP>,
++) -> [MontyField31<FP>; D] {
++    let width = <Packed<FP> as PackedValue>::WIDTH;
++    let mut res = [MontyField31::<FP>::ZERO; D];
++    for c in 0..chunks::<FP>() {
++        let lanes = c * width..(c + 1) * width;
++        let r = op(
++            *Packed::<FP>::from_slice(&a[lanes.clone()]),
++            *Packed::<FP>::from_slice(&b[lanes.clone()]),
++        );
++        res[lanes].copy_from_slice(r.as_slice());
++    }
++    res
++}
++
++/// Coefficient-wise `a + b`.
++#[inline(always)]
++pub(crate) fn ext16_add<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    b: &[MontyField31<FP>; D],
++) -> [MontyField31<FP>; D] {
++    zip_packed(a, b, |x, y| x + y)
++}
++
++/// Coefficient-wise `a - b`.
++#[inline(always)]
++pub(crate) fn ext16_sub<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    b: &[MontyField31<FP>; D],
++) -> [MontyField31<FP>; D] {
++    zip_packed(a, b, |x, y| x - y)
++}
++
++/// `a * s` for a base-field scalar `s`.
++#[inline(always)]
++pub(crate) fn ext16_base_mul<FP: FieldParameters>(
++    a: &[MontyField31<FP>; D],
++    s: MontyField31<FP>,
++) -> [MontyField31<FP>; D] {
++    let width = <Packed<FP> as PackedValue>::WIDTH;
++    let mut res = [MontyField31::<FP>::ZERO; D];
++    for c in 0..chunks::<FP>() {
++        let lanes = c * width..(c + 1) * width;
++        let r = *Packed::<FP>::from_slice(&a[lanes.clone()]) * s;
++        res[lanes].copy_from_slice(r.as_slice());
++    }
++    res
++}
+--- a/p3-monty-31/src/extension.rs
++++ b/p3-monty-31/src/extension.rs
+@@ -7,6 +7,7 @@ use p3_field::{
+     PrimeCharacteristicRing, TwoAdicField, field_to_array, packed_mod_add, packed_mod_sub,
+ };
+ 
++use crate::ext16::{ext16_add, ext16_base_mul, ext16_mul, ext16_square, ext16_sub};
+ use crate::utils::{add, sub};
+ use crate::{
+     BinomialExtensionData, FieldParameters, MontyField31, TrinomialQuinticData, TwoAdicData,
+@@ -33,15 +34,13 @@ where
+             5 => quintic_mul_packed(a, b, res),
+             8 => octic_mul_packed(a, b, res),
+             16 => {
+-                // krado patch 0010 (degree 16, Q128 profile): the generic schoolbook product of
+-                // `p3_field`, which accumulates into `res`.
+-                *res = [Self::ZERO; WIDTH];
+-                p3_field::extension::binomial_mul::<Self, Self, Self, WIDTH>(
+-                    a,
+-                    b,
+-                    res,
++                // krado patch 0012 (degree 16, Q128 profile): packed rows, one delayed-reduction
++                // dot product per coefficient (`ext16`; patch 0010 ran p3-field's schoolbook).
++                res.copy_from_slice(&ext16_mul(
++                    as16(a),
++                    as16(b),
+                     <Self as BinomiallyExtendable<WIDTH>>::W,
+-                );
++                ));
+             }
+             _ => panic!("Unsupported binomial extension degree: {}", WIDTH),
+         }
+@@ -50,8 +49,9 @@ where
+     #[inline(always)]
+     fn ext_add(a: &[Self; WIDTH], b: &[Self; WIDTH]) -> [Self; WIDTH] {
+         if WIDTH == 16 {
+-            // krado patch 0010: `packed_mod_add` has no 16-wide path on AVX2 / AVX-512 / NEON.
+-            return core::array::from_fn(|i| a[i] + b[i]);
++            // krado patch 0010: `packed_mod_add` has no 16-wide path on AVX2 / AVX-512 / NEON;
++            // krado patch 0012: add on the base field's packing.
++            return from16(ext16_add(as16(a), as16(b)));
+         }
+         let mut res = [Self::ZERO; WIDTH];
+         unsafe {
+@@ -68,8 +68,9 @@ where
+     #[inline(always)]
+     fn ext_sub(a: &[Self; WIDTH], b: &[Self; WIDTH]) -> [Self; WIDTH] {
+         if WIDTH == 16 {
+-            // krado patch 0010: `packed_mod_sub` has no 16-wide path on AVX2 / AVX-512 / NEON.
+-            return core::array::from_fn(|i| a[i] - b[i]);
++            // krado patch 0010: `packed_mod_sub` has no 16-wide path on AVX2 / AVX-512 / NEON;
++            // krado patch 0012: subtract on the base field's packing.
++            return from16(ext16_sub(as16(a), as16(b)));
+         }
+         let mut res = [Self::ZERO; WIDTH];
+         unsafe {
+@@ -85,6 +86,10 @@ where
+ 
+     #[inline(always)]
+     fn ext_base_mul(lhs: [Self; WIDTH], rhs: Self) -> [Self; WIDTH] {
++        if WIDTH == 16 {
++            // krado patch 0012: multiply on the base field's packing.
++            return from16(ext16_base_mul(as16(&lhs), rhs));
++        }
+         let mut res = [Self::ZERO; WIDTH];
+         base_mul_packed(lhs, rhs, &mut res);
+         res
+@@ -93,13 +98,32 @@ where
+     #[inline(always)]
+     fn ext_square(a: &[Self; WIDTH], res: &mut [Self; WIDTH]) {
+         if WIDTH == 16 {
+-            // krado patch 0010: `binomial_square` falls back to the accumulating `binomial_mul`.
+-            *res = [Self::ZERO; WIDTH];
++            // krado patch 0012: the packed-row product of `ext16` (patch 0010 zeroed `res` for
++            // `binomial_square`'s accumulating fallback).
++            res.copy_from_slice(&ext16_square(
++                as16(a),
++                <Self as BinomiallyExtendable<WIDTH>>::W,
++            ));
++            return;
+         }
+         binomial_square::<Self, Self, WIDTH>(a, res, <Self as BinomiallyExtendable<WIDTH>>::W);
+     }
+ }
+ 
++/// krado patch 0012: views a degree-`WIDTH` coefficient array as degree 16 (`WIDTH == 16`).
++#[inline(always)]
++fn as16<T, const WIDTH: usize>(a: &[T; WIDTH]) -> &[T; 16] {
++    a[..].try_into().unwrap()
++}
++
++/// krado patch 0012: a degree-16 coefficient array as degree `WIDTH` (`WIDTH == 16`).
++#[inline(always)]
++fn from16<T: Copy + Default, const WIDTH: usize>(a: [T; 16]) -> [T; WIDTH] {
++    let mut res = [T::default(); WIDTH];
++    res.copy_from_slice(&a);
++    res
++}
++
+ impl<const WIDTH: usize, FP> BinomiallyExtendable<WIDTH> for MontyField31<FP>
+ where
+     FP: BinomialExtensionData<WIDTH> + FieldParameters,
+--- a/p3-monty-31/src/lib.rs
++++ b/p3-monty-31/src/lib.rs
+@@ -4,6 +4,7 @@ extern crate alloc;
+ 
+ mod data_traits;
+ pub mod dft;
++mod ext16;
+ mod extension;
+ mod mds;
+ mod monty_31;

@@ -8,10 +8,10 @@ use kd_crypto::merkle::{leaf, merkle_root};
 
 use crate::params::{SIDE_TAG, tagged_hash};
 
-/// A 32-byte id (share id = main `block_id`).
-pub type Id = [u8; 32];
-/// A payment destination.
-pub type Pd = [u8; 32];
+/// A 48-byte id (share id = main `block_id`, D340).
+pub type Id = [u8; kd_core::field::ID_BYTES];
+/// A payment destination (a wide digest, 52 bytes, D338, D369).
+pub type Pd = [u8; kd_core::field::WIDE_BYTES];
 
 /// `SideData` version.
 pub const SIDE_VERSION: u8 = 1;
@@ -33,7 +33,7 @@ pub const EXTRA_LEN: usize = 34;
 /// The side data of a share (06 §6.12.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SideData {
-    /// Parent share id (`0^32` for the first share).
+    /// Parent share id (`0^48` for the first share).
     pub parent: Id,
     /// Uncle ids, strictly ascending.
     pub uncles: Vec<Id>,
@@ -96,12 +96,12 @@ impl SideData {
         let side_height = r.varint_max("side height", MAX_SIDE_HEIGHT)?;
         let difficulty = r.varint_u128()?;
         let cum_difficulty = r.varint_u128()?;
-        let pd = r.canonical::<32>()?;
+        let pd = r.canonical::<{ kd_core::field::WIDE_BYTES }>()?;
         let salt = r.array()?;
         if difficulty == 0 || cum_difficulty < difficulty {
             return Err(DecodeError::Invalid("side data difficulty"));
         }
-        if (parent == [0; 32]) != (side_height == 0) {
+        if (parent == [0; kd_core::field::ID_BYTES]) != (side_height == 0) {
             return Err(DecodeError::Invalid("first share"));
         }
         if side_height == 0 && !uncles.is_empty() {
@@ -208,7 +208,7 @@ impl Share {
     }
 
     /// `tx_root` of the coinbase and the txids (05 §5.2).
-    pub fn tx_root(&self) -> [u8; 32] {
+    pub fn tx_root(&self) -> Id {
         tx_root(&self.coinbase, &self.txids)
     }
 
@@ -233,7 +233,7 @@ impl Share {
 }
 
 /// `tx_root = root([leaf(SHA3("krado/v1/coinbase" ‖ coinbase)), leaf(txid_1), …])`.
-pub fn tx_root(coinbase: &Coinbase, txids: &[Id]) -> [u8; 32] {
+pub fn tx_root(coinbase: &Coinbase, txids: &[Id]) -> Id {
     let mut leaves = Vec::with_capacity(txids.len() + 1);
     leaves.push(leaf(&sha3_labeled(Sha3Label::Coinbase, &coinbase.encode())));
     leaves.extend(txids.iter().map(|t| leaf(t)));
@@ -247,12 +247,12 @@ mod tests {
 
     pub(crate) fn side() -> SideData {
         SideData {
-            parent: [1; 32],
-            uncles: vec![[2; 32], [3; 32]],
+            parent: [1; 48],
+            uncles: vec![[2; 48], [3; 48]],
             side_height: 5,
             difficulty: 1000,
             cum_difficulty: 7000,
-            pd: [4; 32],
+            pd: [4; 52],
             salt: [5; 16],
         }
     }
@@ -262,12 +262,12 @@ mod tests {
         let s = side();
         let b = s.encode();
         assert_eq!(SideData::decode(&b), Ok(s.clone()));
-        assert_eq!(b.len(), 1 + 32 + 1 + 64 + 1 + 2 + 2 + 32 + 16);
+        assert_eq!(b.len(), 1 + 48 + 1 + 96 + 1 + 2 + 2 + 52 + 16);
         // Uncles out of order / duplicate.
         let mut bad = s.clone();
-        bad.uncles = vec![[3; 32], [2; 32]];
+        bad.uncles = vec![[3; 48], [2; 48]];
         assert!(SideData::decode(&bad.encode()).is_err());
-        bad.uncles = vec![[2; 32], [2; 32]];
+        bad.uncles = vec![[2; 48], [2; 48]];
         assert!(SideData::decode(&bad.encode()).is_err());
         // Zero difficulty, cum below difficulty.
         let mut bad = s.clone();
@@ -278,11 +278,11 @@ mod tests {
         assert!(SideData::decode(&bad.encode()).is_err());
         // Non-canonical pd.
         let mut bad = s.clone();
-        bad.pd = [0xff; 32];
+        bad.pd = [0xff; 52];
         assert!(SideData::decode(&bad.encode()).is_err());
         // First share rules.
         let mut first = s.clone();
-        first.parent = [0; 32];
+        first.parent = [0; 48];
         first.side_height = 0;
         assert!(SideData::decode(&first.encode()).is_err(), "uncles");
         first.uncles.clear();
@@ -309,11 +309,11 @@ mod tests {
         let header = Header {
             height: 3,
             timestamp: 1_800_000_000,
-            prev_id: [7; 32],
-            tx_root: [0; 32],
-            witness_root: [0; 32],
-            state_root: [0; 48],
-            epoch_root: [0; 32],
+            prev_id: [7; 48],
+            tx_root: [0; 48],
+            witness_root: [0; 48],
+            state_root: [0; 52],
+            epoch_root: [0; 48],
             weight: 1,
             fees: 0,
             generated: 0,
@@ -323,7 +323,7 @@ mod tests {
         let coinbase = Coinbase {
             height: 3,
             outputs: vec![CoinbaseOutput {
-                pd: [4; 32],
+                pd: [4; 52],
                 value: 5,
             }],
             claims: vec![],
@@ -332,7 +332,7 @@ mod tests {
         let share = Share {
             header,
             coinbase,
-            txids: vec![[8; 32]],
+            txids: vec![[8; 48]],
             side: s,
         };
         let b = share.encode();

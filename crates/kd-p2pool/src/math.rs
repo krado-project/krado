@@ -350,7 +350,7 @@ mod tests {
     }
 
     fn id(h: u64, branch: u8) -> Id {
-        let mut i = [branch; 32];
+        let mut i = [branch; 48];
         i[..8].copy_from_slice(&h.to_le_bytes());
         i
     }
@@ -365,11 +365,11 @@ mod tests {
                 id(h, 0),
                 Node {
                     id: id(h, 0),
-                    parent: if h == 0 { [0; 32] } else { id(h - 1, 0) },
+                    parent: if h == 0 { [0; 48] } else { id(h - 1, 0) },
                     side_height: h,
                     difficulty: d,
                     cum_difficulty: cum,
-                    pd: [u8::try_from(h % 3).unwrap_or(0) + 1; 32],
+                    pd: [u8::try_from(h % 3).unwrap_or(0) + 1; 52],
                     uncles: vec![],
                     timestamp: 1_000 + 30 * h,
                     main_height: h / 4,
@@ -446,7 +446,7 @@ mod tests {
             side_height: 7,
             difficulty: 100,
             cum_difficulty: 0,
-            pd: [9; 32],
+            pd: [9; 52],
             uncles: vec![],
             timestamp: 0,
             main_height: 0,
@@ -458,18 +458,18 @@ mod tests {
             side_height: 10,
             difficulty: 100,
             cum_difficulty: 0,
-            pd: [8; 32],
+            pd: [8; 52],
             uncles: vec![u.id],
             timestamp: 0,
             main_height: 0,
         };
         check_uncles(&g, g.get(&id(9, 0)), 10, &s.uncles, &p).expect("eligible");
         let w = window(&g, &s, U256::MAX, &p).expect("window");
-        assert_eq!(w[0], ([9; 32], U256::from(90u8)));
-        assert_eq!(w[1], ([8; 32], U256::from(110u8)));
+        assert_eq!(w[0], ([9; 52], U256::from(90u8)));
+        assert_eq!(w[1], ([8; 52], U256::from(110u8)));
         // A limit the uncle would cross: skipped together with its penalty.
         let w = window(&g, &s, U256::from(50u8), &p).expect("window");
-        assert_eq!(w, vec![([8; 32], U256::from(100u8))]);
+        assert_eq!(w, vec![([8; 52], U256::from(100u8))]);
         // Not eligible: too deep, an ancestor, wrong parent, already included.
         assert_eq!(
             check_uncles(&g, g.get(&id(9, 0)), 10, &[id(6, 0)], &p),
@@ -495,8 +495,8 @@ mod tests {
             Err(UncleError::Included)
         );
         assert_eq!(
-            check_uncles(&g, g.get(&id(9, 0)), 10, &[[0xee; 32]], &p),
-            Err(UncleError::Missing(Missing([0xee; 32])))
+            check_uncles(&g, g.get(&id(9, 0)), 10, &[[0xee; 48]], &p),
+            Err(UncleError::Missing(Missing([0xee; 48])))
         );
     }
 

@@ -1,0 +1,291 @@
+krado patch (experimental Q128 proof profile): the degree-16 binomial extension of KoalaBear.
+
+Plonky3 0.9.0-rc.2 has KoalaBear extensions of degrees 4 and 8 (binomial, `X^d - 3`) and 5
+(trinomial `X^5 + X^2 - 1`). The Q128 profile needs a challenge field of degree >= 10; the
+smallest constructible binomial degree is 16: `X^16 - 3` is irreducible (3 is a quadratic
+non-residue and p = 1 mod 4), |K| = p^16 ~ 2^495.8. `p3-koala-bear`: `impl
+BinomialExtensionData<16> for KoalaBearParameters` with W = 3, DTH_ROOT = 3^((p-1)/16),
+EXT_GENERATOR = X + 10, EXT_TWO_ADICITY = 28 and the two-adic generators 3^63 X^8, 3^31 X^12,
+3^15 X^14, 3^7 X^15 (X^127 and its squares, upstream's construction for degrees 4 and 8); every
+constant is re-derived by `refimpl/field_ext16/check_ext16.py`, which reproduces upstream's
+degree-4 and degree-8 constants with the same derivation. `p3-monty-31` dispatched on the degree
+and panicked on 16: `ext_mul` now runs p3-field's generic schoolbook `binomial_mul` on a zeroed
+result (its generic branch accumulates), `ext_square` zeroes the result for the same reason
+(`binomial_square` falls back to `binomial_mul`), `ext_add` / `ext_sub` add coefficient-wise
+(p3-field's `packed_mod_add` / `packed_mod_sub` have no 16-wide path on AVX2, AVX-512 or NEON)
+and `base_mul_packed` (AVX2, AVX-512, NEON) multiplies coefficient-wise as the `no_packing`
+backend does. Every existing arm (degrees 1, 4, 5, 8) is byte-identical, so the consensus
+profile V1 (quintic) computes and proves exactly as before. Also restores the path-only
+dev-dependencies `cargo publish` strips from `p3-koala-bear` (as exact `=0.9.0-rc.2` registry
+versions, as `0001-dev-dependencies-for-vendored-tests.patch`), so the crate's tests build in the
+vendored copy. Test module `extension_test::test_sedecic_extension`: upstream's field,
+extension, two-adic, Frobenius, display and packed-extension test macros (as the octic module)
+with the complete factorization of p^16 - 1, and the squaring chain of the two-adic generators.
+
+--- a/p3-koala-bear/Cargo.toml
++++ b/p3-koala-bear/Cargo.toml
+@@ -77,6 +77,15 @@
+ version = "0.5.1"
+ default-features = false
+ 
++[dev-dependencies.p3-dft]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-field-testing]
++version = "=0.9.0-rc.2"
++
++[dev-dependencies.p3-util]
++version = "=0.9.0-rc.2"
++
+ [dev-dependencies.proptest]
+ version = "1.11"
+ features = ["std"]
+--- a/p3-koala-bear/src/extension_test.rs
++++ b/p3-koala-bear/src/extension_test.rs
+@@ -158,6 +158,122 @@
+ }
+ 
+ #[cfg(test)]
++mod test_sedecic_extension {
++    // krado patch 0010: the degree-16 binomial extension `X^16 - 3`.
++    use alloc::format;
++
++    use num_bigint::BigUint;
++    use p3_field::extension::BinomialExtensionField;
++    use p3_field::{BasedVectorSpace, ExtensionField, PrimeCharacteristicRing};
++    use p3_field_testing::{
++        test_extension_field, test_field, test_frobenius, test_packed_extension_field,
++        test_two_adic_extension_field,
++    };
++
++    use crate::KoalaBear;
++
++    type F = KoalaBear;
++    type EF = BinomialExtensionField<F, 16>;
++
++    // MontyField31's have no redundant representations.
++    const ZEROS: [EF; 1] = [EF::ZERO];
++    const ONES: [EF; 1] = [EF::ONE];
++
++    // Get the prime factorization of the order of the multiplicative group.
++    // i.e. the prime factorization of p^16 - 1 (refimpl/field_ext16/check_ext16.py).
++    fn multiplicative_group_prime_factorization() -> [(BigUint, u32); 15] {
++        [
++            (BigUint::from(2u8), 28),
++            (BigUint::from(3u8), 1),
++            (BigUint::from(5u8), 1),
++            (BigUint::from(17u8), 2),
++            (BigUint::from(127u8), 1),
++            (BigUint::from(137u8), 1),
++            (BigUint::from(283u16), 1),
++            (BigUint::from(5281u16), 1),
++            (BigUint::from(761681u32), 1),
++            (BigUint::from(1254833u32), 1),
++            (BigUint::from(89885885136577u64), 1),
++            (BigUint::from(460186587576481u64), 1),
++            (BigUint::from(453990990362758349u64), 1),
++            (BigUint::from(260283155268050089696848485460377u128), 1),
++            (BigUint::from(1276568709702237658813941757620152753u128), 1),
++        ]
++    }
++
++    test_field!(
++        super::EF,
++        &super::ZEROS,
++        &super::ONES,
++        &super::multiplicative_group_prime_factorization()
++    );
++    test_extension_field!(super::F, super::EF);
++    test_two_adic_extension_field!(super::F, super::EF);
++    test_frobenius!(super::F, super::EF);
++
++    #[test]
++    fn display() {
++        assert_eq!(format!("{}", EF::ZERO), "0");
++        assert_eq!(format!("{}", EF::ONE), "1");
++        assert_eq!(format!("{}", EF::TWO), "2");
++
++        assert_eq!(
++            format!(
++                "{}",
++                EF::from_basis_coefficients_slice(&[
++                    F::TWO,
++                    F::ONE,
++                    F::ZERO,
++                    F::TWO,
++                    F::ZERO,
++                    F::TWO,
++                    F::TWO,
++                    F::ZERO,
++                    F::ZERO,
++                    F::ZERO,
++                    F::ONE,
++                    F::ZERO,
++                    F::ZERO,
++                    F::ZERO,
++                    F::ZERO,
++                    F::TWO
++                ])
++                .unwrap()
++            ),
++            "2 + X + 2 X^3 + 2 X^5 + 2 X^6 + X^10 + 2 X^15"
++        );
++    }
++
++    #[test]
++    fn two_adic_generators_square_down_to_the_base_field() {
++        // X^127 = 3^7 X^15 generates the 2^28-th roots of unity; its 16th power is 3^127, the
++        // base field's 2^24-th root.
++        let x = EF::from_basis_coefficients_fn(|i| if i == 1 { F::ONE } else { F::ZERO });
++        let mut g = x.exp_u64(127);
++        for bits in (24..=28).rev() {
++            assert_eq!(
++                g,
++                <EF as p3_field::TwoAdicField>::two_adic_generator(bits),
++                "bits {bits}"
++            );
++            g = g.square();
++        }
++    }
++
++    type Pef = <EF as ExtensionField<F>>::ExtensionPacking;
++    const PACKED_ZEROS: [Pef; 1] = [Pef::ZERO];
++    const PACKED_ONES: [Pef; 1] = [Pef::ONE];
++    test_packed_extension_field!(
++        super::F,
++        super::EF,
++        super::Pef,
++        &super::PACKED_ZEROS,
++        &super::PACKED_ONES
++    );
++    p3_field_testing::test_packed_binomial_extension_division!(F, 16);
++}
++
++#[cfg(test)]
+ mod test_quintic_extension {
+     use alloc::format;
+ 
+--- a/p3-koala-bear/src/koala_bear.rs
++++ b/p3-koala-bear/src/koala_bear.rs
+@@ -128,6 +128,30 @@
+     }
+ }
+ 
++// krado patch 0010: the degree-16 binomial extension `X^16 - 3` (Q128 proof profile). Constants
++// re-derived by `refimpl/field_ext16/check_ext16.py`.
++impl BinomialExtensionData<16> for KoalaBearParameters {
++    const W: KoalaBear = KoalaBear::new(3);
++    const DTH_ROOT: KoalaBear = KoalaBear::new(148625052);
++    const EXT_GENERATOR: [KoalaBear; 16] =
++        KoalaBear::new_array([10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
++    const EXT_TWO_ADICITY: usize = 28;
++
++    type ArrayLike = [[KoalaBear; 16]; 4];
++
++    const TWO_ADIC_EXTENSION_GENERATORS: Self::ArrayLike = KoalaBear::new_2d_array([
++        [0, 0, 0, 0, 0, 0, 0, 0, 1759267465, 0, 0, 0, 0, 0, 0, 0],
++        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 777715144, 0, 0, 0],
++        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14348907, 0],
++        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2187],
++    ]);
++
++    #[inline(always)]
++    fn mul_w<A: Algebra<MontyField31<Self>>>(a: A) -> A {
++        a.double() + a
++    }
++}
++
+ impl TrinomialQuinticData for KoalaBearParameters {
+     const EXT_GENERATOR: [KoalaBear; 5] = KoalaBear::new_array([2, 1, 0, 0, 0]);
+ 
+--- a/p3-monty-31/src/aarch64_neon/packing.rs
++++ b/p3-monty-31/src/aarch64_neon/packing.rs
+@@ -1507,6 +1507,10 @@
+             res[..4].copy_from_slice(&out_lo.0);
+             res[4..].copy_from_slice(&out_hi.0);
+         }
++        16 => {
++            // krado patch 0010 (degree 16, Q128 profile): scalar, as in `no_packing`.
++            res.iter_mut().zip(a.iter()).for_each(|(r, a)| *r = *a * b);
++        }
+         _ => panic!("Unsupported binomial extension degree: {}", WIDTH),
+     }
+ }
+--- a/p3-monty-31/src/extension.rs
++++ b/p3-monty-31/src/extension.rs
+@@ -32,12 +32,27 @@
+             4 => quartic_mul_packed(a, b, res),
+             5 => quintic_mul_packed(a, b, res),
+             8 => octic_mul_packed(a, b, res),
++            16 => {
++                // krado patch 0010 (degree 16, Q128 profile): the generic schoolbook product of
++                // `p3_field`, which accumulates into `res`.
++                *res = [Self::ZERO; WIDTH];
++                p3_field::extension::binomial_mul::<Self, Self, Self, WIDTH>(
++                    a,
++                    b,
++                    res,
++                    <Self as BinomiallyExtendable<WIDTH>>::W,
++                );
++            }
+             _ => panic!("Unsupported binomial extension degree: {}", WIDTH),
+         }
+     }
+ 
+     #[inline(always)]
+     fn ext_add(a: &[Self; WIDTH], b: &[Self; WIDTH]) -> [Self; WIDTH] {
++        if WIDTH == 16 {
++            // krado patch 0010: `packed_mod_add` has no 16-wide path on AVX2 / AVX-512 / NEON.
++            return core::array::from_fn(|i| a[i] + b[i]);
++        }
+         let mut res = [Self::ZERO; WIDTH];
+         unsafe {
+             // Safe as Self is repr(transparent) and stores a single u32.
+@@ -52,6 +67,10 @@
+ 
+     #[inline(always)]
+     fn ext_sub(a: &[Self; WIDTH], b: &[Self; WIDTH]) -> [Self; WIDTH] {
++        if WIDTH == 16 {
++            // krado patch 0010: `packed_mod_sub` has no 16-wide path on AVX2 / AVX-512 / NEON.
++            return core::array::from_fn(|i| a[i] - b[i]);
++        }
+         let mut res = [Self::ZERO; WIDTH];
+         unsafe {
+             // Safe as Self is repr(transparent) and stores a single u32.
+@@ -73,6 +92,10 @@
+ 
+     #[inline(always)]
+     fn ext_square(a: &[Self; WIDTH], res: &mut [Self; WIDTH]) {
++        if WIDTH == 16 {
++            // krado patch 0010: `binomial_square` falls back to the accumulating `binomial_mul`.
++            *res = [Self::ZERO; WIDTH];
++        }
+         binomial_square::<Self, Self, WIDTH>(a, res, <Self as BinomiallyExtendable<WIDTH>>::W);
+     }
+ }
+--- a/p3-monty-31/src/x86_64_avx2/packing.rs
++++ b/p3-monty-31/src/x86_64_avx2/packing.rs
+@@ -1644,6 +1644,10 @@
+ 
+             res.copy_from_slice(&out.0);
+         }
++        16 => {
++            // krado patch 0010 (degree 16, Q128 profile): scalar, as in `no_packing`.
++            res.iter_mut().zip(a.iter()).for_each(|(r, a)| *r = *a * b);
++        }
+         _ => panic!("Unsupported binomial extension degree: {}", WIDTH),
+     }
+ }
+--- a/p3-monty-31/src/x86_64_avx512/packing.rs
++++ b/p3-monty-31/src/x86_64_avx512/packing.rs
+@@ -1973,6 +1973,10 @@
+ 
+             res.copy_from_slice(&out);
+         }
++        16 => {
++            // krado patch 0010 (degree 16, Q128 profile): scalar, as in `no_packing`.
++            res.iter_mut().zip(a.iter()).for_each(|(r, a)| *r = *a * b);
++        }
+         _ => panic!("Unsupported binomial extension degree: {}", WIDTH),
+     }
+ }

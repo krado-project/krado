@@ -16,7 +16,7 @@ use super::chain::{C, Chain, POW};
 /// and the first-contact ciphertexts.
 pub fn tx_len(shape: Shape, fc: [bool; 2]) -> usize {
     3 + DIGEST_BYTES * shape.inputs()
-        + 2 * (40 + 8 + 8)
+        + 2 * (kd_core::field::WIDE_BYTES + 8 + 8)
         + KEM_CT_BYTES * fc.iter().filter(|&&b| b).count()
 }
 
@@ -66,7 +66,7 @@ pub fn check_epoch(chain: &Chain, data: &EpochData) {
     // P_E against A_E of the chain.
     let p_e = record_root(&C, p, e, |h| data.records.get(&h).map(Record::digest)).expect("P_E");
     let prev = if e == 0 {
-        [0; 48]
+        [0; kd_core::field::PROOF_DIGEST_BYTES]
     } else {
         econ.epoch_commitment(e - 1).expect("A_{E-1}").1
     };
@@ -176,7 +176,7 @@ pub fn check_epoch(chain: &Chain, data: &EpochData) {
             .iter()
             .map(|o| {
                 assert!(o.1 >= p.min_coinbase_output);
-                32 + varint_len(o.1) as u64
+                kd_core::field::WIDE_BYTES as u64 + varint_len(o.1) as u64
             })
             .sum();
         let perm =

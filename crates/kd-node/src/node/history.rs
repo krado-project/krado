@@ -54,9 +54,9 @@ impl NativeRejection {
 
     fn decode(bytes: &[u8]) -> Option<Self> {
         Some(Self {
-            base: Base::decode(bytes.get(..48)?)?,
-            height: u64::from_le_bytes(bytes.get(48..56)?.try_into().ok()?),
-            id: bytes.get(56..)?.try_into().ok()?,
+            base: Base::decode(bytes.get(..Base::LEN)?)?,
+            height: u64::from_le_bytes(bytes.get(Base::LEN..Base::LEN + 8)?.try_into().ok()?),
+            id: bytes.get(Base::LEN + 8..)?.try_into().ok()?,
         })
     }
 
@@ -869,7 +869,7 @@ mod cold_failure_tests {
         for _ in 0..height {
             let timestamp = node.state.tip().timestamp + 120;
             let (header, body, witnesses) = node
-                .block_template([1; 32], timestamp, vec![1])
+                .block_template([1; 52], timestamp, vec![1])
                 .expect("template");
             node.submit_block(header, body, witnesses).expect("block");
         }

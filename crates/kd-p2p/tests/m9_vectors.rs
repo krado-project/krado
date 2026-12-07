@@ -20,13 +20,15 @@ use kd_consensus::params::Params;
 use kd_consensus::state::genesis_block;
 use kd_core::field::P;
 use kd_core::types::{
-    BlockBody, Coinbase, CoinbaseOutput, EpochProof, Header, KEM_CT_BYTES, Output, Proof, Shape,
-    Tx, Witness, digest_cmp,
+    BlockBody, Coinbase, CoinbaseOutput, EpochProof, Header, KEM_CT_BYTES, MAX_EPOCH_PROOF_BYTES,
+    Output, Proof, Shape, Tx, Witness, digest_cmp,
 };
+use kd_core::wire;
 use kd_crypto::kdf;
 use kd_p2p::handshake::{AnonAddress, Hello, PROTOCOL_VERSION, Services};
 use kd_p2p::message::{
-    BlockData, CompactBlock, EpochProofInv, Message, PeerAddr, TxInv, TxWithWitness, short_id,
+    BlockData, CompactBlock, DecodeError, EpochProofInv, Message, PeerAddr, TxInv, TxWithWitness,
+    short_id,
 };
 use kd_p2p::snapshot::{
     ChunkRootAccumulator, NfLeaf, QUEUE_LISTS, Sigma, SnapshotChunk, SnapshotManifest,
@@ -49,6 +51,11 @@ fn arr32(label: &str, tag: u32) -> [u8; 32] {
     rand_bytes(label, tag, 32).try_into().unwrap()
 }
 
+/// A 48-byte chain id (D340).
+fn id48(label: &str, tag: u32) -> [u8; 48] {
+    rand_bytes(label, tag, 48).try_into().unwrap()
+}
+
 fn canon<const N: usize>(label: &str, tag: u32) -> [u8; N] {
     let v: Vec<u8> = kdf::kdf_field(
         "test-vector",
@@ -67,11 +74,11 @@ fn header(tag: u32) -> Header {
     Header {
         height: 1000 + u64::from(tag),
         timestamp: 1_800_000_000 + u64::from(tag) * 120,
-        prev_id: arr32("p2p-prev", tag),
-        tx_root: arr32("p2p-txr", tag),
-        witness_root: arr32("p2p-wr", tag),
+        prev_id: id48("p2p-prev", tag),
+        tx_root: id48("p2p-txr", tag),
+        witness_root: id48("p2p-wr", tag),
         state_root: canon("p2p-sr", tag),
-        epoch_root: arr32("p2p-er", tag),
+        epoch_root: id48("p2p-er", tag),
         weight: 4_000_000 + u64::from(tag),
         fees: 1_000_000 * u128::from(tag),
         generated: (1u128 << 60) + u128::from(tag),
@@ -151,7 +158,7 @@ fn sigma(tag: u32, note_count: u64, nf_count: u64) -> Sigma {
     .unwrap()
 }
 
-fn queue(tag: u32) -> [Vec<[u8; 40]>; QUEUE_LISTS] {
+fn queue(tag: u32) -> [Vec<[u8; 52]>; QUEUE_LISTS] {
     std::array::from_fn(|i| {
         (0..(i as u32 + tag) % 3)
             .map(|k| canon("snap-cm", tag * 1000 + i as u32 * 10 + k))
@@ -393,22 +400,22 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "GetHeaders",
             Message::GetHeaders {
-                locator: vec![arr32("loc", 0), arr32("loc", 1), arr32("loc", 2)],
-                stop: [0; 32],
+                locator: vec![id48("loc", 0), id48("loc", 1), id48("loc", 2)],
+                stop: [0; 48],
             },
         ),
         (
             "GetHeaders empty locator",
             Message::GetHeaders {
                 locator: vec![],
-                stop: arr32("stop", 0),
+                stop: id48("stop", 0),
             },
         ),
         ("Headers", Message::Headers(vec![header(0), header(1)])),
-        ("GetBlockData", Message::GetBlockData(vec![arr32("gbd", 0)])),
+        ("GetBlockData", Message::GetBlockData(vec![id48("gbd", 0)])),
         (
             "BlockNotFound",
-            Message::BlockNotFound(vec![arr32("bnf", 0), arr32("bnf", 1)]),
+            Message::BlockNotFound(vec![id48("bnf", 0), id48("bnf", 1)]),
         ),
         (
             "BlockData",
@@ -420,14 +427,14 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "GetWitness start 300",
             Message::GetWitness {
-                block_id: arr32("gw", 0),
+                block_id: id48("gw", 0),
                 start: 300,
             },
         ),
         (
             "Witness",
             Message::Witness {
-                block_id: arr32("w", 0),
+                block_id: id48("w", 0),
                 start: 2,
                 witnesses: vec![witness(7, 10), witness(8, 0)],
             },
@@ -435,7 +442,7 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "Witness empty list at start 999999",
             Message::Witness {
-                block_id: arr32("w", 1),
+                block_id: id48("w", 1),
                 start: 999_999,
                 witnesses: vec![],
             },
@@ -453,14 +460,14 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "GetBlockTxs",
             Message::GetBlockTxs {
-                block_id: arr32("gbt", 0),
+                block_id: id48("gbt", 0),
                 indexes: vec![0, 1, 127, 128, 999_999],
             },
         ),
         (
             "BlockTxs",
             Message::BlockTxs {
-                block_id: arr32("bt", 0),
+                block_id: id48("bt", 0),
                 txs: vec![
                     tw(20, Shape::TwoToTwo, true, 30),
                     tw(21, Shape::EightToTwo, false, 31),
@@ -470,13 +477,13 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "InvTx",
             Message::InvTx(vec![TxInv {
-                txid: arr32("inv-t", 0),
-                wtxid: arr32("inv-w", 0),
+                txid: id48("inv-t", 0),
+                wtxid: id48("inv-w", 0),
             }]),
         ),
         (
             "GetTx",
-            Message::GetTx(vec![arr32("gtx", 0), arr32("gtx", 1)]),
+            Message::GetTx(vec![id48("gtx", 0), id48("gtx", 1)]),
         ),
         (
             "Tx",
@@ -491,11 +498,11 @@ fn messages() -> Vec<(&'static str, Message)> {
             Message::InvEpochProof(vec![
                 EpochProofInv {
                     epoch: 0,
-                    id: arr32("iep", 0),
+                    id: id48("iep", 0),
                 },
                 EpochProofInv {
                     epoch: 300,
-                    id: arr32("iep", 1),
+                    id: id48("iep", 1),
                 },
             ]),
         ),
@@ -503,7 +510,7 @@ fn messages() -> Vec<(&'static str, Message)> {
             "GetEpochProof",
             Message::GetEpochProof(vec![EpochProofInv {
                 epoch: 7,
-                id: arr32("gep", 0),
+                id: id48("gep", 0),
             }]),
         ),
         ("EpochProof", Message::EpochProof(epoch_proof(4))),
@@ -522,7 +529,7 @@ fn messages() -> Vec<(&'static str, Message)> {
             "SnapshotManifest first page",
             Message::SnapshotManifest(Box::new(SnapshotManifest {
                 epoch: 5,
-                block_id: arr32("snap-bid", 0),
+                block_id: id48("snap-bid", 0),
                 start: 0,
                 n_chunks: 2,
                 state: Some(Box::new(snapshot_state(1))),
@@ -533,7 +540,7 @@ fn messages() -> Vec<(&'static str, Message)> {
             "SnapshotManifest later page",
             Message::SnapshotManifest(Box::new(SnapshotManifest {
                 epoch: 6,
-                block_id: arr32("snap-bid", 1),
+                block_id: id48("snap-bid", 1),
                 start: 70_000,
                 n_chunks: 70_002,
                 state: None,
@@ -544,7 +551,7 @@ fn messages() -> Vec<(&'static str, Message)> {
             "SnapshotManifest page past the last root",
             Message::SnapshotManifest(Box::new(SnapshotManifest {
                 epoch: 6,
-                block_id: arr32("snap-bid", 1),
+                block_id: id48("snap-bid", 1),
                 start: 3,
                 n_chunks: 3,
                 state: None,
@@ -575,7 +582,7 @@ fn messages() -> Vec<(&'static str, Message)> {
                     },
                     NfLeaf {
                         value: canon("snap-v", 2),
-                        next: [0; 32],
+                        next: [0; 36],
                     },
                 ],
             }),
@@ -606,21 +613,21 @@ fn messages() -> Vec<(&'static str, Message)> {
         (
             "GetStateFields",
             Message::GetStateFields {
-                block_id: arr32("snap-sf", 0),
+                block_id: id48("snap-sf", 0),
                 n: 2000,
             },
         ),
         (
             "StateFields",
             Message::StateFields {
-                block_id: arr32("snap-sf", 1),
+                block_id: id48("snap-sf", 1),
                 sigmas: vec![sigma(2, 0, 1), sigma(3, u64::MAX, (1 << 40) - 1)],
             },
         ),
         (
             "StateFields empty",
             Message::StateFields {
-                block_id: arr32("snap-sf", 2),
+                block_id: id48("snap-sf", 2),
                 sigmas: vec![],
             },
         ),
@@ -782,21 +789,21 @@ fn gen_message_invalid() -> Value {
         ("BlockNotFound: 129 ids".into(), vec![0x19, 0x81, 0x01]),
         (
             "BlockNotFound: truncated id".into(),
-            [vec![0x19, 1], vec![0; 31]].concat(),
+            [vec![0x19, 1], vec![0; 47]].concat(),
         ),
         (
             "GetWitness start 10^6".into(),
-            [vec![0x14], vec![0; 32], vec![0xc0, 0x84, 0x3d]].concat(),
+            [vec![0x14], vec![0; 48], vec![0xc0, 0x84, 0x3d]].concat(),
         ),
         ("InvTx 1001".into(), vec![0x20, 0xe9, 0x07]),
         (
             "GetTx truncated id".into(),
-            [vec![0x21, 1], vec![0; 31]].concat(),
+            [vec![0x21, 1], vec![0; 47]].concat(),
         ),
         ("InvEpochProof 17".into(), vec![0x30, 17]),
         (
             "GetEpochProof epoch overlong varint".into(),
-            [vec![0x31, 1, 0x80, 0x00], vec![0; 32]].concat(),
+            [vec![0x31, 1, 0x80, 0x00], vec![0; 48]].concat(),
         ),
     ];
     // Body-level mutations of valid messages.
@@ -807,11 +814,11 @@ fn gen_message_invalid() -> Value {
     v.push(("GetBlockTxs: indexes not strictly increasing".into(), b));
     v.push((
         "GetBlockTxs: repeated index".into(),
-        [vec![0x17], vec![0; 32], vec![2, 5, 5]].concat(),
+        [vec![0x17], vec![0; 48], vec![2, 5, 5]].concat(),
     ));
     v.push((
         "GetBlockTxs: index 10^6".into(),
-        [vec![0x17], vec![0; 32], vec![1, 0xc0, 0x84, 0x3d]].concat(),
+        [vec![0x17], vec![0; 48], vec![1, 0xc0, 0x84, 0x3d]].concat(),
     ));
     for name in [
         "Ping",
@@ -855,10 +862,10 @@ fn gen_message_invalid() -> Value {
     let w = enc("Witness");
     // 0x15 | block_id | start=2 | n=2 | ...: witness count claims 3.
     let mut b = w.clone();
-    b[34] = 3;
+    b[50] = 3;
     v.push(("Witness: count larger than the list".into(), b));
     let mut b = vec![0x15];
-    b.extend_from_slice(&[0; 32]);
+    b.extend_from_slice(&[0; 48]);
     b.extend_from_slice(&[0xbf, 0x84, 0x3d]); // start = 999_999
     b.push(2); // start + n = 10^6 + 1 > MAX_TXS
     b.extend_from_slice(&witness(1, 0).encode());
@@ -883,7 +890,23 @@ fn gen_message_invalid() -> Value {
     Value::Array(
         v.into_iter()
             .map(|(name, b)| {
-                assert!(Message::decode(&b).is_err(), "{name}");
+                let e = Message::decode(&b);
+                assert!(e.is_err(), "{name}");
+                // A "(count only)" / "(length only)" case carries a count or length one above
+                // its bound and nothing after it: the bound itself must reject it, not the end
+                // of the input or a later check.
+                if name.ends_with("(count only)") || name.ends_with("(length only)") {
+                    assert!(
+                        matches!(
+                            &e,
+                            Err(DecodeError::Body {
+                                source: wire::DecodeError::TooLarge { got, max, .. },
+                                ..
+                            }) if *got == *max + 1
+                        ),
+                        "{name}: {e:?}"
+                    );
+                }
                 json!({"name": name, "hex": h(&b)})
             })
             .collect(),
@@ -913,12 +936,12 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
     );
     add(
         "GetStateFields: n 2001",
-        [vec![0x56], vec![0; 32], varint(2001)].concat(),
+        [vec![0x56], vec![0; 48], varint(2001)].concat(),
     );
     let head = |start: u64, n_chunks: u64| {
         [
             vec![0x51, 5],
-            vec![0xAA; 32],
+            vec![0xAA; 48],
             varint(start),
             varint(n_chunks),
         ]
@@ -926,7 +949,7 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
     };
     add(
         "SnapshotManifest: unavailable with a block id",
-        [vec![0x51, 5], vec![0xAA; 32], vec![0, 0]].concat(),
+        [vec![0x51, 5], vec![0xAA; 48], vec![0, 0]].concat(),
     );
     add(
         "SnapshotManifest: n_chunks 2^24 + 1",
@@ -941,8 +964,8 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         [
             head(2, 3),
             vec![2],
-            canon::<40>("x", 0).to_vec(),
-            canon::<40>("x", 1).to_vec(),
+            canon::<52>("x", 0).to_vec(),
+            canon::<52>("x", 1).to_vec(),
         ]
         .concat(),
     );
@@ -952,7 +975,7 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
     );
     add(
         "SnapshotManifest: first page without the state part",
-        [head(0, 1), vec![1], canon::<40>("x", 0).to_vec()].concat(),
+        [head(0, 1), vec![1], canon::<52>("x", 0).to_vec()].concat(),
     );
     add(
         "SnapshotManifest: later page with a state part",
@@ -967,7 +990,7 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         [head(0, 1), snapshot_state_bytes(0, 1025)].concat(),
     );
     let mut st = snapshot_state_bytes(1, 1);
-    st[40..44].copy_from_slice(&0x1_0000u32.to_le_bytes());
+    st[52..56].copy_from_slice(&0x1_0000u32.to_le_bytes());
     add(
         "SnapshotManifest: sigma limb >= 2^16",
         [head(0, 1), st, vec![0]].concat(),
@@ -979,13 +1002,13 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         [head(0, 1), st, vec![0]].concat(),
     );
     let mut st = snapshot_state_bytes(1, 1);
-    st[161..165].copy_from_slice(&bad);
+    st[189..193].copy_from_slice(&bad);
     add(
         "SnapshotManifest: frontier not canonical",
         [head(0, 1), st, vec![0]].concat(),
     );
     let mut st = snapshot_state_bytes(1, 1);
-    st[201..205].copy_from_slice(&bad);
+    st[241..245].copy_from_slice(&bad);
     add(
         "SnapshotManifest: stale digest not canonical",
         [head(0, 1), st, vec![0]].concat(),
@@ -1003,7 +1026,7 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         [vec![0x53, 5, 1], varint(65_537)].concat(),
     );
     let mut b = enc("SnapshotChunk");
-    b[1 + 1 + 1 + 1 + 32..1 + 1 + 1 + 1 + 36].copy_from_slice(&bad);
+    b[1 + 1 + 1 + 1 + 36..1 + 1 + 1 + 1 + 40].copy_from_slice(&bad);
     add("SnapshotChunk: next not canonical", b);
     let ep = chain_epoch_proof(300, 1, 3).encode();
     let cp = |epoch: u64, n: u8, body: &[u8]| {
@@ -1023,7 +1046,7 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         let mut b = varint(300);
         b.extend(varint(n_leaves));
         for i in 0..n_pd {
-            b.extend_from_slice(&canon::<32>("snap-pd", i as u32));
+            b.extend_from_slice(&canon::<52>("snap-pd", i as u32));
         }
         b.push(2);
         b.extend_from_slice(tail);
@@ -1045,40 +1068,40 @@ fn snapshot_invalid(v: &mut Vec<(String, Vec<u8>)>, enc: &dyn Fn(&str) -> Vec<u8
         parts(3, 7, &[0]),
     );
     let mut b = parts(3, 6, &[0]);
-    let at = 1 + 2 + 1 + 2 + 1 + 4 * 32; // type, epoch, n, epoch, n_leaves, 4 digests
+    let at = 1 + 2 + 1 + 2 + 1 + 4 * 52; // type, epoch, n, epoch, n_leaves, 4 wide digests
     b[at..at + 4].copy_from_slice(&bad);
     add("ChainProof: payee pd not canonical", b);
     add(
-        "ChainProof: proof length 2 000 001 (length only)",
-        parts(3, 6, &varint(2_000_001)),
+        "ChainProof: proof length MAX_EPOCH_PROOF_BYTES + 1 (length only)",
+        parts(3, 6, &varint(MAX_EPOCH_PROOF_BYTES + 1)),
     );
     add(
         "StateFields: 2001 sigmas (count only)",
-        [vec![0x57], vec![0; 32], varint(2001)].concat(),
+        [vec![0x57], vec![0; 48], varint(2001)].concat(),
     );
     let mut b = enc("StateFields");
-    b[1 + 32 + 1 + 112..1 + 32 + 1 + 116].copy_from_slice(&bad);
+    b[1 + 48 + 1 + 136..1 + 48 + 1 + 140].copy_from_slice(&bad);
     add("StateFields: cbq_root element not canonical", b);
     let mut b = enc("StateFields");
-    b[1 + 32 + 1 + 96 + 12..1 + 32 + 1 + 96 + 16].copy_from_slice(&0x1_0000u32.to_le_bytes());
+    b[1 + 48 + 1 + 120 + 12..1 + 48 + 1 + 120 + 16].copy_from_slice(&0x1_0000u32.to_le_bytes());
     add("StateFields: nf_count limb >= 2^16", b);
 }
 
 fn snapshot_state_bytes(n_f: u8, list0: u64) -> Vec<u8> {
-    let mut b = vec![0u8; 160];
+    let mut b = vec![0u8; 188];
     b.push(n_f);
-    b.extend(std::iter::repeat_n(0u8, 40 * usize::from(n_f)));
-    b.extend(std::iter::repeat_n(0u8, 4 * 48));
+    b.extend(std::iter::repeat_n(0u8, 52 * usize::from(n_f)));
+    b.extend(std::iter::repeat_n(0u8, 4 * 52));
     b.extend_from_slice(&varint(list0));
     if list0 <= 1024 {
-        b.extend(std::iter::repeat_n(0u8, 40 * list0 as usize));
+        b.extend(std::iter::repeat_n(0u8, 52 * list0 as usize));
         b.extend(std::iter::repeat_n(0u8, 59));
     }
     b
 }
 
 /// A naive left-packed Merkle root (items at level `base`, `height` levels above them).
-fn naive_root(items: &[[u8; 40]], height: usize, base: usize) -> [u8; 40] {
+fn naive_root(items: &[[u8; 52]], height: usize, base: usize) -> [u8; 52] {
     if items.is_empty() {
         return empty_root(base + height);
     }
@@ -1094,16 +1117,16 @@ fn naive_root(items: &[[u8; 40]], height: usize, base: usize) -> [u8; 40] {
 }
 
 /// An indexed Merkle tree built by insertion (05 §5.3).
-fn imt(nullifiers: &[[u8; 32]]) -> Vec<NfLeaf> {
+fn imt(nullifiers: &[[u8; 36]]) -> Vec<NfLeaf> {
     let mut leaves = vec![NfLeaf {
-        value: [0; 32],
-        next: [0; 32],
+        value: [0; 36],
+        next: [0; 36],
     }];
     for v in nullifiers {
-        let lt = |a: &[u8; 32], b: &[u8; 32]| digest_cmp(a, b).is_lt();
+        let lt = |a: &[u8; 36], b: &[u8; 36]| digest_cmp(a, b).is_lt();
         let i = leaves
             .iter()
-            .position(|l| lt(&l.value, v) && (l.next == [0; 32] || lt(v, &l.next)))
+            .position(|l| lt(&l.value, v) && (l.next == [0; 36] || lt(v, &l.next)))
             .unwrap();
         let lu = leaves[i].next;
         leaves[i].next = *v;
@@ -1129,7 +1152,7 @@ fn gen_snapshot_chunk() -> Value {
             "nf_root": nf_root,
         }));
     };
-    let nfs: Vec<[u8; 32]> = (0..9).map(|i| canon("snap-nf", i)).collect();
+    let nfs: Vec<[u8; 36]> = (0..9).map(|i| canon("snap-nf", i)).collect();
     push("genesis tree (sentinel only)", &imt(&[]), true);
     push("one nullifier", &imt(&nfs[..1]), true);
     push("nine nullifiers", &imt(&nfs), true);
@@ -1151,7 +1174,7 @@ fn gen_snapshot_nf_root() -> Value {
         [0u32, 1, 2, 3, 5, 8]
             .iter()
             .map(|&m| {
-                let roots: Vec<[u8; 40]> = (0..m).map(|i| canon("snap-cr", i)).collect();
+                let roots: Vec<[u8; 52]> = (0..m).map(|i| canon("snap-cr", i)).collect();
                 let mut acc = ChunkRootAccumulator::new();
                 for r in &roots {
                     acc.push(r).unwrap();
@@ -1170,8 +1193,8 @@ fn gen_snapshot_frontier() -> Value {
         [0usize, 1, 2, 5, 8, 13]
             .iter()
             .map(|&n| {
-                let cms: Vec<[u8; 40]> = (0..n as u32).map(|i| canon("snap-ncm", i)).collect();
-                let frontier: Vec<[u8; 40]> = (0..32)
+                let cms: Vec<[u8; 52]> = (0..n as u32).map(|i| canon("snap-ncm", i)).collect();
+                let frontier: Vec<[u8; 52]> = (0..32)
                     .filter(|k| (n >> k) & 1 == 1)
                     .map(|k| {
                         let from = (n >> (k + 1)) << (k + 1);
@@ -1194,7 +1217,7 @@ fn gen_snapshot_state() -> Value {
         [(719u64, 1u32), (783, 2), (63, 3)]
             .iter()
             .map(|&(b, tag)| {
-                let stale: [[u8; 48]; 4] =
+                let stale: [[u8; 52]; 4] =
                     std::array::from_fn(|i| canon("snap-st", tag * 4 + i as u32));
                 let lists = queue(tag);
                 let cbq = queue_root(b, &stale, &lists).unwrap();
@@ -1219,17 +1242,17 @@ fn gen_snapshot_state() -> Value {
 
 fn gen_short_id() -> Value {
     let mut out = Vec::new();
-    let mut seq = [0u8; 32];
+    let mut seq = [0u8; 48];
     for (i, b) in seq.iter_mut().enumerate() {
         *b = i as u8;
     }
     for (nonce, wtxid) in [
         (0x0123_4567_89ab_cdefu64, seq),
-        (0, [0; 32]),
-        (1, [0; 32]),
-        (u64::MAX, [0xff; 32]),
-        (42, arr32("sid", 0)),
-        (1 << 63, arr32("sid", 1)),
+        (0, [0; 48]),
+        (1, [0; 48]),
+        (u64::MAX, [0xff; 48]),
+        (42, id48("sid", 0)),
+        (1 << 63, id48("sid", 1)),
     ] {
         out.push(
             json!({"nonce": nonce, "wtxid": h(&wtxid), "short_id": h(&short_id(nonce, &wtxid))}),
@@ -1279,7 +1302,7 @@ fn genesis_cases() -> Vec<(&'static str, &'static str, Params, [u8; 32])> {
     ]
 }
 
-fn genesis_id(params: &Params, btc_hash: [u8; 32]) -> [u8; 32] {
+fn genesis_id(params: &Params, btc_hash: [u8; 32]) -> [u8; 48] {
     kd_core::ids::block_id(&genesis_block(params, &PoseidonCrypto, btc_hash).0)
 }
 

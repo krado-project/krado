@@ -16,9 +16,7 @@ use kd_consensus::state::{
     BlockInput, ChainState, EPOCH_SYSTEM_ID, ProofVerifier, TX_SYSTEM_ID, genesis_block,
 };
 use kd_core::statement::{ChainStatement, TxStatement};
-use kd_core::types::{
-    BlockBody, Digest, EpochProof, KEM_CT_BYTES, Output, Proof, Shape, Tx, Witness,
-};
+use kd_core::types::{BlockBody, EpochProof, KEM_CT_BYTES, Output, Proof, Shape, Tx, Witness};
 use kd_epoch::native::synth::{digest, wide};
 use kd_epoch::native::{BlockData, EpochData, Record, StartState, TxData};
 
@@ -33,9 +31,9 @@ impl ProofVerifier for AcceptAll {
     }
 }
 
-fn pd(x: u32) -> Digest {
-    let mut d = [0u8; 32];
-    d[28..].copy_from_slice(&x.to_le_bytes()); // element 7
+fn pd(x: u32) -> kd_core::types::WideDigest {
+    let mut d = [0u8; kd_core::field::WIDE_BYTES];
+    d[48..].copy_from_slice(&x.to_le_bytes()); // element 12
     d[0] = 1;
     d
 }

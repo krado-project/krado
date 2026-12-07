@@ -197,6 +197,8 @@ impl_statement_preprocessor!(
         KoalaBear => 1,
         BinomialExtensionField<KoalaBear, 4> => 4,
         QuinticTrinomialExtensionField<KoalaBear> => 5,
+        // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
+        BinomialExtensionField<KoalaBear, 16> => 16,
     ]
 );
 impl_statement_preprocessor!(

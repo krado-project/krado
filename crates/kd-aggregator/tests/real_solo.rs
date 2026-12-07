@@ -194,7 +194,7 @@ async fn restart_resumes_from_the_work_directory() {
         &kd_aggregator::keys::cache_dir(work.path(), &ParamSet::TEST),
     )
     .unwrap();
-    let pd = [7u8; 32];
+    let pd = [7u8; 52];
     let cfg = Config {
         jobs: 1,
         window: 1,
@@ -280,7 +280,7 @@ async fn restart_after_the_proofs_of_deep_claims_were_pruned() {
     node.lock().unwrap().set_pruning(true);
     common::mine(&node, BURN, 69 + 2);
     let (addr, _h) = common::rpc(&node).await;
-    let pd = [7u8; 32];
+    let pd = [7u8; 52];
     let cfg = |work: &std::path::Path| Config {
         jobs: 3,
         window: 1,
@@ -377,7 +377,7 @@ async fn reorg_of_the_epoch_invalidates_its_stored_subtree() {
         ..config(
             format!("http://{addr}"),
             p.clone(),
-            PayoutSource::Fixed([3u8; 32]),
+            PayoutSource::Fixed([3u8; 52]),
             work.path(),
         )
     };
@@ -402,7 +402,7 @@ async fn reorg_of_the_epoch_invalidates_its_stored_subtree() {
     let (l, i) = stored[0];
     let old_node = agg.backend().store().load_node(0, &old_id, l, i).unwrap();
     // B replaces blocks 19 … 22 of A with a longer branch (19 … 24): block 19 of epoch 0 changes.
-    common::mine(&b, [1u8; 32], 6);
+    common::mine(&b, [1u8; 52], 6);
     copy_blocks(&b, &a, 19, 24);
     assert_eq!(a.lock().unwrap().state().tip().height, 24);
     agg.pause(false);

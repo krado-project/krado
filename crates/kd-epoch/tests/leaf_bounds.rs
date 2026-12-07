@@ -35,8 +35,8 @@ fn runs(c: &LeafCircuit, tx: &TxContext, w: &LeafWitness) -> bool {
 fn record(h: u64, payouts: &[u64]) -> Record {
     Record {
         height: h,
-        block_id: [1; 32],
-        state_root: [2; 48],
+        block_id: [1; 48],
+        state_root: [2; kd_core::field::PROOF_DIGEST_BYTES],
         f_min: 1,
         w_prime: 0,
         fees: 0,
@@ -79,8 +79,8 @@ fn accumulator_bounds_at_item_level() {
     let tx = TxContext::new(ParamSet::TEST.tx).expect("tx");
     let c = leaf::build_circuit(&tx, Template::Bl).expect("BL");
     let consts = Consts::v1();
-    // weight_acc + PERM_MULT · (32 + varint_len(v)) < 2^64.
-    let add = consts.perm_mult * (32 + kd_core::wire::varint_len(MINER) as u64);
+    // weight_acc + PERM_MULT · (44 + varint_len(v)) < 2^64 (44-byte pd, D338).
+    let add = consts.perm_mult * (consts.pd_bytes + kd_core::wire::varint_len(MINER) as u64);
     for (over, want) in [(0u64, true), (1, false)] {
         let w = outs_leaf(
             |a| a.weight = u64::MAX - add + over,
@@ -121,12 +121,12 @@ fn raw_value_runs(v_limbs: [u32; 4]) -> bool {
     let mut m = Model::new(1, 999, |_| 0);
     m.open();
     start.fill(&mut buf, &m.rho()).expect("start");
-    let mut r = vec![F::ZERO; 72];
+    let mut r = vec![F::ZERO; kd_epoch::native::records::REC_LEN];
     r[leaf_kit::REC_K] = F::ONE;
     let rw = RecordW {
         rec: r,
         slot: 0,
-        siblings: vec![[F::ZERO; 12]; 10],
+        siblings: vec![[F::ZERO; kd_epoch::config::DIGEST]; 10],
     };
     rec.fill(&mut buf, Some(&rw)).expect("rec");
     let v: Vec<F> = v_limbs.iter().map(|&x| F::from_u32(x)).collect();

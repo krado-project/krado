@@ -33,7 +33,7 @@ pub struct Claim {
     /// Payee outputs (positions).
     pub positions: usize,
     /// The one `pd` of every position.
-    pub pd: [u8; 32],
+    pub pd: [u8; 52],
 }
 
 /// Results of the checker.
@@ -48,7 +48,7 @@ pub struct Claims {
 /// The checker's state.
 pub struct Checker {
     node: usize,
-    pd: Option<[u8; 32]>,
+    pd: Option<[u8; 52]>,
     weight: u128,
     epoch_len: u64,
     scanned: u64,
@@ -64,7 +64,7 @@ impl Checker {
     /// `pd` if given (else a fresh one per epoch, checked by the test).
     pub fn new(
         node: usize,
-        pd: Option<[u8; 32]>,
+        pd: Option<[u8; 52]>,
         weight: u64,
         epoch_len: u64,
     ) -> (Self, Arc<Mutex<Claims>>) {
@@ -241,7 +241,7 @@ impl Checker {
             }
             let pd = self
                 .pd
-                .unwrap_or_else(|| outs.first().map_or([0; 32], |o| o.pd));
+                .unwrap_or_else(|| outs.first().map_or([0; 52], |o| o.pd));
             if let Some(o) = outs.iter().find(|o| o.pd != pd) {
                 self.fail(format!(
                     "block {h} epoch {e}: payee output to {} instead of the aggregator's {}",

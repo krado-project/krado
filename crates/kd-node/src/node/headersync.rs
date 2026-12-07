@@ -17,6 +17,7 @@ use kd_consensus::sigma::StateVector;
 use kd_consensus::state::{
     Boundary, ChainState, ConsensusCrypto, EPOCH_SYSTEM_ID, ProofVerifier, SnapshotParts,
 };
+use kd_core::field::ID_BYTES;
 use kd_core::ids;
 use kd_core::statement::ChainStatement;
 use kd_core::tree::Frontier;
@@ -496,7 +497,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
                 return Err((k, NodeError::BadHeader("seed")));
             };
             jobs.push(PowJob {
-                seed,
+                seed: kd_pow::rx_key(&seed),
                 blob: h.encode(),
                 target: self.target_after(parent),
             });
@@ -880,7 +881,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             .iter()
             .filter_map(|id| s.headers.get(id).map(|h| (id, h)))
             .find(|(_, h)| h.epochs_proven > d.epoch)
-            .map_or([0; 32], |(id, _)| *id);
+            .map_or([0; ID_BYTES], |(id, _)| *id);
         let (econ, _, econ_undo) = super::boundary::header_state(
             &p,
             &*self.crypto,
@@ -992,7 +993,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             .tree
             .ancestor(&self.state.tip().id, old_end)
             .ok_or(NodeError::Corrupt)?;
-        let mut old_parent = [0; 32];
+        let mut old_parent = [0; ID_BYTES];
         let rows = self.store.read()?;
         let at = super::work_index::chain_facts(
             self.state.params(),

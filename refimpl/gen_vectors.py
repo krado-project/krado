@@ -136,10 +136,10 @@ def gen_pack_var():
 
 def gen_pack_fixed():
     out = []
-    for n in (0, 1, 2, 3, 4, 5, 6, 31, 32, 33, 40, 64):
+    for n in (0, 1, 2, 3, 4, 5, 6, 31, 32, 33, 40, 47, 48, 49, 64):  # 48: a SHA3-384 id (D340)
         d = rnd("pack-fixed-%d" % n, n)
         out.append({"hex": d.hex(), "elems": encoding.pack_fixed(d)})
-    for d in (b"\xff" * 32, b"\x00" * 32, bytes(range(32))):
+    for d in (b"\xff" * 48, b"\x00" * 48, bytes(range(48))):
         out.append({"hex": d.hex(), "elems": encoding.pack_fixed(d)})
     return out
 
@@ -155,7 +155,7 @@ def gen_merkle():
     for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17):
         leaves = [merkle.leaf(u32le(k)) for k in range(n)]
         out.append({"leaves_hex": [x.hex() for x in leaves], "root_hex": merkle.merkle_root(leaves).hex()})
-    for leaves in ([b"\x00" * 32], [b"\x00" * 32] * 2, [b"\xff" * 32] * 3):
+    for leaves in ([b"\x00" * 48], [b"\x00" * 48] * 2, [b"\xff" * 48] * 3):  # 48-byte leaves, D340
         out.append({"leaves_hex": [x.hex() for x in leaves], "root_hex": merkle.merkle_root(leaves).hex()})
     return out
 
@@ -168,25 +168,26 @@ def gen_seed():
                     "words": seed.to_words(ent, bday, 0), "passphrase": passphrase,
                     "master_hex": seed.master(ent, passphrase).hex()})
 
-    add(b"\x00" * 30, 0, "")
-    add(b"\x00" * 30, 1023, "")
-    add(b"\xff" * 30, 0, "")
-    add(b"\xff" * 30, 1023, "")
+    E = seed.ENTROPY_BYTES  # 32 (D341)
+    add(b"\x00" * E, 0, "")
+    add(b"\x00" * E, 1023, "")
+    add(b"\xff" * E, 0, "")
+    add(b"\xff" * E, 1023, "")
     for bday in (0, 1, 5, 511, 512, 1022, 1023):
-        add(rnd("seed-%d" % bday, 30), bday, "")
-    add(rnd("seed-pp", 30), 5, "TREZOR")
-    add(rnd("seed-pp", 30), 5, "correct horse battery staple")
-    add(rnd("seed-pp", 30), 5, "pässwörd ☃")
-    add(bytes(range(30)), 42, "")
+        add(rnd("seed-%d" % bday, E), bday, "")
+    add(rnd("seed-pp", E), 5, "TREZOR")
+    add(rnd("seed-pp", E), 5, "correct horse battery staple")
+    add(rnd("seed-pp", E), 5, "pässwörd ☃")
+    add(bytes(range(E)), 42, "")
     return out
 
 
 def gen_f4jumble():
     out = []
-    for n in (48, 49, 50, 63, 64, 65, 127, 128, 129, 130, 192, 193, 1248):
+    for n in (48, 49, 50, 63, 64, 65, 84, 127, 128, 129, 130, 145, 192, 193, 1248, 1268):
         d = rnd("f4-%d" % n, n)
         out.append({"in_hex": d.hex(), "out_hex": f4jumble(d).hex()})
-    for d in (b"\x00" * 64, b"\x00" * 1248):
+    for d in (b"\x00" * 84, b"\x00" * 1268):  # deposit / full address + chk (D342)
         out.append({"in_hex": d.hex(), "out_hex": f4jumble(d).hex()})
     # ZIP 316 published vectors (zcash-test-vectors f4jumble.json), copied verbatim.
     with open(ZIP316_F4, "r", encoding="utf-8") as f:
@@ -204,15 +205,16 @@ def gen_address():
                     "encoded": address.encode(kind, net, payload)})
 
     for net in ("mainnet", "testnet"):
-        full = rnd("full-" + net, 1248)
+        full = rnd("full-" + net, 1268)  # D342, D372 sizes
         add("full", net, full)
-        add("deposit", net, rnd("deposit-" + net, 64))
-        add("full", net, b"\x00" * 1248)
-        add("deposit", net, b"\x00" * 64)
-        add("deposit", net, b"\xff" * 64)
-        add("ivk", net, rnd("ivk-" + net, 64))
-        add("fvk", net, rnd("fvk-" + net, 129))
-        add("fvk", net, b"\xff" * 129)
+        add("deposit", net, rnd("deposit-" + net, 84))
+        add("full", net, b"\x00" * 1268)
+        add("deposit", net, b"\x00" * 84)
+        add("deposit", net, b"\xff" * 84)
+        add("ivk", net, rnd("ivk-" + net, 84))
+        add("fvk", net, rnd("fvk-" + net, 137))
+        add("fvk", net, b"\xff" * 137)
+        add("mining", net, rnd("mining-" + net, 84))
     return out
 
 
@@ -244,8 +246,8 @@ def gen_addr_checksum():
                             b"\x00" * address.KINDS[kind][1]):
                 out.append({"hrp": hrp, "payload_hex": payload.hex(),
                             "chk_hex": address.addr_checksum(hrp, payload).hex()})
-    # the HRP binds type and network: same 64-byte payload under kdd / kdv / kddt
-    p = rnd("chk-shared", 64)
+    # the HRP binds type and network: same 84-byte payload under kdd / kdv / kddt
+    p = rnd("chk-shared", 84)
     for hrp in ("kdd", "kdv", "kddt", "kdvt"):
         out.append({"hrp": hrp, "payload_hex": p.hex(), "chk_hex": address.addr_checksum(hrp, p).hex()})
     return out
@@ -261,7 +263,7 @@ def gen_sha3_labeled():
 
 def gen_address_invalid():
     out = []
-    dep = address.encode("deposit", "mainnet", rnd("deposit-mainnet", 64))
+    dep = address.encode("deposit", "mainnet", rnd("deposit-mainnet", 84))
     b = address.bech32m
 
     def bad(kind, net, s, name):
@@ -272,11 +274,12 @@ def gen_address_invalid():
     flipped = dep[:-1] + ("q" if dep[-1] != "q" else "p")
     bad("deposit", "mainnet", flipped, "bad bech32m checksum")
     bad("deposit", "mainnet", dep[:10] + dep[10:].upper(), "mixed case")
-    bad("deposit", "mainnet", b.encode("kdd", rnd("x", 63)), "63-byte data")
-    bad("deposit", "mainnet", b.encode("kdd", rnd("x", 65)), "65-byte data")
+    bad("deposit", "mainnet", b.encode("kdd", rnd("x", 83)), "83-byte data")
+    bad("deposit", "mainnet", b.encode("kdd", rnd("x", 85)), "85-byte data")
+    bad("deposit", "mainnet", b.encode("kdd", rnd("x", 72)), "72-byte data (pre-D342 size)")
     bad("deposit", "testnet", b.encode("kdst", rnd("x", 32)), "retired short-address HRP (D132)")
-    bad("full", "mainnet", b.encode("kdf", rnd("x", 1247)), "1247-byte data")
-    xd = rnd("classic-dep", 64)
+    bad("full", "mainnet", b.encode("kdf", rnd("x", 1267)), "1267-byte data")
+    xd = rnd("classic-dep", 84)
     bad("deposit", "testnet", _bech32_classic("kddt", f4jumble(xd + address.addr_checksum("kddt", xd))),
         "bech32 (not bech32m) checksum")
     for kind in ("full", "deposit", "ivk", "fvk"):
@@ -303,7 +306,7 @@ def gen_address_invalid():
                 "payload + 1 byte with its own chk")
             bad(kind, net, b.encode(hrp, x + chk), "not jumbled")
     # deposit and IVK have equal lengths: the HRP in chk tells them apart
-    p = rnd("inv-dep-ivk", 64)
+    p = rnd("inv-dep-ivk", 84)
     bad("ivk", "mainnet", b.encode("kdv", f4jumble(p + address.addr_checksum("kdd", p))),
         "IVK string carrying a deposit-address chk")
     for e in out:
@@ -324,13 +327,13 @@ def _err_name(fn):
 def gen_extra():
     ex = {}
     ex["canonical"] = []
-    cases = [b"\x00" * 32, b"\x00" * 40, b"\xff" * 32,
-             (KOALABEAR_P - 1).to_bytes(4, "little") * 8,
-             (KOALABEAR_P).to_bytes(4, "little") * 8,
-             (M31_P - 1).to_bytes(4, "little") * 10,
-             (M31_P).to_bytes(4, "little") + b"\x00" * 36,
-             b"\x00" * 36 + (KOALABEAR_P).to_bytes(4, "little"),
-             (KOALABEAR_P + 1).to_bytes(4, "little") * 8]
+    cases = [b"\x00" * 36, b"\x00" * 52, b"\xff" * 36,  # digest 36 B, wide 52 B (D337, D369)
+             (KOALABEAR_P - 1).to_bytes(4, "little") * 9,
+             (KOALABEAR_P).to_bytes(4, "little") * 9,
+             (M31_P - 1).to_bytes(4, "little") * 13,
+             (M31_P).to_bytes(4, "little") + b"\x00" * 48,
+             b"\x00" * 48 + (KOALABEAR_P).to_bytes(4, "little"),
+             (KOALABEAR_P + 1).to_bytes(4, "little") * 9]
     for c in cases:
         for p in PRIMES:
             ex["canonical"].append({"hex": c.hex(), "p": p, "canonical": encoding.is_canonical(c, p)})
@@ -340,13 +343,13 @@ def gen_extra():
 
     ex["seed_features"] = []
     for f in range(1, 8):
-        ent = rnd("feat-%d" % f, 30)
+        ent = rnd("feat-%d" % f, seed.ENTROPY_BYTES)
         ex["seed_features"].append({"entropy_hex": ent.hex(), "birthday": 3, "features": f,
                                     "words": seed.to_words(ent, 3, f),
                                     "decode_error": "UnsupportedVersion"})
 
     ex["seed_invalid"] = []
-    good = seed.to_words(rnd("seed-inv", 30), 7, 0)
+    good = seed.to_words(rnd("seed-inv", seed.ENTROPY_BYTES), 7, 0)
     bad_cs = list(good)
     wl = seed.wordlist.words()
     bad_cs[-1] = wl[(wl.index(bad_cs[-1]) + 1) % 2048]  # flips checksum bits only
@@ -354,8 +357,9 @@ def gen_extra():
     bad_mid = list(good)
     bad_mid[3] = wl[(wl.index(bad_mid[3]) + 1) % 2048]
     ex["seed_invalid"].append({"words": bad_mid, "reason": "checksum"})
-    ex["seed_invalid"].append({"words": good[:23], "reason": "23 words"})
-    ex["seed_invalid"].append({"words": good + [good[0]], "reason": "25 words"})
+    ex["seed_invalid"].append({"words": good[:25], "reason": "25 words"})
+    ex["seed_invalid"].append({"words": good + [good[0]], "reason": "27 words"})
+    ex["seed_invalid"].append({"words": good[:24], "reason": "24 words (pre-D341 length)"})
     ex["seed_invalid"].append({"words": [good[0].upper()] + good[1:], "reason": "upper-case word"})
     ex["seed_invalid"].append({"words": [good[0][:4]] + good[1:], "reason": "abbreviated word"
                                if seed.wordlist.index_of(good[0][:4]) is None else "skip"})
@@ -368,9 +372,9 @@ def gen_extra():
         ex["f4jumble_below_address_threshold"].append({"in_hex": d.hex(), "out_hex": f4jumble(d).hex()})
     ex["f4jumble_invalid_len"] = [0, 1, 37]
 
-    dep = address.encode("deposit", "testnet", b"\x11" * 64)
+    dep = address.encode("deposit", "testnet", b"\x11" * 84)
     ex["address_valid_uppercase"] = [{"kind": "deposit", "network": "testnet", "encoded": dep.upper(),
-                                      "payload_hex": (b"\x11" * 64).hex()}]
+                                      "payload_hex": (b"\x11" * 84).hex()}]
     return ex
 
 

@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruint::aliases::U256;
 
-/// 32-byte block id.
-pub type BlockId = [u8; 32];
+/// 48-byte block id (SHA3-384, D340).
+pub type BlockId = [u8; kd_core::field::ID_BYTES];
 
 /// An unknown parent already below the accepted undo horizon is an expired local fork,
 /// not evidence that a peer sent an invalid block. A young unknown parent stays unknown.
@@ -105,7 +105,7 @@ impl HeaderTree {
         nodes.insert(
             root,
             Node {
-                parent: [0; 32],
+                parent: [0; kd_core::field::ID_BYTES],
                 height,
                 cumulative_work,
                 invalid: false,
@@ -271,9 +271,12 @@ impl HeaderTree {
     ) -> Vec<BlockId> {
         let mut removed = Vec::new();
         while removed.len() < max {
-            let candidate = self.leaves.range(..(cutoff, [0; 32])).find_map(|(_, id)| {
-                (*id != self.genesis && *id != self.best && id != main_tip).then_some(*id)
-            });
+            let candidate = self
+                .leaves
+                .range(..(cutoff, [0; kd_core::field::ID_BYTES]))
+                .find_map(|(_, id)| {
+                    (*id != self.genesis && *id != self.best && id != main_tip).then_some(*id)
+                });
             let Some(id) = candidate else { break };
             if self.unlink(&id).is_none() {
                 break;
@@ -395,7 +398,7 @@ mod tests {
     use super::*;
 
     fn id(n: u8) -> BlockId {
-        [n; 32]
+        [n; 48]
     }
 
     #[test]
@@ -807,7 +810,7 @@ mod tests {
                 0..=5 => {
                     let parent = &reference.nodes[&selected];
                     let height = parent.height + 1;
-                    let mut new = [0; 32];
+                    let mut new = [0; 48];
                     new[..8].copy_from_slice(&unique.to_le_bytes());
                     unique += 1;
                     let work = U256::from((random >> 32) % 4); // includes zero work
@@ -818,7 +821,7 @@ mod tests {
                 }
                 6 | 7 => {
                     let selected = if selected == id(0) {
-                        [0xff; 32]
+                        [0xff; 48]
                     } else {
                         selected
                     };

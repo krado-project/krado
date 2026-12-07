@@ -29,6 +29,7 @@ use kd_consensus::econ::{EconState, EconWindows};
 use kd_consensus::params::{LONG_TERM_WINDOW, MTP_WINDOW, Params};
 use kd_consensus::state::BlockError;
 use kd_consensus::time::{TimeError, check_future, check_timestamp};
+use kd_core::ids::Id;
 use kd_core::types::Header;
 use ruint::aliases::U256;
 
@@ -40,14 +41,14 @@ use crate::records::{BlockRec, HeaderFacts};
 /// Block ids by height, for heights at or below a state's tip (the proof-of-work seeds).
 pub(crate) trait Records {
     /// Block id of height `h`.
-    fn id_at(&self, h: u64) -> Result<[u8; 32]>;
+    fn id_at(&self, h: u64) -> Result<Id>;
 }
 
 /// The wallet's stored block records.
 pub(crate) struct Stored<'a, G>(pub &'a G);
 
 impl<G: Get> Records for Stored<'_, G> {
-    fn id_at(&self, h: u64) -> Result<[u8; 32]> {
+    fn id_at(&self, h: u64) -> Result<Id> {
         let r = crate::wallet::block_rec(self.0, h)?.ok_or(WalletError::Corrupt("block record"))?;
         Ok(r.id)
     }
@@ -58,11 +59,11 @@ impl<G: Get> Records for Stored<'_, G> {
 pub(crate) struct Branch<'a, G> {
     pub db: &'a G,
     pub fork: u64,
-    pub branch: &'a [[u8; 32]],
+    pub branch: &'a [Id],
 }
 
 impl<G: Get> Records for Branch<'_, G> {
-    fn id_at(&self, h: u64) -> Result<[u8; 32]> {
+    fn id_at(&self, h: u64) -> Result<Id> {
         if h <= self.fork {
             return Stored(self.db).id_at(h);
         }
@@ -76,7 +77,7 @@ impl<G: Get> Records for Branch<'_, G> {
 /// The header-chain state at a tip: everything the checks of the next header need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HeaderState {
-    id: [u8; 32],
+    id: Id,
     /// The last `MTP_WINDOW` timestamps, oldest first (the last one is the tip's).
     timestamps: VecDeque<u64>,
     /// Header rules 2–5 state (05 §5.7–5.8).
@@ -108,7 +109,7 @@ fn econ_rule(e: &BlockError) -> WalletError {
 
 impl HeaderState {
     /// The state after the genesis header and the genesis block's facts.
-    pub fn genesis(params: &Params, header: &Header, id: [u8; 32]) -> Result<(Self, HeaderFacts)> {
+    pub fn genesis(params: &Params, header: &Header, id: Id) -> Result<(Self, HeaderFacts)> {
         let (econ, e) = EconState::genesis(params, header).map_err(|e| econ_rule(&e))?;
         let facts = HeaderFacts {
             weight: header.weight,
@@ -128,7 +129,7 @@ impl HeaderState {
     /// The state at the last of `recs` — `(id, timestamp, facts)` of consecutive heights in
     /// height order, at least the last `LONG_TERM_WINDOW` heights up to the tip, or all from
     /// genesis — or `None` if `recs` is empty or the tip's economic state does not fit.
-    fn from_records(params: &Params, recs: &[([u8; 32], u64, HeaderFacts)]) -> Option<Self> {
+    fn from_records(params: &Params, recs: &[(Id, u64, HeaderFacts)]) -> Option<Self> {
         let (id, _, last) = recs.last()?;
         if !last.econ.is_consistent(params) {
             return None;
@@ -171,7 +172,7 @@ impl HeaderState {
     }
 
     /// Block id of the tip.
-    pub fn id(&self) -> &[u8; 32] {
+    pub fn id(&self) -> &Id {
         &self.id
     }
 
@@ -203,7 +204,8 @@ impl HeaderState {
         let target = asert::target_after(params, self.height(), parent_time);
         if let Some(p) = pow {
             let seed = recs.id_at(kd_pow::seed_height(h))?;
-            if !asert::meets_target(&p.pow_hash(&seed, &header.encode()), target) {
+            let key = kd_pow::rx_key(&seed);
+            if !asert::meets_target(&p.pow_hash(&key, &header.encode()), target) {
                 return Err(rule("block header does not meet its proof-of-work target"));
             }
         }
@@ -221,7 +223,7 @@ impl HeaderState {
     }
 
     /// Advance to the checked block `id` with `timestamp` and `facts` (from [`Self::check`]).
-    pub fn advance(&mut self, id: [u8; 32], timestamp: u64, facts: &HeaderFacts) {
+    pub fn advance(&mut self, id: Id, timestamp: u64, facts: &HeaderFacts) {
         self.id = id;
         self.timestamps.push_back(timestamp);
         while self.timestamps.len() > MTP_WINDOW {
@@ -241,10 +243,10 @@ mod tests {
     use kd_consensus::state::genesis_block;
     use kd_core::ids::block_id;
 
-    struct Ids(Vec<[u8; 32]>);
+    struct Ids(Vec<Id>);
 
     impl Records for Ids {
-        fn id_at(&self, h: u64) -> Result<[u8; 32]> {
+        fn id_at(&self, h: u64) -> Result<Id> {
             Ok(self.0[h as usize])
         }
     }
@@ -322,10 +324,10 @@ mod tests {
             height: h,
             timestamp: prev.timestamp + 120,
             prev_id: block_id(prev),
-            tx_root: [0; 32],
-            witness_root: [0; 32],
-            state_root: [0; 48],
-            epoch_root: [0; 32],
+            tx_root: [0; 48],
+            witness_root: [0; 48],
+            state_root: [0; 52],
+            epoch_root: [0; 48],
             weight,
             fees,
             generated,
@@ -455,10 +457,10 @@ mod tests {
             height: 1,
             timestamp,
             prev_id: gid,
-            tx_root: [0; 32],
-            witness_root: [0; 32],
-            state_root: [0; 48],
-            epoch_root: [0; 32],
+            tx_root: [0; 48],
+            witness_root: [0; 48],
+            state_root: [0; 52],
+            epoch_root: [0; 48],
             weight: 5_000,
             fees: 0,
             generated,

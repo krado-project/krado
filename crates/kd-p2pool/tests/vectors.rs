@@ -24,9 +24,20 @@ fn bytes32(tag: u8, i: u64) -> [u8; 32] {
     kd_p2pool::params::tagged_hash(b"vector", &[&[tag], &i.to_le_bytes()])
 }
 
-/// A canonical digest (every 4-byte element below p).
-fn canon(tag: u8, i: u64) -> [u8; 32] {
-    let mut b = bytes32(tag, i);
+/// Deterministic 48-byte id: `bytes32(tag, i) ‖ tagged_hash("vector-ext", tag ‖ i)[..16]`.
+fn id48(tag: u8, i: u64) -> [u8; 48] {
+    let mut out = [0u8; 48];
+    out[..32].copy_from_slice(&bytes32(tag, i));
+    let ext = kd_p2pool::params::tagged_hash(b"vector-ext", &[&[tag], &i.to_le_bytes()]);
+    out[32..].copy_from_slice(&ext[..16]);
+    out
+}
+
+/// A canonical wide digest (52 bytes, every 4-byte element below p): `id48(tag, i) ‖ id48(tag, !i)[..4]`.
+fn canon(tag: u8, i: u64) -> [u8; 52] {
+    let mut b = [0u8; 52];
+    b[..48].copy_from_slice(&id48(tag, i));
+    b[48..].copy_from_slice(&id48(tag, !i)[..4]);
     for c in b.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -74,7 +85,7 @@ fn sides() -> Vec<(&'static str, SideData)> {
         (
             "first",
             SideData {
-                parent: [0; 32],
+                parent: [0; 48],
                 uncles: vec![],
                 side_height: 0,
                 difficulty: 16,
@@ -86,11 +97,8 @@ fn sides() -> Vec<(&'static str, SideData)> {
         (
             "two-uncles",
             SideData {
-                parent: bytes32(3, 0),
-                uncles: vec![
-                    bytes32(3, 1).min(bytes32(3, 2)),
-                    bytes32(3, 1).max(bytes32(3, 2)),
-                ],
+                parent: id48(3, 0),
+                uncles: vec![id48(3, 1).min(id48(3, 2)), id48(3, 1).max(id48(3, 2))],
                 side_height: 1_000_000,
                 difficulty: 123_456_789,
                 cum_difficulty: 987_654_321_000,
@@ -101,9 +109,9 @@ fn sides() -> Vec<(&'static str, SideData)> {
         (
             "u128-max",
             SideData {
-                parent: bytes32(3, 3),
+                parent: id48(3, 3),
                 uncles: (0..4u64)
-                    .map(|i| [u8::try_from(i).unwrap_or(0); 32])
+                    .map(|i| [u8::try_from(i).unwrap_or(0); 48])
                     .collect(),
                 side_height: kd_p2pool::share::MAX_SIDE_HEIGHT,
                 difficulty: u128::MAX,
@@ -162,7 +170,7 @@ fn gen_side_data_invalid() -> Value {
     s.uncles = vec![s.uncles[0]; 2];
     push("uncles-duplicate", s.encode());
     let mut s = base.clone();
-    s.uncles = (0..17u8).map(|i| [i; 32]).collect();
+    s.uncles = (0..17u8).map(|i| [i; 48]).collect();
     push("uncles-17", s.encode());
     let mut s = base.clone();
     s.difficulty = 0;
@@ -179,22 +187,22 @@ fn gen_side_data_invalid() -> Value {
     s.pd[0] = 0xff;
     push("pd-non-canonical", s.encode());
     let mut s = base.clone();
-    s.parent = [0; 32];
+    s.parent = [0; 48];
     push("zero-parent-nonzero-height", s.encode());
     let mut s = sides()[0].1.clone();
     s.side_height = 1;
     push("nonzero-parent-height-zero", {
         let mut t = s.clone();
         t.side_height = 0;
-        t.parent = [1; 32];
+        t.parent = [1; 48];
         t.encode()
     });
     let mut s0 = sides()[0].1.clone();
-    s0.uncles = vec![[1; 32]];
+    s0.uncles = vec![[1; 48]];
     push("first-with-uncle", s0.encode());
     // Non-canonical varint: side_height 0 written as 0x80 0x00 (two bytes).
     let first = sides()[0].1.encode();
-    let pos = 1 + 32 + 1;
+    let pos = 1 + 48 + 1;
     let mut v = first[..pos].to_vec();
     v.extend_from_slice(&[0x80, 0x00]);
     v.extend_from_slice(&first[pos + 1..]);
@@ -229,15 +237,15 @@ fn gen_share() -> Value {
             claims: vec![],
             extra_nonce: side.extra_nonce(&cid),
         };
-        let txids: Vec<[u8; 32]> = (0..n_tx).map(|i| bytes32(5, i)).collect();
+        let txids: Vec<[u8; 48]> = (0..n_tx).map(|i| id48(5, i)).collect();
         let header = Header {
             height: 77,
             timestamp: 1_800_000_123,
-            prev_id: bytes32(6, 0),
+            prev_id: id48(6, 0),
             tx_root: tx_root(&coinbase, &txids),
-            witness_root: bytes32(6, 1),
-            state_root: [0x11; 48],
-            epoch_root: bytes32(6, 2),
+            witness_root: id48(6, 1),
+            state_root: [0x11; 52],
+            epoch_root: id48(6, 2),
             weight: 4321,
             fees: 9,
             generated: 1 << 70,
@@ -269,8 +277,8 @@ fn gen_split_seed() -> Value {
     Value::Array(
         (0..3u64)
             .map(|i| {
-                let (c, p, q) = (bytes32(7, i), bytes32(8, i), bytes32(9, i));
-                let q = if i == 2 { [0; 32] } else { q };
+                let (c, p, q) = (bytes32(7, i), id48(8, i), id48(9, i));
+                let q = if i == 2 { [0; 48] } else { q };
                 json!({
                     "name": format!("seed-{i}"),
                     "consensus_id": h(&c), "prev_id": h(&p), "parent": h(&q),
@@ -286,7 +294,7 @@ fn split_case(
     m: u64,
     q: u32,
     seed: [u8; 32],
-    contributions: Vec<([u8; 32], U256)>,
+    contributions: Vec<([u8; 52], U256)>,
 ) -> Value {
     let entries = kd_split::aggregate(contributions.clone()).expect("aggregate");
     let (mode, outputs) = match kd_split::split(m, &entries, &seed, q, 1_000_000) {
@@ -369,7 +377,7 @@ fn gen_split() -> Value {
         ),
     ];
     // Many entries: sampled with Q = 256 and Q = 16, several seeds.
-    let many: Vec<([u8; 32], U256)> = (0..700u64)
+    let many: Vec<([u8; 52], U256)> = (0..700u64)
         .map(|i| (canon(12, i % 400), w(1 + (i * 7919) % 100_000)))
         .collect();
     for (k, q) in [(0u64, 256u32), (1, 256), (2, 16), (3, 512)] {
@@ -384,7 +392,7 @@ fn gen_split() -> Value {
     Value::Array(out)
 }
 
-fn node(id: [u8; 32], parent: [u8; 32], hgt: u64, d: u128, cum: u128, pd: [u8; 32]) -> Node {
+fn node(id: [u8; 48], parent: [u8; 48], hgt: u64, d: u128, cum: u128, pd: [u8; 52]) -> Node {
     Node {
         id,
         parent,
@@ -400,18 +408,18 @@ fn node(id: [u8; 32], parent: [u8; 32], hgt: u64, d: u128, cum: u128, pd: [u8; 3
 
 /// A chain of `n` shares with some uncles: uncle `k` sits beside height `5k + 2` and is
 /// included two shares later.
-fn graph(n: u64, seed: u8) -> (HashMap<[u8; 32], Node>, [u8; 32]) {
+fn graph(n: u64, seed: u8) -> (HashMap<[u8; 48], Node>, [u8; 48]) {
     let mut g = HashMap::new();
-    let mut prev = [0u8; 32];
+    let mut prev = [0u8; 48];
     let mut cum = 0u128;
-    let mut pending: Vec<[u8; 32]> = Vec::new();
+    let mut pending: Vec<[u8; 48]> = Vec::new();
     for hgt in 0..n {
         let d = 100 + u128::from((hgt * 37 + u64::from(seed)) % 50);
-        let id = bytes32(20 + seed, hgt);
+        let id = id48(20 + seed, hgt);
         let mut x = node(id, prev, hgt, d, 0, canon(30 + seed, hgt % 5));
         x.timestamp = 1_800_000_000 + 30 * hgt + (hgt * 13 % 17);
         // Uncles waiting two heights.
-        let mut inc: Vec<[u8; 32]> = pending
+        let mut inc: Vec<[u8; 48]> = pending
             .iter()
             .copied()
             .filter(|u| g.get(u).is_some_and(|un: &Node| un.side_height + 2 == hgt))
@@ -425,7 +433,7 @@ fn graph(n: u64, seed: u8) -> (HashMap<[u8; 32], Node>, [u8; 32]) {
         x.cum_difficulty = cum;
         x.uncles = inc;
         if hgt % 5 == 2 {
-            let uid = bytes32(40 + seed, hgt);
+            let uid = id48(40 + seed, hgt);
             let mut u = node(uid, prev, hgt, d + 3, cum, canon(50 + seed, hgt));
             u.timestamp = x.timestamp + 1;
             g.insert(uid, u);
@@ -437,7 +445,7 @@ fn graph(n: u64, seed: u8) -> (HashMap<[u8; 32], Node>, [u8; 32]) {
     (g, prev)
 }
 
-fn shares_json(g: &HashMap<[u8; 32], Node>, with_time: bool) -> Vec<Value> {
+fn shares_json(g: &HashMap<[u8; 48], Node>, with_time: bool) -> Vec<Value> {
     let mut v: Vec<&Node> = g.values().collect();
     v.sort_by_key(|n| (n.side_height, n.id));
     v.iter()
@@ -510,7 +518,7 @@ fn gen_retarget() -> Value {
     }
     // Equal timestamps and a jump: the trimming and the Δt floor.
     let (mut g, tip) = graph(40, 3);
-    let mut ids: Vec<([u8; 32], u64)> = g.values().map(|n| (n.id, n.side_height)).collect();
+    let mut ids: Vec<([u8; 48], u64)> = g.values().map(|n| (n.id, n.side_height)).collect();
     ids.sort_by_key(|x| (x.1, x.0));
     for (i, (id, _)) in ids.iter().enumerate() {
         if let Some(x) = g.get_mut(id) {
@@ -535,11 +543,11 @@ fn gen_retarget() -> Value {
     // outliers, 20 points drop one on each side.
     for (name, n) in [("ten-outliers", 10u64), ("twenty-outliers", 20)] {
         let mut g = HashMap::new();
-        let (mut prev, mut cum) = ([0u8; 32], 0u128);
+        let (mut prev, mut cum) = ([0u8; 48], 0u128);
         for hgt in 0..n {
             let d = 100 + u128::from(hgt * 7 % 11);
             cum += d;
-            let id = bytes32(90, n * 100 + hgt);
+            let id = id48(90, n * 100 + hgt);
             let mut x = node(id, prev, hgt, d, cum, canon(91, hgt % 3));
             x.timestamp = 1_800_000_000 + 30 * hgt;
             if hgt == 0 {
@@ -565,11 +573,11 @@ fn gen_retarget() -> Value {
     // former `|kept| − 1` (19) (D184, owner decision 2026-11-16).
     {
         let mut g = HashMap::new();
-        let (mut prev, mut cum) = ([0u8; 32], 0u128);
+        let (mut prev, mut cum) = ([0u8; 48], 0u128);
         for hgt in 0..20u64 {
             let d = 1000 + u128::from(hgt * 7 % 11);
             cum += d;
-            let id = bytes32(92, hgt);
+            let id = id48(92, hgt);
             let mut x = node(id, prev, hgt, d, cum, canon(93, hgt % 3));
             x.timestamp = 1_800_000_000;
             g.insert(id, x);
@@ -639,7 +647,7 @@ fn gen_mining_key() -> Value {
         out.push(json!({
             "name": name,
             "view": h(ivk.view()),
-            "ok": h(&kd_core::crypto::digest_bytes(ivk.ok())),
+            "ok": h(&kd_core::crypto::wide_bytes(ivk.ok())),
             "mine": h(mk.mine()),
             "network": name,
             "encoded": mk.encode(net).expect("encode"),

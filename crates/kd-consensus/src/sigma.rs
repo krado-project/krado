@@ -2,8 +2,9 @@
 //! and the field-element encodings shared by the D65 native computations (05 §5.3 notation):
 //! `limbs16_u64`, `limbs16_u128`, digests as elements.
 
-use kd_core::types::{Digest, ProofDigest, WideDigest};
-use kd_core::wire::{DecodeError, Reader, Writer};
+use kd_core::field::{PROOF_DIGEST_BYTES, WIDE_BYTES};
+use kd_core::types::{ProofDigest, WideDigest};
+use kd_core::wire::{DecodeError, Reader};
 use kd_crypto::poseidon::DS_STATE;
 
 use crate::state::ConsensusCrypto;
@@ -26,8 +27,9 @@ pub fn elements(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
 }
 
-/// Number of field elements of `σ`.
-pub const SIGMA_LEN: usize = 40;
+/// Number of field elements of `σ`: `13 + 4 + 13 + 4 + 13` (D337, D369, D370).
+pub const SIGMA_LEN: usize = 47;
+const _: () = assert!(SIGMA_LEN == (2 * WIDE_BYTES + PROOF_DIGEST_BYTES) / 4 + 8);
 /// Byte length of the encoding of `σ` (06 §6.7).
 pub const SIGMA_BYTES: usize = 4 * SIGMA_LEN;
 
@@ -48,7 +50,7 @@ pub struct StateVector {
 }
 
 impl StateVector {
-    /// The 40 elements `note_root ‖ limbs16_u64(note_count) ‖ nf_root ‖
+    /// The 47 elements `note_root ‖ limbs16_u64(note_count) ‖ nf_root ‖
     /// limbs16_u64(nf_count) ‖ cbq_root`.
     pub fn to_elements(&self) -> Vec<u32> {
         let mut v = Vec::with_capacity(SIGMA_LEN);
@@ -60,7 +62,7 @@ impl StateVector {
         v
     }
 
-    /// The 160-byte encoding of 06 §6.7 (the 40 elements, 4 bytes little-endian each).
+    /// The 188-byte encoding of 06 §6.7 (the 47 elements, 4 bytes little-endian each).
     pub fn encode(&self) -> [u8; SIGMA_BYTES] {
         let mut out = [0u8; SIGMA_BYTES];
         for (c, e) in out.chunks_exact_mut(4).zip(self.to_elements()) {
@@ -69,14 +71,14 @@ impl StateVector {
         out
     }
 
-    /// Decode the 160-byte encoding: every element canonical and every limb `< 2^16`.
+    /// Decode the 188-byte encoding: every element canonical and every limb `< 2^16`.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut r = Reader::new(bytes);
-        let note_root = r.canonical::<40>()?;
+        let note_root = r.canonical::<WIDE_BYTES>()?;
         let note_count = read_limbs(&mut r)?;
-        let nf_root = r.canonical::<40>()?;
+        let nf_root = r.canonical::<WIDE_BYTES>()?;
         let nf_count = read_limbs(&mut r)?;
-        let cbq_root = r.canonical::<48>()?;
+        let cbq_root = r.canonical::<PROOF_DIGEST_BYTES>()?;
         r.finish()?;
         Ok(Self {
             note_root,
@@ -108,19 +110,6 @@ fn read_limbs(r: &mut Reader<'_>) -> Result<u64, DecodeError> {
     Ok(v)
 }
 
-/// A digest as a wide digest with two extra elements: `d ‖ [a, b]` (the padded `H2` inputs of
-/// a nullifier-tree leaf, 05 §5.3).
-pub fn widen(d: &Digest, a: u32, b: u32) -> WideDigest {
-    let mut w = Writer::new();
-    w.bytes(d);
-    w.bytes(&a.to_le_bytes());
-    w.bytes(&b.to_le_bytes());
-    let v = w.into_bytes();
-    let mut out = [0u8; 40];
-    out.copy_from_slice(&v);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,33 +120,32 @@ mod tests {
         assert_eq!(limbs16_u128(u128::MAX), [0xffff; 8]);
         assert_eq!(limbs16_u128(1u128 << 112), [0, 0, 0, 0, 0, 0, 0, 1]);
         let s = StateVector {
-            note_root: [1; 40],
+            note_root: [1; 52],
             note_count: 0x1_0000_0001,
-            nf_root: [2; 40],
+            nf_root: [2; 52],
             nf_count: 7,
-            cbq_root: [3; 48],
+            cbq_root: [3; 52],
         };
         let b = s.encode();
-        assert_eq!(b.len(), 160);
+        assert_eq!(b.len(), 188);
         assert_eq!(StateVector::decode(&b), Ok(s));
         assert_eq!(s.to_elements().len(), SIGMA_LEN);
         assert_eq!(
-            &b[40..56],
+            &b[52..68],
             &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
         );
-        assert_eq!(&b[56..96], &[2; 40]);
+        assert_eq!(&b[68..120], &[2; 52]);
         assert_eq!(
-            &b[96..112],
+            &b[120..136],
             &[7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
-        assert_eq!(&b[112..160], &[3; 48]);
+        assert_eq!(&b[136..188], &[3; 52]);
         let mut bad = b;
-        bad[40..44].copy_from_slice(&(1u32 << 16).to_le_bytes());
+        bad[52..56].copy_from_slice(&(1u32 << 16).to_le_bytes());
         assert!(StateVector::decode(&bad).is_err());
-        assert!(StateVector::decode(&b[..159]).is_err());
+        assert!(StateVector::decode(&b[..187]).is_err());
         let mut long = b.to_vec();
         long.extend_from_slice(&[0; 56]);
         assert!(StateVector::decode(&long).is_err());
-        assert_eq!(widen(&[0; 32], 20, 0)[32..36], 20u32.to_le_bytes());
     }
 }

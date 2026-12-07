@@ -50,7 +50,7 @@ pub use rx::{
     SelfTest, Vm, commitment, force_jit_off, jit_self_test, probe_jit, probe_jit_self,
     run_selftest_if_requested, selftest_cli,
 };
-pub use seed::{RX_EPOCH, RX_LAG, seed_height};
+pub use seed::{RX_EPOCH, RX_LAG, rx_key, seed_height};
 
 /// `true` iff the crate was built with the test-only `upstream-salt` feature,
 /// i.e. it computes upstream (Monero) RandomX hashes, **not** krado ones.

@@ -50,8 +50,10 @@ def test_kdf_field():
 
 
 def test_sha3_labeled():
-    assert sha3_labeled("txid", b"abc") == hashlib.sha3_256(b"krado/v1/txidabc").digest()
-    assert sha3_labeled("seed-checksum", b"") == hashlib.sha3_256(b"krado/v1/seed-checksum").digest()
+    # every labelled hash is SHA3-384 (D340)
+    assert sha3_labeled("txid", b"abc") == hashlib.sha3_384(b"krado/v1/txidabc").digest()
+    assert sha3_labeled("seed-checksum", b"") == hashlib.sha3_384(b"krado/v1/seed-checksum").digest()
+    assert len(sha3_labeled("block", b"")) == 48
 
 
 def test_hashlib_known_answers():

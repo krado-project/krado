@@ -14,10 +14,10 @@ use std::time::Instant;
 mod support;
 
 use kd_epoch::config::F;
-use kd_epoch::native::synth::{EpochBuilder, SynthBlock, digest, synthetic_start, testkit_tx};
+use kd_epoch::native::synth::{EpochBuilder, SynthBlock, synthetic_start, testkit_tx, wide};
 use kd_epoch::native::{LeafJob, replay};
 use kd_epoch::prover::{NoStore, Node, Progress, Prover};
-use kd_epoch::statement::{Dig8, root_level, task_level_of};
+use kd_epoch::statement::{PD, Pd, root_level, task_level_of};
 use kd_epoch::{ParamSet, RelationId};
 use p3_field::PrimeCharacteristicRing;
 use support::chain::{BlockPlan, Builder, Scenario, devnet};
@@ -134,7 +134,7 @@ fn node_costs() {
             85 => {
                 b = SynthBlock::miner(h, 2_000_000);
                 for k in 1..80 {
-                    b.coinbase.push((digest(9000 + k), 1_000_000 + k));
+                    b.coinbase.push((wide(9000 + k), 1_000_000 + k));
                 }
             }
             _ => {}
@@ -149,8 +149,8 @@ fn node_costs() {
     })
     .expect("replay");
     let d = root_level(r.n);
-    let pd: Dig8 = core::array::from_fn(|i| F::from_u64(i as u64 + 1));
-    let zero = [F::ZERO; 8];
+    let pd: Pd = core::array::from_fn(|i| F::from_u64(i as u64 + 1));
+    let zero = [F::ZERO; PD];
     let leaf_pd = if task_level_of(d) == 1 { pd } else { zero };
     println!(
         "synthetic epoch: n = {}, d = {d}, templates {:?}",

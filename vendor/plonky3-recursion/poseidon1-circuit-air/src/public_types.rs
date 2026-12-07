@@ -399,6 +399,20 @@ impl KoalaBearD1Width24 {
         )
         .with_min_height(min_height)
     }
+
+    /// The table with witness-bus keys padded to degree 16 (krado patch: KoalaBear `X^16 - 3`).
+    pub fn default_air_with_preprocessed_witness_bus16(
+        preprocessed: Vec<KoalaBear>,
+        min_height: usize,
+    ) -> Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16 {
+        let (full, partial) = Self::round_constants();
+        Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16::new_with_preprocessed(
+            full,
+            partial,
+            preprocessed,
+        )
+        .with_min_height(min_height)
+    }
 }
 
 /// KoalaBear, quartic extension, 16-element state.
@@ -601,6 +615,22 @@ pub type Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5 = Poseidon1CircuitAir<
     { KoalaBearD1Width24::HALF_FULL_ROUNDS },
     { KoalaBearD1Width24::PARTIAL_ROUNDS },
     5,
+>;
+
+/// [`KoalaBearD1Width24`] with witness-bus keys padded to degree-16 width (krado patch: the
+/// KoalaBear extension `X^16 - 3` of the Q128 profile).
+pub type Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16 = Poseidon1CircuitAir<
+    KoalaBear,
+    { KoalaBearD1Width24::D },
+    { KoalaBearD1Width24::WIDTH },
+    { KoalaBearD1Width24::WIDTH_EXT },
+    { KoalaBearD1Width24::RATE_EXT },
+    { KoalaBearD1Width24::CAPACITY_EXT },
+    { KoalaBearD1Width24::SBOX_DEGREE },
+    { KoalaBearD1Width24::SBOX_REGISTERS },
+    { KoalaBearD1Width24::HALF_FULL_ROUNDS },
+    { KoalaBearD1Width24::PARTIAL_ROUNDS },
+    16,
 >;
 
 /// KoalaBear Poseidon1 circuit AIR with quartic extension and 16-element state.

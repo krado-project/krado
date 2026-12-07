@@ -166,7 +166,7 @@ impl OverlayType {
                     + INDEX_MAX_LEN
                     + 1
                     + MAX_PAYEE_LIST_LEN as u64
-                    + 3
+                    + wire::varint_len(MAX_EPOCH_PROOF_BYTES as u64) as u64
                     + MAX_EPOCH_PROOF_BYTES as u64
             }
             Self::Assign => VARINT_MAX + 32 + 1 + MAX_CLAIMS as u64 * CLAIM_ENTRY_MAX,
@@ -772,7 +772,7 @@ mod tests {
     use crate::payee::Pd;
 
     fn pd(i: u8) -> Pd {
-        let mut b = [0u8; 32];
+        let mut b = [0u8; 52];
         b[0] = i;
         Pd::new(b).unwrap()
     }
@@ -1023,7 +1023,7 @@ mod tests {
             OverlayType::Node.max_len()
         );
         assert_eq!(OverlaySizePolicy.max_len(&[0x13]), 1);
-        assert_eq!(OverlayType::Node.max_len(), 2_004_118);
+        assert_eq!(OverlayType::Node.max_len(), 3_962_596);
     }
 
     #[test]

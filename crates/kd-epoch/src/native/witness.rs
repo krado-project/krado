@@ -13,10 +13,10 @@
 
 use std::sync::Arc;
 
-use kd_circuit::codec::TxProof;
+use crate::leaf::TxProof;
 
 use crate::leaf::Template;
-use crate::statement::{Dig8, Digest, Wide};
+use crate::statement::{Dig8, Digest, Pd, Wide};
 
 /// `σ` (05 §5.3) in circuit form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +46,9 @@ pub struct AccW {
     pub out_index: u32,
     /// `phase`: 1 maturing, 2 transactions, 3 coinbase.
     pub phase: u32,
-    /// `q_new`: queue digest of the block's coinbase (`0^12` before the coinbase starts).
+    /// `q_new`: queue digest of the block's coinbase (`0^13` before the coinbase starts).
     pub q_new: Digest,
-    /// `q_mat`: queue digest of the maturing commitments (`0^12` below `COINBASE_MATURITY`).
+    /// `q_mat`: queue digest of the maturing commitments (`0^13` below `COINBASE_MATURITY`).
     pub q_mat: Digest,
     /// `matured_left`: maturing commitments still to come (phase 1) or coinbase outputs still
     /// to come (phase 3); 0 in phase 2.
@@ -129,7 +129,7 @@ pub struct CoinbaseOutW {
     /// `g = grp + 1` (closes group `grp` first).
     pub advance: bool,
     /// The output's payment destination.
-    pub pd: Dig8,
+    pub pd: Pd,
     /// The output's value.
     pub v: u64,
 }

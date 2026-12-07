@@ -750,7 +750,7 @@ impl kd_node::rpc::RpcEvents for TestEvents {
     fn own_txs_use_stem_pool(&self) -> bool {
         true
     }
-    fn tx_submitted(&self, _: [u8; 32]) {}
+    fn tx_submitted(&self, _: [u8; 48]) {}
     fn block_submitted(&self) {}
     fn epoch_proof_submitted(&self, _: u64) {}
     fn net_stats(&self) -> Option<serde_json::Value> {

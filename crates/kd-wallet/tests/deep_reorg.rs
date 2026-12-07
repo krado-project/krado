@@ -63,7 +63,7 @@ fn deep_wallet(node: &Shared) -> Wallet {
 }
 
 /// Mine `count` blocks paying `pd`, each `gap` seconds after its parent.
-fn mine_spaced(node: &Shared, pd: [u8; 32], count: usize, gap: u64) {
+fn mine_spaced(node: &Shared, pd: [u8; 52], count: usize, gap: u64) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + gap;
@@ -71,7 +71,9 @@ fn mine_spaced(node: &Shared, pd: [u8; 32], count: usize, gap: u64) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -117,14 +119,14 @@ fn fingerprint(node: &Shared) -> String {
     )
 }
 
-fn mempool_txids(node: &Shared) -> Vec<[u8; 32]> {
+fn mempool_txids(node: &Shared) -> Vec<kd_core::ids::Id> {
     let n = node.lock().unwrap();
-    let mut v: Vec<[u8; 32]> = n.mempool().iter().map(|e| e.txid).collect();
+    let mut v: Vec<kd_core::ids::Id> = n.mempool().iter().map(|e| e.txid).collect();
     v.sort_unstable();
     v
 }
 
-fn is_spent(node: &Shared, nf: &[u8; 32]) -> bool {
+fn is_spent(node: &Shared, nf: &[u8; 36]) -> bool {
     node.lock().unwrap().state().is_spent(nf)
 }
 

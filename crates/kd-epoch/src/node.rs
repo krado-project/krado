@@ -4,7 +4,7 @@
 use p3_circuit::{Circuit, StatementSchema};
 use p3_circuit_prover::batch_stark_prover::{
     NUM_PRIMITIVE_TABLES, StatementAirBuilder, StatementPreprocessor, StatementProver,
-    poseidon1_air_builders_d5, recompose_air_builders,
+    poseidon1_air_builders_d16, recompose_air_builders,
 };
 use p3_circuit_prover::common::{NpoAirBuilder, NpoPreprocessor};
 use p3_circuit_prover::{
@@ -22,7 +22,7 @@ pub type NodeProof = BatchStarkProof<NodeConfig>;
 pub type NodeVerifier = CircuitVerifier<NodeConfig>;
 
 /// Extension degree of the challenge field.
-pub const D: usize = 5;
+pub const D: usize = crate::config::EXT_DEGREE;
 
 type Preprocessors = Vec<Box<dyn NpoPreprocessor<F>>>;
 type AirBuilders = Vec<Box<dyn NpoAirBuilder<NodeConfig, D>>>;
@@ -33,7 +33,7 @@ fn tables(schema: &StatementSchema) -> (Preprocessors, AirBuilders) {
         Box::new(RecomposePreprocessor::new(true)),
         Box::new(StatementPreprocessor::new(schema.clone())),
     ];
-    let mut air_builders = poseidon1_air_builders_d5::<NodeConfig>();
+    let mut air_builders = poseidon1_air_builders_d16::<NodeConfig>();
     air_builders.extend(recompose_air_builders::<NodeConfig, D>(1, true));
     air_builders.push(Box::new(StatementAirBuilder::<D>::new(schema.clone())));
     (preprocessors, air_builders)

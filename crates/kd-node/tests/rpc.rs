@@ -42,7 +42,7 @@ async fn mine_and_query_over_rpc() {
         let t: Value = client
             .request(
                 "get_block_template",
-                rpc_params![json!({"miner_pd": hex::encode([5u8; 32])})],
+                rpc_params![json!({"miner_pd": hex::encode([5u8; 52])})],
             )
             .await
             .expect("template");
@@ -78,7 +78,7 @@ async fn mine_and_query_over_rpc() {
     let body =
         BlockBody::decode(&hex::decode(blocks[0]["body"].as_str().expect("b")).expect("hex"))
             .expect("body");
-    assert_eq!(body.coinbase.outputs[0].pd, [5; 32]);
+    assert_eq!(body.coinbase.outputs[0].pd, [5; 52]);
 
     // A transaction submitted over RPC lands in the mempool.
     let (tx, w) = {
@@ -121,7 +121,7 @@ async fn mine_over_rpc(client: &jsonrpsee_http_client::HttpClient) {
     let t: Value = client
         .request(
             "get_block_template",
-            rpc_params![json!({"miner_pd": hex::encode([5u8; 32])})],
+            rpc_params![json!({"miner_pd": hex::encode([5u8; 52])})],
         )
         .await
         .expect("template");
@@ -316,7 +316,7 @@ fn tier_tx(n: &Node, tier: u8, k: u16) -> (kd_core::types::Tx, kd_core::types::W
     tx.fee_tier = tier;
     tx.nullifiers = (0..2u8)
         .map(|j| {
-            let mut d = [0u8; 32];
+            let mut d = [0u8; 36];
             d[..3].copy_from_slice(&[kb[0], kb[1], j + 1]);
             d
         })
@@ -384,8 +384,8 @@ async fn fee_floor_over_rpc() {
     let fee_of =
         |i: usize, k: &str| -> u128 { tiers[i][k].as_str().expect("fee").parse().expect("u128") };
     let f_min: u128 = fee["f_min"].as_str().expect("f").parse().expect("u128");
-    let w2 = kd_consensus::weight::nominal_weight(&p, 179, p.witness_max[0]);
-    let w8 = kd_consensus::weight::nominal_weight(&p, 179 + 6 * 32, p.witness_max[1]);
+    let w2 = kd_consensus::weight::nominal_weight(&p, 195, p.witness_max[0]);
+    let w8 = kd_consensus::weight::nominal_weight(&p, 195 + 6 * 36, p.witness_max[1]);
     assert_eq!(fee_of(0, "fee_2x2"), f_min * u128::from(w2));
     assert_eq!(fee_of(0, "fee_8x2"), f_min * u128::from(w8));
     assert_eq!(fee_of(3, "fee_2x2"), 1000 * fee_of(0, "fee_2x2"));
@@ -425,7 +425,9 @@ async fn fee_floor_over_rpc() {
     assert!(used + w2 > 8_000_000, "full");
     let (t, fee) = rpc_floor(&client).await;
     assert_eq!(t, json!(1));
-    assert!(fee["mempool_fill_permille"].as_u64().expect("permille") >= 990);
+    // Full: less than one 2→2 transaction is free (with Q128 weights that is up to 3.8 %).
+    let free_permille = (w2 * 1000).div_ceil(8_000_000);
+    assert!(fee["mempool_fill_permille"].as_u64().expect("permille") >= 1000 - free_permille);
     // The reported tier is admitted (it evicts one tier-0 entry).
     {
         let mut n = node.lock().expect("lock");
@@ -497,7 +499,7 @@ async fn validate_block_template_over_rpc() {
     let t: Value = client
         .request(
             "get_block_template",
-            rpc_params![json!({"miner_pd": hex::encode([5u8; 32])})],
+            rpc_params![json!({"miner_pd": hex::encode([5u8; 52])})],
         )
         .await
         .expect("template");
@@ -519,7 +521,7 @@ async fn validate_block_template_over_rpc() {
                 n.crypto(),
                 &[a.clone(), b.clone()],
                 vec![],
-                [5; 32],
+                [5; 52],
                 vec![0x50, 1],
                 ts,
             )
@@ -623,7 +625,7 @@ async fn validate_block_template_over_rpc() {
         code(call(req(&side, &body.coinbase, supplied_b.clone())).await),
         -32013
     );
-    side.prev_id = [0xab; 32];
+    side.prev_id = [0xab; 48];
     assert_eq!(
         code(call(req(&side, &body.coinbase, supplied_b.clone())).await),
         -32010

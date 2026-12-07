@@ -27,7 +27,7 @@ def kdf_f(label, inputs, n):
 # ---------------------------------------------------------------- 02 §2.2 key hierarchy
 
 def spend_key(master, a):
-    return kdf_f("spend", [master, u32le(a)], 8)
+    return kdf_f("spend", [master, u32le(a)], DIGEST)
 
 
 def ak_of(sk):
@@ -39,7 +39,8 @@ def nk_of(sk):
 
 
 def ok_of(ak, nk, owner_type=OWNER_TYPE_KEY):
-    return sponge(DS_OK, [owner_type] + list(ak) + list(nk), DIGEST)
+    # ok is a wide digest (D338): a collision of two own key sets would double-spend.
+    return sponge(DS_OK, [owner_type] + list(ak) + list(nk), WIDE)
 
 
 def view_root(master, a):
@@ -75,7 +76,8 @@ def internal_diversifier(out):
 
 
 def pd_of(ok, d):
-    return sponge(DS_PD, list(ok) + list(d), DIGEST)
+    # pd is a wide digest (D338).
+    return sponge(DS_PD, list(ok) + list(d), WIDE)
 
 
 class Account:
@@ -160,7 +162,7 @@ def channel_mask(K, n, rho):
 
 
 def channel_rcm(K, n, rho):
-    return kdf_f("out-rcm", [K, u32le(n), digest_to_bytes(rho)], 8)
+    return kdf_f("out-rcm", [K, u32le(n), digest_to_bytes(rho)], DIGEST)
 
 
 def enc_value(v, mask):
@@ -197,8 +199,8 @@ def channel_output(K, n, pd, v, rho):
 def statement_elements(pool_id, root, nullifiers, cm_out, fee, txid):
     """pool_id || root || nf[0..n_in] || cm_out[0..2] || limbs(fee) || pack_fixed(txid)."""
     txid = bytes(txid)
-    if len(txid) != 32:
-        raise ValueError("txid must be 32 bytes")
+    if len(txid) != 48:
+        raise ValueError("txid must be 48 bytes (SHA3-384, D340)")
     if len(root) != WIDE or any(len(c) != WIDE for c in cm_out) or len(cm_out) != 2:
         raise ValueError("root / cm_out must be wide digests, two outputs")
     if len(nullifiers) not in (2, 8) or any(len(n) != DIGEST for n in nullifiers):
@@ -221,16 +223,16 @@ def statement_hash(elements):
 def statement_node(left, right):
     """Statement-tree node H(DS_STMTNODE, left || right) over two proof digests (D64)."""
     if len(left) != PROOF_DIGEST or len(right) != PROOF_DIGEST:
-        raise ValueError("statement-tree nodes are 12-element proof digests")
+        raise ValueError("statement-tree nodes are 13-element proof digests")
     return sponge(DS_STMTNODE, list(left) + list(right), PROOF_DIGEST)
 
 
 def statement_merkle_root(leaves):
-    """S_E: Merkle root with nodes H(DS_STMTNODE, l || r), leaves padded with the zero 12-element
+    """S_E: Merkle root with nodes H(DS_STMTNODE, l || r), leaves padded with the zero 13-element
     digest to a power of two (m = 0: one zero leaf; m = 1: s_1)."""
     layer = [list(x) for x in leaves]
     if any(len(x) != PROOF_DIGEST for x in layer):
-        raise ValueError("statement hashes are 12-element proof digests")
+        raise ValueError("statement hashes are 13-element proof digests")
     if not layer:
         layer = [list(ZERO_PROOF_DIGEST)]
     size = 1

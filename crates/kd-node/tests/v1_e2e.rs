@@ -57,7 +57,8 @@
 //! pause after each own block, default 0), `KD_E2E_FAST_THREADS` (mining threads of nodes 1
 //! and 2 during the stall and until pruning resumes, default 6), `KD_E2E_OUT` (report and logs; default
 //! `<work dir>/out`), `KD_E2E_DIR` (work directory, kept), `KD_E2E_KEEP` (keep the temporary
-//! work directory), `KD_BIN_DIR` (directory of `kd-wallet-cli`,
+//! work directory), `KD_E2E_STOP_AFTER_PHASE` (`5`: stop after phase 5, report marked partial;
+//! default: every phase), `KD_BIN_DIR` (directory of `kd-wallet-cli`,
 //! `kd-wallet-rpc` and `krado-aggregator`). Every child process is killed when the test
 //! ends, also on panic.
 //!
@@ -94,7 +95,9 @@ const COIN: u64 = 1_000_000_000_000;
 /// Height the chain must reach before the wallets spend (coinbase maturity 60 plus the anchor
 /// depth and a margin).
 const START_HEIGHT: u64 = 80;
-const BURN_PD: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// The all-zero wide digest (52 bytes, D369) as `--miner-pd`.
+const BURN_PD: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+const _: () = assert!(BURN_PD.len() == 2 * kd_core::field::WIDE_BYTES);
 const MIN: u64 = 60;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -130,8 +133,8 @@ fn pd_of(d: &mut Devnet, wallet: &str, node: usize) -> String {
         .to_owned()
 }
 
-fn pd_bytes(s: &str) -> [u8; 32] {
-    hex::decode(s).expect("hex").try_into().expect("32 bytes")
+fn pd_bytes(s: &str) -> [u8; 52] {
+    hex::decode(s).expect("hex").try_into().expect("44 bytes")
 }
 
 fn u(v: &Value) -> u64 {
@@ -722,6 +725,15 @@ fn v1_end_to_end_with_real_proofs() {
         .collect();
     let stats_height = d.height(n3);
     phase(&mut report, "5_restore", t_phase);
+    // KD_E2E_STOP_AFTER_PHASE=5: end here (phases 6-8 not run); the report says so.
+    if env_u64("KD_E2E_STOP_AFTER_PHASE", 8) <= 5 {
+        report["partial"] = json!(true);
+        report["completed_through_phase"] = json!("5_restore");
+        report["not_run"] = json!(["6_stall", "7_reorg", "8_final"]);
+        log("KD_E2E_STOP_AFTER_PHASE: stopping after phase 5; phases 6-8 not run");
+        finish(report, &mut d, &agg, kind, &out, stats_height, stats);
+        return;
+    }
 
     // ------------------------------------------------------------------ 6. stall (05 §5.10)
     let t_phase = Instant::now();
@@ -1278,7 +1290,7 @@ fn v1_end_to_end_with_real_proofs() {
     let mut prev_ep = 0u64;
     let mut final_claims = Vec::new();
     let mut paid_g = 0u128;
-    let mut pds: BTreeMap<u64, [u8; 32]> = BTreeMap::new();
+    let mut pds: BTreeMap<u64, [u8; 52]> = BTreeMap::new();
     for (id, h, _) in &chain {
         let k = h.epochs_proven.saturating_sub(prev_ep);
         for i in 0..usize::try_from(k).unwrap_or(0) {
@@ -1297,7 +1309,7 @@ fn v1_end_to_end_with_real_proofs() {
     assert!(prev_ep >= 4, "epochs 0…3 claimed on the final chain");
     if kind == AggKind::Binary {
         // 07 §7.8: a fresh payout subaddress for every epoch.
-        let distinct: std::collections::BTreeSet<[u8; 32]> = pds.values().copied().collect();
+        let distinct: std::collections::BTreeSet<[u8; 52]> = pds.values().copied().collect();
         assert_eq!(
             distinct.len(),
             pds.len(),
@@ -1305,7 +1317,7 @@ fn v1_end_to_end_with_real_proofs() {
         );
     }
     let paid_pd: u128 = {
-        let set: std::collections::BTreeSet<[u8; 32]> = pds.values().copied().collect();
+        let set: std::collections::BTreeSet<[u8; 52]> = pds.values().copied().collect();
         chain
             .iter()
             .flat_map(|(_, _, b)| b.coinbase.outputs.iter())
@@ -1326,7 +1338,7 @@ fn v1_end_to_end_with_real_proofs() {
     }
     // Balances: A = its coinbase on the final chain − payments − fees; B; G = the payouts.
     let pd_a_b = pd_bytes(&pd_a);
-    let sum_to = |pd: &[u8; 32]| -> u128 {
+    let sum_to = |pd: &[u8; 52]| -> u128 {
         chain
             .iter()
             .flat_map(|(_, _, b)| b.coinbase.outputs.iter())
@@ -1369,6 +1381,20 @@ fn v1_end_to_end_with_real_proofs() {
     phase(&mut report, "8_final", t_phase);
 
     // ------------------------------------------------------------------ report
+    finish(report, &mut d, &agg, kind, &out, stats_height, stats);
+}
+
+/// Writes `report.json` (aggregator records, bandwidth, data directory sizes), kills every
+/// child process and copies the logs to `out`.
+fn finish(
+    mut report: Value,
+    d: &mut Devnet,
+    agg: &Aggregator,
+    kind: AggKind,
+    out: &std::path::Path,
+    stats_height: u64,
+    stats: Vec<Value>,
+) {
     let recs = agg.with(|s| {
         json!({
             "keygen_secs": s.keygen_secs,

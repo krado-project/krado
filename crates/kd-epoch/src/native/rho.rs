@@ -1,9 +1,9 @@
 //! Field encodings and digests of the running state (04 §4.5.3):
 //!
 //! ```text
-//! σ    = note_root (10) ‖ limbs16_u64(note_count) (4) ‖ nf_root (10) ‖ limbs16_u64(nf_count) (4) ‖ cbq_root (12)
+//! σ    = note_root (13) ‖ limbs16_u64(note_count) (4) ‖ nf_root (13) ‖ limbs16_u64(nf_count) (4) ‖ cbq_root (13)
 //! acc  = limbs16_u128(fees_acc) (8) ‖ limbs16_u64(weight_acc) (4) ‖ limbs16_u128(cb_acc) (8) ‖ [out_index] ‖ [phase]
-//!        ‖ q_new (12) ‖ q_mat (12) ‖ [matured_left] ‖ [grp] ‖ [grp_n] ‖ limbs16_u64(grp_acc) (4)
+//!        ‖ q_new (13) ‖ q_mat (13) ‖ [matured_left] ‖ [grp] ‖ [grp_n] ‖ limbs16_u64(grp_acc) (4)
 //! D(ρ) = R_h = S12(DS_STATE, limbs16_u64(h) ‖ σ)                 closed
 //! D(ρ) = S12(DS_RUNSTATE, limbs16_u64(h) ‖ σ ‖ acc)               open
 //! ```
@@ -17,12 +17,14 @@ use crate::native::witness::{AccW, RhoW, SigmaW};
 use crate::statement::{Digest, elements_n, limbs16_u64, limbs16_u128, s12};
 
 /// Elements of `σ` (05 §5.3; the registry fields of D105 were removed by D132).
-pub const SIGMA_LEN: usize = 40;
+pub const SIGMA_LEN: usize = 3 * crate::statement::WIDE + 8;
+const _: () = assert!(SIGMA_LEN == 47);
 /// Elements of `acc`.
-pub const ACC_LEN: usize = 53;
+pub const ACC_LEN: usize = 8 + 4 + 8 + 2 + 2 * crate::config::DIGEST + 3 + 4;
+const _: () = assert!(ACC_LEN == 55);
 
 impl SigmaW {
-    /// The 40 elements of `σ`.
+    /// The 47 elements of `σ`.
     pub fn elements(&self) -> Vec<F> {
         let mut v = Vec::with_capacity(SIGMA_LEN);
         v.extend_from_slice(&self.note_root);
@@ -47,11 +49,11 @@ impl SigmaW {
     /// The consensus state vector.
     pub fn to_state(&self) -> StateVector {
         use crate::statement::bytes_of;
-        let mut note_root = [0u8; 40];
+        let mut note_root = [0u8; kd_core::field::WIDE_BYTES];
         note_root.copy_from_slice(&bytes_of(&self.note_root));
-        let mut nf_root = [0u8; 40];
+        let mut nf_root = [0u8; kd_core::field::WIDE_BYTES];
         nf_root.copy_from_slice(&bytes_of(&self.nf_root));
-        let mut cbq_root = [0u8; 48];
+        let mut cbq_root = [0u8; kd_core::field::PROOF_DIGEST_BYTES];
         cbq_root.copy_from_slice(&bytes_of(&self.cbq_root));
         StateVector {
             note_root,
@@ -71,7 +73,7 @@ impl SigmaW {
 }
 
 impl AccW {
-    /// The 53 elements of `acc`.
+    /// The 55 elements of `acc`.
     pub fn elements(&self) -> Vec<F> {
         let mut v = Vec::with_capacity(ACC_LEN);
         v.extend_from_slice(&limbs16_u128(self.fees));

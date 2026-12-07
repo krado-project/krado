@@ -1,11 +1,10 @@
 //! Deep scan (07 §7.1, D190): a recovery path, not consensus.
 //!
 //! The normal scan indexes the tags of a channel's look-ahead window only (`n` below the
-//! highest counter seen plus `W`, `W_self` for the self channel), so a payment on a counter far ahead — chosen by a
-//! compromised payer's PC, which a signer cannot rule out for a deposit address — is invisible
-//! to it. Wallets never build a payment (nor an authorized account's change) on a counter
-//! `n ≥ 2^20` and signers refuse one ([`crate::MAX_CHANNEL_COUNTER`], 07 §7.3, §7.14), so a
-//! scan of every counter below the bound finds every output a signer approved.
+//! highest counter seen plus `W`, `W_self` for the self channel), so a payment on a counter far
+//! ahead — chosen by a faulty or hostile payer — is invisible to it. Wallets never build a
+//! payment on a counter `n ≥ 2^20` ([`crate::MAX_CHANNEL_COUNTER`], 07 §7.3), so a scan of
+//! every counter below the bound finds every output an honest wallet built.
 //!
 //! [`Wallet::deep_scan`] computes the tags of all `2^20` counters of the chosen channels —
 //! a deposit address, the account's self (change) channel, or every contact channel received
@@ -25,6 +24,7 @@ use std::collections::BTreeMap;
 
 use kd_core::channel::{self, open_channel_output};
 use kd_core::crypto::{digest_bytes, digest_fe, wide_fe};
+use kd_core::ids::Id;
 use kd_core::note::output_rho;
 
 use crate::MAX_CHANNEL_COUNTER;
@@ -51,7 +51,7 @@ pub struct DeepHit {
     /// Height of its block.
     pub height: u64,
     /// Its transaction.
-    pub txid: [u8; 32],
+    pub txid: Id,
     /// Its output index.
     pub index: u8,
     /// Its channel counter.
@@ -85,10 +85,10 @@ type Hits = Vec<([u8; 32], DeepHit)>;
 
 /// Gates a contact's lookups until the scanner passes its exact opening output.
 #[derive(Clone, Copy)]
-struct OpeningGate(Option<([u8; 32], u8)>);
+struct OpeningGate(Option<(Id, u8)>);
 
 impl OpeningGate {
-    fn observe(&mut self, outpoint: ([u8; 32], u8)) {
+    fn observe(&mut self, outpoint: (Id, u8)) {
         if self.0 == Some(outpoint) {
             self.0 = None;
         }
@@ -264,7 +264,7 @@ impl Wallet {
                             let rho = output_rho(&nf0, u32::from(j))?;
                             let cm =
                                 wide_fe(&o.cm).map_err(|_| WalletError::InconsistentChain("cm"))?;
-                            let pd = digest_fe(&ch.pd)?;
+                            let pd = wide_fe(&ch.pd)?;
                             let Some(note) =
                                 open_channel_output(&ch.key, n, &pd, &rho, &o.enc_v, &cm)?
                             else {
@@ -377,13 +377,13 @@ mod tests {
 
     #[test]
     fn lookup_waits_for_the_exact_contact_opening() {
-        let opening = ([1; 32], 1);
+        let opening = ([1; 48], 1);
         let mut contact = OpeningGate(Some(opening));
-        let mut unrelated = OpeningGate(Some(([2; 32], 0)));
+        let mut unrelated = OpeningGate(Some(([2; 48], 0)));
         let deposit = OpeningGate(None);
         assert!(!contact.allows_lookup());
-        contact.observe(([1; 32], 0));
-        contact.observe(([2; 32], 1));
+        contact.observe(([1; 48], 0));
+        contact.observe(([2; 48], 1));
         assert!(!contact.allows_lookup());
         contact.observe(opening);
         unrelated.observe(opening);

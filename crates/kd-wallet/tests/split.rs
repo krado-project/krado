@@ -34,14 +34,14 @@ fn fee(node: &Shared, shape: usize, first_contact: bool) -> u64 {
     let a = n.state().tip().height - 9;
     let f = n.state().f_min_at(a).unwrap();
     let p = params();
-    let len = [179u64, 371][shape] + if first_contact { 1_120 } else { 0 };
+    let len = [211u64, 427][shape] + if first_contact { 1_120 } else { 0 };
     let w = nominal_weight(&p, len, p.witness_max[shape]);
     u64::try_from(implied_fee(&p, 0, f, w).unwrap()).unwrap()
 }
 
 /// Spendable notes, largest first: `(rho, value)`.
-fn spendable(w: &Wallet) -> Vec<([u8; 32], u64)> {
-    let mut v: Vec<([u8; 32], u64)> = w
+fn spendable(w: &Wallet) -> Vec<([u8; 36], u64)> {
+    let mut v: Vec<([u8; 36], u64)> = w
         .coins()
         .unwrap()
         .into_iter()
@@ -52,7 +52,7 @@ fn spendable(w: &Wallet) -> Vec<([u8; 32], u64)> {
     v
 }
 
-fn sum(v: &[([u8; 32], u64)]) -> u64 {
+fn sum(v: &[([u8; 36], u64)]) -> u64 {
     v.iter().map(|(_, x)| x).sum()
 }
 
@@ -121,17 +121,17 @@ fn split_payment_in_three_transactions() {
             .collect::<Vec<_>>(),
         vec![(first, f8, 8), (second, f8, 8), (1, f2, 1)]
     );
-    let spent_rhos: Vec<[u8; 32]> = txs
+    let spent_rhos: Vec<[u8; 36]> = txs
         .iter()
         .flat_map(|p| a.sent(&p.txid).unwrap().unwrap().inputs)
         .collect();
-    let mut expect: Vec<[u8; 32]> = notes[..16].iter().map(|(r, _)| *r).collect();
+    let mut expect: Vec<[u8; 36]> = notes[..16].iter().map(|(r, _)| *r).collect();
     expect.push(notes.last().unwrap().0);
     let mut got = spent_rhos.clone();
     got.sort_unstable();
     expect.sort_unstable();
     // Equal-valued notes are interchangeable: compare values where rhos differ.
-    let value_of = |r: &[u8; 32]| notes.iter().find(|(x, _)| x == r).unwrap().1;
+    let value_of = |r: &[u8; 36]| notes.iter().find(|(x, _)| x == r).unwrap().1;
     let mut gv: Vec<u64> = got.iter().map(value_of).collect();
     let mut ev: Vec<u64> = expect.iter().map(value_of).collect();
     gv.sort_unstable();
@@ -160,7 +160,7 @@ fn split_payment_in_three_transactions() {
     }
 }
 
-fn sum_of(notes: &[([u8; 32], u64)], rhos: &[[u8; 32]]) -> u64 {
+fn sum_of(notes: &[([u8; 36], u64)], rhos: &[[u8; 36]]) -> u64 {
     rhos.iter()
         .map(|r| notes.iter().find(|(x, _)| x == r).unwrap().1)
         .sum()
@@ -172,7 +172,7 @@ fn split_with_coin_control_uses_only_the_chosen_notes() {
     let dest = b.address(0).unwrap();
     let notes = spendable(&a);
     // Ten of the smallest notes.
-    let chosen: Vec<([u8; 32], u64)> = notes[notes.len() - 10..].to_vec();
+    let chosen: Vec<([u8; 36], u64)> = notes[notes.len() - 10..].to_vec();
     let (f2, f8) = (fee(&node, 0, true), fee(&node, 1, true));
     let amount = sum(&chosen) - f8 - f2;
     let mut r = req(&dest, amount);
@@ -181,12 +181,12 @@ fn split_with_coin_control_uses_only_the_chosen_notes() {
     assert_eq!((q.txs, q.total_inputs), (2, 10));
     assert_eq!(q.max_amount_total, amount);
     let txs = a.build_transfer_split(&r).unwrap();
-    let mut used: Vec<[u8; 32]> = txs
+    let mut used: Vec<[u8; 36]> = txs
         .iter()
         .flat_map(|p| a.sent(&p.txid).unwrap().unwrap().inputs)
         .collect();
     used.sort_unstable();
-    let mut want: Vec<[u8; 32]> = chosen.iter().map(|(rho, _)| *rho).collect();
+    let mut want: Vec<[u8; 36]> = chosen.iter().map(|(rho, _)| *rho).collect();
     want.sort_unstable();
     assert_eq!(used, want);
     assert_eq!(txs.iter().map(|p| p.amount).sum::<u64>(), amount);
@@ -194,7 +194,7 @@ fn split_with_coin_control_uses_only_the_chosen_notes() {
     let mut r = req(&dest, 1);
     r.inputs = Some(
         (0..=200)
-            .map(|i| [u8::try_from(i % 256).unwrap(); 32])
+            .map(|i| [u8::try_from(i % 256).unwrap(); 36])
             .collect(),
     );
     assert!(matches!(
@@ -212,7 +212,7 @@ fn split_with_coin_control_uses_only_the_chosen_notes() {
 struct FailAfter(InProc, Arc<AtomicUsize>);
 
 impl NodeClient for FailAfter {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.0.tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -221,7 +221,7 @@ impl NodeClient for FailAfter {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         self.0.f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         self.0.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {
@@ -288,7 +288,7 @@ fn consolidation_merges_the_smallest_notes_into_own_change() {
     for p in &txs {
         assert_eq!((p.fee, p.inputs, p.amount), (f8, 8, 0));
         let s = a.sent(&p.txid).unwrap().unwrap();
-        let ins: Vec<[u8; 32]> = s.inputs.clone();
+        let ins: Vec<[u8; 36]> = s.inputs.clone();
         merged.extend(
             ins.iter()
                 .map(|r| notes.iter().find(|(x, _)| x == r).unwrap().1),

@@ -25,7 +25,7 @@ fn req(dest: &str, amount: u64) -> TransferRequest {
     }
 }
 
-fn note_set(w: &Wallet) -> BTreeSet<([u8; 32], u64, bool)> {
+fn note_set(w: &Wallet) -> BTreeSet<([u8; 36], u64, bool)> {
     w.notes()
         .unwrap()
         .iter()
@@ -33,7 +33,7 @@ fn note_set(w: &Wallet) -> BTreeSet<([u8; 32], u64, bool)> {
         .collect()
 }
 
-fn payment_n(w: &Wallet, txid: &[u8; 32]) -> u32 {
+fn payment_n(w: &Wallet, txid: &kd_core::ids::Id) -> u32 {
     w.sent(txid)
         .unwrap()
         .unwrap()
@@ -44,7 +44,7 @@ fn payment_n(w: &Wallet, txid: &[u8; 32]) -> u32 {
         .n
 }
 
-fn change_n(w: &Wallet, txid: &[u8; 32]) -> u32 {
+fn change_n(w: &Wallet, txid: &kd_core::ids::Id) -> u32 {
     w.sent(txid)
         .unwrap()
         .unwrap()
@@ -249,7 +249,7 @@ fn view_only_wallets() {
         inc.iter()
             .all(|n| n.dest != Dest::Internal && n.spent.is_none())
     );
-    let expect: BTreeSet<[u8; 32]> = full
+    let expect: BTreeSet<[u8; 36]> = full
         .iter()
         .filter(|n| n.dest != Dest::Internal)
         .map(|n| n.rho)
@@ -573,7 +573,7 @@ enum SigmaMode {
 }
 
 impl NodeClient for Unchecked {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.inner.tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<kd_wallet::node::ChainBlock>> {
@@ -604,7 +604,7 @@ impl NodeClient for Unchecked {
         &self,
         tx: &kd_core::types::Tx,
         w: &Witness,
-    ) -> kd_wallet::Result<[u8; 32]> {
+    ) -> kd_wallet::Result<kd_core::ids::Id> {
         self.inner.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<kd_core::types::Tx>> {

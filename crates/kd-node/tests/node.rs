@@ -14,7 +14,9 @@ fn solve(node: &Node, mut header: Header) -> Header {
     let seed = node.next_seed_id();
     let target = node.next_target();
     loop {
-        let h = MockPow.pow_hash(&seed, &header.encode()).expect("mock");
+        let h = MockPow
+            .pow_hash(&kd_pow::rx_key(&seed), &header.encode())
+            .expect("mock");
         if kd_consensus::asert::meets_target(&h, target) {
             return header;
         }
@@ -25,7 +27,7 @@ fn solve(node: &Node, mut header: Header) -> Header {
 fn mine(node: &mut Node, miner: u8) -> (Header, BlockBody, Vec<Witness>) {
     let t = node.state().tip().timestamp + 120;
     let (h, b, w) = node
-        .block_template([miner; 32], t, vec![miner])
+        .block_template([miner; 52], t, vec![miner])
         .expect("template");
     let h = solve(node, h);
     node.submit_block(h.clone(), b.clone(), w.clone())
@@ -46,7 +48,7 @@ fn tx(node: &Node, nfs: [u8; 2]) -> (Tx, Witness) {
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor: u8::try_from(node.state().tip().height % 256).expect("u8"),
-        nullifiers: vec![[nfs[0]; 32], [nfs[1]; 32]],
+        nullifiers: vec![[nfs[0]; 36], [nfs[1]; 36]],
         outputs: [out, out2],
     };
     let (s, _) = node
@@ -71,11 +73,13 @@ fn mines_blocks_with_real_pow_checks() {
     assert_eq!(n.state().tip().height, 5);
     // A header with insufficient work is rejected.
     let t = n.state().tip().timestamp + 120;
-    let (mut h, b, w) = n.block_template([1; 32], t, vec![]).expect("template");
+    let (mut h, b, w) = n.block_template([1; 52], t, vec![]).expect("template");
     let seed = n.next_seed_id();
     let target = n.next_target();
     while kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;
@@ -119,7 +123,7 @@ fn transactions_flow_through_mempool_into_blocks() {
     let (_, body, _) = mine(&mut n, 1);
     assert_eq!(body.txs.len(), 1);
     assert!(n.mempool().is_empty());
-    assert!(n.state().is_spent(&[10; 32]));
+    assert!(n.state().is_spent(&[10; 36]));
     let (t3, w3) = tx(&n, [10, 13]);
     assert!(matches!(
         n.submit_tx(t3, w3, 0),
@@ -157,7 +161,7 @@ fn restart_replays_stored_chain() {
     assert_eq!(n.state().tip(), &tip);
     assert_eq!(n.state().generated(), g);
     assert_eq!(n.state().note_root(&Mock), root);
-    assert!(n.state().is_spent(&[30; 32]));
+    assert!(n.state().is_spent(&[30; 36]));
     let _ = sha3_labeled(Sha3Label::Txid, b"");
 }
 
@@ -197,7 +201,7 @@ fn future_blocks_are_held_not_accepted() {
     let mut n = node_with(Store::in_memory().expect("store"));
     n.set_clock(|| 1_800_000_000);
     let (mut h, b, w) = n
-        .block_template([1; 32], 1_800_000_000 + 10_000, vec![])
+        .block_template([1; 52], 1_800_000_000 + 10_000, vec![])
         .expect("template");
     h.timestamp = 1_800_000_000 + 10_000;
     let h = solve(&n, h);
@@ -234,7 +238,7 @@ fn mempool_is_revalidated_after_reorg() {
         a.mempool().get(&x_id).is_some(),
         "X (anchored on the common block) returns to the mempool"
     );
-    assert!(!a.state().is_spent(&[50; 32]));
+    assert!(!a.state().is_spent(&[50; 36]));
 }
 
 /// An own transaction that was mined and then "un-mined" by a reorg must stay kept on disk:
@@ -311,7 +315,7 @@ fn epoch_proofs_flow_through_template_and_pay_out() {
     assert!(n.submit_epoch_proof(ep).is_err()); // one per epoch
     let (_, body, _) = mine(&mut n, 1);
     assert_eq!(body.epoch_proofs.len(), 1);
-    assert_eq!(body.coinbase.outputs[0].pd, [4; 32]);
+    assert_eq!(body.coinbase.outputs[0].pd, [4; 52]);
     assert!(n.state().is_proven(0));
     assert_eq!(n.pending_epoch_proofs().count(), 0);
     // Statements of the epoch are available for aggregators.
@@ -378,7 +382,7 @@ fn check_header_verifies_without_storing() {
         mine(&mut n, 1);
     }
     let t = n.state().tip().timestamp + 120;
-    let (h, _, _) = n.block_template([1; 32], t, vec![]).expect("template");
+    let (h, _, _) = n.block_template([1; 52], t, vec![]).expect("template");
     let good = solve(&n, h.clone());
     let work = n.check_header(&good).expect("valid header");
     assert!(work > n.best_work());
@@ -388,7 +392,9 @@ fn check_header_verifies_without_storing() {
     let target = n.next_target();
     let mut bad = h.clone();
     while kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &bad.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&kd_pow::rx_key(&seed), &bad.encode())
+            .expect("mock"),
         target,
     ) {
         bad.nonce += 1;
@@ -399,7 +405,7 @@ fn check_header_verifies_without_storing() {
     ));
     // Unknown parent, bad height, timestamp at or before the median time past, future.
     let mut orphan = h.clone();
-    orphan.prev_id = [7; 32];
+    orphan.prev_id = [7; 48];
     assert!(matches!(n.check_header(&orphan), Err(NodeError::Orphan)));
     let mut high = h.clone();
     high.height += 1;
@@ -509,7 +515,7 @@ fn stem_pool_is_invisible_until_promoted() {
     assert!(n.mempool().get(&txid).is_none());
     assert!(n.stem_pool().get(&txid).is_some());
     let tmpl = n
-        .block_template([1; 32], n.state().tip().timestamp + 120, vec![])
+        .block_template([1; 52], n.state().tip().timestamp + 120, vec![])
         .expect("template");
     assert!(tmpl.1.txs.is_empty(), "stem transactions are not mined");
     // A fluffed copy is a duplicate of the stem transaction.
@@ -628,8 +634,8 @@ fn state_mirror_and_pending_proofs_follow_reorgs_across_a_claim() {
     // It is reported once, for the network layer to announce it again (N14).
     assert_eq!(a.take_returned_epoch_proofs(), vec![ep.clone()]);
     assert!(a.take_returned_epoch_proofs().is_empty());
-    assert!(!a.state().is_spent(&[62; 32]));
-    assert!(a.state().is_spent(&[64; 32]));
+    assert!(!a.state().is_spent(&[62; 36]));
+    assert!(a.state().is_spent(&[64; 36]));
     assert_mirror(&a);
     // The returned proof is claimed by a's next template.
     let (_, body, _) = mine(&mut a, 1);
@@ -772,7 +778,7 @@ fn blocks_off_the_main_chain_are_deleted_below_the_reorg_horizon() {
     );
     let mut young_unknown = old_child;
     young_unknown.height = a.state().tip().height + 1;
-    young_unknown.prev_id = [0xfe; 32];
+    young_unknown.prev_id = [0xfe; 48];
     assert!(matches!(
         a.check_header(&young_unknown),
         Err(NodeError::Orphan)
@@ -794,7 +800,7 @@ fn blocks_off_the_main_chain_are_deleted_below_the_reorg_horizon() {
     );
     assert_eq!(held(&a, &main_id), (true, true, true), "main chain kept");
     // Left behind by an older release: collected at the next start.
-    let stale = [0xee; 32];
+    let stale = [0xee; 48];
     {
         let bt = a.store().batch().expect("batch");
         bt.put_header(
@@ -901,13 +907,13 @@ fn own_transactions_are_bounded_and_dropped_when_their_spend_is_taken() {
     assert!(own(&n).is_empty(), "spent by another transaction");
     // The cap.
     for i in 0..kd_node::node::MAX_OWN_TXS {
-        let mut id = [0u8; 32];
+        let mut id = [0u8; 48];
         id[..8].copy_from_slice(&(i as u64).to_le_bytes());
         n.remember_own_tx(&id, &x.encode(), &wx.encode())
             .expect("keep");
     }
     assert!(matches!(
-        n.remember_own_tx(&[0xff; 32], &x.encode(), &wx.encode()),
+        n.remember_own_tx(&[0xff; 48], &x.encode(), &wx.encode()),
         Err(NodeError::TxRejected(_))
     ));
 }
@@ -977,7 +983,7 @@ fn pool_verified_proofs_are_not_verified_again() {
     type Counted = kd_node::node::NodeCore<Mock, CountingVerifier, MockPow>;
     fn mine_c(n: &mut Counted) -> (Header, BlockBody, Vec<Witness>) {
         let t = n.state().tip().timestamp + 120;
-        let (h, b, w) = n.block_template([1; 32], t, vec![1]).expect("template");
+        let (h, b, w) = n.block_template([1; 52], t, vec![1]).expect("template");
         let h = solve_with(n.next_seed_id(), n.next_target(), h);
         n.submit_block(h.clone(), b.clone(), w.clone())
             .expect("submit");

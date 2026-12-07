@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
-use kd_core::types::Digest;
+use kd_core::types::WideDigest;
 use tokio::sync::watch;
 
 use crate::chain::BlockId;
@@ -29,7 +29,7 @@ pub struct MinerConfig {
     /// Hashing threads.
     pub threads: usize,
     /// Payment destination of the miner output.
-    pub miner_pd: Digest,
+    pub miner_pd: WideDigest,
     /// Template refresh interval.
     pub refresh: Duration,
     /// Mean pause after each block this miner found before mining the next one (zero: none);
@@ -82,7 +82,7 @@ where
 {
     let stop = Arc::new(AtomicBool::new(false));
     let stale = Arc::new(AtomicBool::new(false));
-    let current: Arc<Mutex<BlockId>> = Arc::new(Mutex::new([0; 32]));
+    let current: Arc<Mutex<BlockId>> = Arc::new(Mutex::new([0; kd_core::field::ID_BYTES]));
 
     let watcher = {
         let stale = Arc::clone(&stale);
@@ -141,7 +141,7 @@ fn mine_loop<C, V, P>(
         let template = {
             let n = crate::fatal::lock(node);
             n.block_template(cfg.miner_pd, now_secs(), extra)
-                .map(|(h, b, w)| (h, b, w, n.next_seed_id(), n.next_target()))
+                .map(|(h, b, w)| (h, b, w, kd_pow::rx_key(&n.next_seed_id()), n.next_target()))
         };
         let Ok((header, body, witnesses, seed, target)) = template else {
             tracing::warn!("miner: no block template");

@@ -20,7 +20,7 @@ fn honest(
     r: Option<&Node>,
     v: &[&Relation],
     src: [usize; 2],
-    p: &kd_epoch::statement::Dig8,
+    p: &kd_epoch::statement::Pd,
 ) -> Node {
     let lc = l.child(&v[0].verifier, src[0]);
     let rc = r.map(|r| r.child(&v[1].verifier, src[1]));
@@ -40,7 +40,7 @@ fn refused(
     v: [&Relation; 2],
     src: [usize; 2],
     pad: bool,
-    p: &kd_epoch::statement::Dig8,
+    p: &kd_epoch::statement::Pd,
     what: &str,
 ) {
     eprintln!("case: {what}");

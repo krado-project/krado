@@ -18,8 +18,8 @@ Covered:
   * uncle eligibility, rule 2 of 6.12.3
   * the mining key: mine_a, mdiv_{a,j}, pd_{a,j}, the kdm / kdmt encoding (02 §2.7, 01 §1.6)
 
-Abstract share graph: a dict  id (32 bytes) -> dict with keys
-  parent (32 B), side_height (int), difficulty (int), pd (32 B), uncles (list of ids),
+Abstract share graph: a dict  id (48 bytes) -> dict with keys
+  parent (48 B), side_height (int), difficulty (int), pd (52 B), uncles (list of ids),
   timestamp (int), cum_difficulty (int)
 (only the keys a function needs must be present). See P2POOL_AMBIGUITIES.md for the
 readings chosen where the spec text is not exact.
@@ -27,6 +27,7 @@ readings chosen where the spec text is not exact.
 `python3 -I p2pool_ref.py` runs the self-tests.
 """
 
+import hashlib
 import os
 import random
 import sys
@@ -41,7 +42,7 @@ from kd_ref import bech32m  # noqa: E402
 from kd_ref import chain as kchain  # noqa: E402
 from kd_ref import poseidon1_fast as pf  # noqa: E402
 from kd_ref.f4jumble import f4jumble, f4jumble_inv  # noqa: E402
-from kd_ref.kdf import kdf, kdf_field, labels_prefix_free, sha3_labeled, u32le  # noqa: E402
+from kd_ref.kdf import DOMAIN_PREFIX, kdf, kdf_field, labels_prefix_free, sha3_labeled, u32le  # noqa: E402
 from kd_ref.merkle import leaf as merkle_leaf  # noqa: E402
 from kd_ref.merkle import merkle_root  # noqa: E402
 from kd_ref.poseidon1 import DS_PD  # noqa: E402
@@ -51,7 +52,11 @@ assert P == (1 << 31) - (1 << 24) + 1
 
 U64_MAX = (1 << 64) - 1
 U128_MAX = (1 << 128) - 1
-ZERO32 = b"\x00" * 32
+ID_LEN = 48         # share_id = block_id, txid, prev_id: SHA3-384 (D340)
+PD_LEN = 52         # pd: a wide digest, 13 elements (D337, D338, D369)
+PD_ELEMS = 13
+HASH_LEN = 32       # side_commit, split seed: SHA3-256 with own tags (06 §6.12, D340 exception)
+ZERO_ID = b"\x00" * ID_LEN
 
 # 05 §5.1 parameters the split needs
 MIN_COINBASE_OUTPUT = 1_000_000
@@ -189,9 +194,16 @@ def consensus_id(network_id, c):
 # ============================================================ 6.12.2 SideData
 
 def is_canonical_digest(b):
-    """A digest (02 §2.2, 01 §1.1): 32 bytes = eight 4-byte LE elements, each < p."""
+    """A wide digest (02 §2.2, 01 §1.1; `pd`, `ok`): 52 bytes = thirteen 4-byte LE elements,
+    each < p."""
     b = bytes(b)
-    return len(b) == 32 and all(int.from_bytes(b[i:i + 4], "little") < P for i in range(0, 32, 4))
+    return len(b) == PD_LEN and all(int.from_bytes(b[i:i + 4], "little") < P
+                                    for i in range(0, PD_LEN, 4))
+
+
+def _sha3_256_tagged(label, data):
+    """SHA3-256("krado/v1/" ‖ label ‖ data): the P2Pool-own hashes stay SHA3-256 (D340)."""
+    return hashlib.sha3_256(DOMAIN_PREFIX + label.encode("ascii") + bytes(data)).digest()
 
 
 class SideData:
@@ -224,10 +236,10 @@ def side_semantic_errors(sd):
     errs = []
     if not 1 <= sd.difficulty <= sd.cum_difficulty:
         errs.append("not 1 <= difficulty <= cum_difficulty")
-    if sd.side_height == 0 and sd.parent != ZERO32:
+    if sd.side_height == 0 and sd.parent != ZERO_ID:
         errs.append("side_height 0 with a non-zero parent")
-    if sd.parent == ZERO32 and sd.side_height != 0:
-        errs.append("parent 0^32 with side_height != 0")
+    if sd.parent == ZERO_ID and sd.side_height != 0:
+        errs.append("parent 0^48 with side_height != 0")
     if sd.side_height == 0 and sd.uncles:
         errs.append("first share (side_height 0) with uncles")
     return errs
@@ -236,13 +248,13 @@ def side_semantic_errors(sd):
 def _check_side_encoding(sd, max_uncles):
     if sd.version != SIDE_VERSION:
         raise DecodeError("SideData version %r != 1" % (sd.version,))
-    if len(sd.parent) != 32:
-        raise P2PoolError("parent must be 32 bytes")
+    if len(sd.parent) != ID_LEN:
+        raise P2PoolError("parent must be 48 bytes")
     if len(sd.uncles) > max_uncles:
         raise DecodeError("n_uncles %d > MAX_UNCLES %d" % (len(sd.uncles), max_uncles))
     for u in sd.uncles:
-        if len(u) != 32:
-            raise P2PoolError("uncle id must be 32 bytes")
+        if len(u) != ID_LEN:
+            raise P2PoolError("uncle id must be 48 bytes")
     for a, b in zip(sd.uncles, sd.uncles[1:]):
         if not a < b:
             raise DecodeError("uncle ids not strictly ascending")
@@ -283,11 +295,11 @@ def read_side(buf, pos, max_uncles=MAX_UNCLES_DECODE):
     version = take(1)[0]
     if version != SIDE_VERSION:
         raise DecodeError("SideData version %d != 1" % version)
-    parent = take(32)
+    parent = take(ID_LEN)
     n_uncles = take(1)[0]
     if n_uncles > max_uncles:
         raise DecodeError("n_uncles %d > MAX_UNCLES %d" % (n_uncles, max_uncles))
-    uncles = [take(32) for _ in range(n_uncles)]
+    uncles = [take(ID_LEN) for _ in range(n_uncles)]
     for a, b in zip(uncles, uncles[1:]):
         if not a < b:
             raise DecodeError("uncle ids not strictly ascending")
@@ -296,7 +308,7 @@ def read_side(buf, pos, max_uncles=MAX_UNCLES_DECODE):
         raise DecodeError("side_height above 2^48")
     difficulty, pos = read_varint(buf, pos, 128)
     cum_difficulty, pos = read_varint(buf, pos, 128)
-    pd = take(32)
+    pd = take(PD_LEN)
     if not is_canonical_digest(pd):
         raise DecodeError("pd is not a canonical digest")
     salt = take(SALT_LEN)
@@ -322,7 +334,7 @@ def side_commit(cid, side_bytes):
     cid = bytes(cid)
     if len(cid) != 32:
         raise P2PoolError("consensus_id must be 32 bytes")
-    return sha3_labeled("p2pool-side", cid + bytes(side_bytes))
+    return _sha3_256_tagged("p2pool-side", cid + bytes(side_bytes))
 
 
 def extra_nonce(commit):
@@ -336,15 +348,15 @@ def extra_nonce(commit):
 # ============================================================ shares
 
 def share_id(header_bytes):
-    """share_id = block_id(Header) = SHA3-256("krado/v1/block" ‖ Header)."""
+    """share_id = block_id(Header) = SHA3-384("krado/v1/block" ‖ Header) (D340)."""
     return sha3_labeled("block", bytes(header_bytes))
 
 
 def tx_root(coinbase_bytes, txids):
     """root([leaf(SHA3("krado/v1/coinbase" ‖ coinbase)), leaf(txid_1), …]) (05 §5.2)."""
     for t in txids:
-        if len(t) != 32:
-            raise P2PoolError("txid must be 32 bytes")
+        if len(t) != ID_LEN:
+            raise P2PoolError("txid must be 48 bytes")
     cb_hash = sha3_labeled("coinbase", bytes(coinbase_bytes))
     return merkle_root([merkle_leaf(cb_hash)] + [merkle_leaf(bytes(t)) for t in txids])
 
@@ -354,8 +366,8 @@ def encode_share(header_bytes, coinbase_bytes, txids, side_bytes):
     if len(txids) > MAX_SHARE_TXIDS:
         raise P2PoolError("more than MAX_SHARE_TXIDS txids")
     for t in txids:
-        if len(t) != 32:
-            raise P2PoolError("txid must be 32 bytes")
+        if len(t) != ID_LEN:
+            raise P2PoolError("txid must be 48 bytes")
     out = (bytes(header_bytes) + bytes(coinbase_bytes) + varint(len(txids))
            + b"".join(bytes(t) for t in txids) + bytes(side_bytes))
     if len(out) > MAX_SHARE_BYTES:
@@ -382,10 +394,10 @@ def decode_share(b, max_uncles=MAX_UNCLES_DECODE, strict=True):
     n, pos = read_varint(b, c_end, 64)
     if n > MAX_SHARE_TXIDS:
         raise DecodeError("share with %d > MAX_SHARE_TXIDS txids" % n)
-    if pos + 32 * n > len(b):
+    if pos + ID_LEN * n > len(b):
         raise DecodeError("truncated txid list")
-    txids = [b[pos + 32 * i: pos + 32 * i + 32] for i in range(n)]
-    pos += 32 * n
+    txids = [b[pos + ID_LEN * i: pos + ID_LEN * (i + 1)] for i in range(n)]
+    pos += ID_LEN * n
     side_bytes = b[pos:]
     side = decode_side(side_bytes, max_uncles, strict)
     return {"header": b[:h_end], "coinbase": b[h_end:c_end], "txids": txids, "side": side_bytes,
@@ -401,19 +413,20 @@ def check_extra_nonce(cid, coinbase_obj, side_bytes):
 
 def split_seed(cid, prev_id, parent):
     """SHA3-256("krado/v1/p2pool-split" ‖ consensus_id ‖ header.prev_id ‖ side.parent)."""
-    for x, what in ((cid, "consensus_id"), (prev_id, "prev_id"), (parent, "parent")):
-        if len(x) != 32:
-            raise P2PoolError("%s must be 32 bytes" % what)
-    return sha3_labeled("p2pool-split", bytes(cid) + bytes(prev_id) + bytes(parent))
+    for x, what, n in ((cid, "consensus_id", 32), (prev_id, "prev_id", ID_LEN),
+                       (parent, "parent", ID_LEN)):
+        if len(x) != n:
+            raise P2PoolError("%s must be %d bytes" % (what, n))
+    return _sha3_256_tagged("p2pool-split", bytes(cid) + bytes(prev_id) + bytes(parent))
 
 
 def entries_of(contributions):
-    """Sum the contributions per pd and sort by pd ascending as 32-byte strings."""
+    """Sum the contributions per pd and sort by pd ascending as 52-byte strings."""
     acc = {}
     for pd, w in contributions:
         pd = bytes(pd)
-        if len(pd) != 32:
-            raise P2PoolError("pd must be 32 bytes")
+        if len(pd) != PD_LEN:
+            raise P2PoolError("pd must be 52 bytes")
         if not isinstance(w, int) or w < 0:
             raise P2PoolError("weight must be a non-negative integer")
         acc[pd] = acc.get(pd, 0) + w
@@ -607,7 +620,7 @@ def uncle_eligible(uncle_depth, s_parent, s_side_height, uncle_id, graph):
 # ============================================================ 02 §2.7 mining key
 
 MINING_HRP = {"mainnet": "kdm", "testnet": "kdmt"}
-MINING_KEY_LEN = 64
+MINING_KEY_LEN = PD_LEN + 32   # ok_a (52 B) ‖ mine_a (32 B) = 84 B (D342, D372)
 CHECKSUM_LEN = 8
 
 
@@ -631,7 +644,7 @@ def digest_elems(b):
     b = bytes(b)
     if not is_canonical_digest(b):
         raise P2PoolError("not a canonical digest")
-    return [int.from_bytes(b[i:i + 4], "little") for i in range(0, 32, 4)]
+    return [int.from_bytes(b[i:i + 4], "little") for i in range(0, PD_LEN, 4)]
 
 
 def elems_bytes(xs):
@@ -639,8 +652,8 @@ def elems_bytes(xs):
 
 
 def mining_pd(ok, mdiv):
-    """pd_{a,j} = H(DS_PD, ok_a ‖ mdiv_{a,j}) as 32 bytes (12 input elements, 8 output)."""
-    return elems_bytes(pf.sponge(DS_PD, digest_elems(ok) + list(mdiv), 8))
+    """pd_{a,j} = H(DS_PD, ok_a ‖ mdiv_{a,j}) as 52 bytes (17 input elements, 13 output)."""
+    return elems_bytes(pf.sponge(DS_PD, digest_elems(ok) + list(mdiv), PD_ELEMS))
 
 
 def mining_destination(ok, mine, j):
@@ -658,8 +671,8 @@ def encode_mining_key(ok, mine, network="mainnet"):
     hrp = MINING_HRP[network]
     payload = bytes(ok) + bytes(mine)
     if len(payload) != MINING_KEY_LEN:
-        raise P2PoolError("mining key payload must be 64 bytes")
-    if not is_canonical_digest(payload[:32]):
+        raise P2PoolError("mining key payload must be %d bytes" % MINING_KEY_LEN)
+    if not is_canonical_digest(payload[:PD_LEN]):
         raise P2PoolError("ok_a is not canonical")
     return bech32m.encode(hrp, f4jumble(payload + _addr_checksum(hrp, payload)))
 
@@ -674,31 +687,31 @@ def decode_mining_key(s, network="mainnet"):
     if hrp != hrp_want:
         raise P2PoolError("wrong HRP %r" % hrp)
     if len(data) != MINING_KEY_LEN + CHECKSUM_LEN:
-        raise P2PoolError("encoded payload must be 72 bytes")
+        raise P2PoolError("encoded payload must be %d bytes" % (MINING_KEY_LEN + CHECKSUM_LEN))
     raw = f4jumble_inv(data)
     x, chk = raw[:MINING_KEY_LEN], raw[MINING_KEY_LEN:]
     if _addr_checksum(hrp, x) != chk:
         raise P2PoolError("payload checksum mismatch")
-    if not is_canonical_digest(x[:32]):
+    if not is_canonical_digest(x[:PD_LEN]):
         raise P2PoolError("ok_a is not canonical")
-    return x[:32], x[32:]
+    return x[:PD_LEN], x[PD_LEN:]
 
 
 def encoded_length(network):
-    """len(hrp) + 1 + ⌈8 · 72 / 5⌉ + 6."""
+    """len(hrp) + 1 + ⌈8 · 84 / 5⌉ + 6."""
     return len(MINING_HRP[network]) + 1 + -(-8 * (MINING_KEY_LEN + CHECKSUM_LEN) // 5) + 6
 
 
 # ============================================================ self-tests
 
 def _id(n):
-    """A deterministic 32-byte id for hand-made graphs."""
+    """A deterministic 48-byte id for hand-made graphs."""
     return sha3_labeled("leaf", b"p2pool-ref-test-%d" % n)
 
 
 def _pd(n):
-    """A canonical 32-byte pd whose first byte orders it (n < 256)."""
-    return bytes([n]) + b"\x00" * 31
+    """A canonical 52-byte pd whose first byte orders it (n < 256)."""
+    return bytes([n]) + b"\x00" * (PD_LEN - 1)
 
 
 class _T:
@@ -762,38 +775,38 @@ def _test_side(t):
     sd = _side_example()
     b = encode_side(sd)
     t.eq("side roundtrip", decode_side(b), sd)
-    t.eq("side length", len(b), 1 + 32 + 1 + 64 + 1 + 2 + 3 + 32 + 16)
-    first = SideData(ZERO32, [], 0, 16, 16, _pd(1), b"\x00" * 16)
+    t.eq("side length", len(b), 1 + 48 + 1 + 96 + 1 + 2 + 3 + 52 + 16)
+    first = SideData(ZERO_ID, [], 0, 16, 16, _pd(1), b"\x00" * 16)
     t.eq("first share roundtrip", decode_side(encode_side(first)), first)
     big = _side_example(difficulty=U128_MAX, cum_difficulty=U128_MAX, side_height=MAX_SIDE_HEIGHT)
     t.eq("u128 max roundtrip", decode_side(encode_side(big)), big)
-    t.eq("side bytes layout", b[:1] + b[33:34], b"\x01\x02")
+    t.eq("side bytes layout", b[:1] + b[49:50], b"\x01\x02")
     bad = []
     bad.append(("version 2", b"\x02" + b[1:]))
     bad.append(("trailing byte", b + b"\x00"))
     bad.append(("truncated", b[:-1]))
     bad.append(("empty", b""))
     u = sorted([_id(2), _id(3)])
-    bad.append(("uncles descending", b[:34] + u[1] + u[0] + b[98:]))
-    bad.append(("uncles equal", b[:34] + u[0] + u[0] + b[98:]))
+    bad.append(("uncles descending", b[:50] + u[1] + u[0] + b[146:]))
+    bad.append(("uncles equal", b[:50] + u[0] + u[0] + b[146:]))
     many = sorted(_id(10 + i) for i in range(17))
-    bad.append(("17 uncles", b[:33] + b"\x11" + b"".join(many) + b[98:]))
-    pdpos = len(b) - 48
+    bad.append(("17 uncles", b[:49] + b"\x11" + b"".join(many) + b[146:]))
+    pdpos = len(b) - 68  # pd 52 B ‖ salt 16 B
     bad.append(("non-canonical pd", b[:pdpos] + P.to_bytes(4, "little") + b[pdpos + 4:]))
-    bad.append(("pd element 0xffffffff", b[:pdpos + 28] + b"\xff" * 4 + b[pdpos + 32:]))
+    bad.append(("pd element 0xffffffff", b[:pdpos + 48] + b"\xff" * 4 + b[pdpos + 52:]))
     # overlong side_height: 7 -> 0x87 0x00
-    bad.append(("overlong side_height", b[:98] + b"\x87\x00" + b[99:]))
+    bad.append(("overlong side_height", b[:146] + b"\x87\x00" + b[147:]))
     # 20-byte difficulty varint
-    pre = b[:99]
-    bad.append(("20-byte difficulty", pre + b"\x80" * 19 + b"\x01" + b[101:]))
-    bad.append(("difficulty >= 2^128", pre + b"\xff" * 18 + b"\x04" + b[101:]))
+    pre = b[:147]
+    bad.append(("20-byte difficulty", pre + b"\x80" * 19 + b"\x01" + b[149:]))
+    bad.append(("difficulty >= 2^128", pre + b"\xff" * 18 + b"\x04" + b[149:]))
     for name, x in bad:
         t.raises("side invalid: %s" % name, decode_side, x)
     for name, kw in (("difficulty 0", dict(difficulty=0)),
                      ("difficulty > cum", dict(difficulty=60_000)),
                      ("height 0, parent non-zero", dict(side_height=0, uncles=[])),
-                     ("parent 0, height 7", dict(parent=ZERO32)),
-                     ("height 0 with uncles", dict(side_height=0, parent=ZERO32))):
+                     ("parent 0, height 7", dict(parent=ZERO_ID)),
+                     ("height 0 with uncles", dict(side_height=0, parent=ZERO_ID))):
         sx = _side_example(**kw)
         lax = encode_side(sx, strict=False)
         t.eq("side lax decode: %s" % name, decode_side(lax, strict=False), sx)
@@ -806,7 +819,7 @@ def _test_side(t):
     en = extra_nonce(sc)
     t.eq("extra_nonce length", len(en), 34)
     t.eq("extra_nonce prefix", en[:2], b"\x50\x01")
-    t.eq("side_commit", sc, sha3_labeled("p2pool-side", cid + b))
+    t.eq("side_commit", sc, hashlib.sha3_256(b"krado/v1/p2pool-side" + cid + b).digest())
 
 
 def _test_share(t):
@@ -819,7 +832,7 @@ def _test_share(t):
     txids = [_id(100), _id(101)]
     root = tx_root(cbb, txids)
     hdr = kchain.Header(height=5, timestamp=1_800_000_000, prev_id=_id(50), tx_root=root,
-                        witness_root=_id(51), state_root=b"\x00" * 48, epoch_root=_id(52),
+                        witness_root=_id(51), state_root=b"\x00" * 52, epoch_root=_id(52),
                         weight=4000, fees=0, generated=10 ** 12, epochs_proven=0, nonce=42)
     hb = kchain.encode_header(hdr)
     s = encode_share(hb, cbb, txids, sb)
@@ -838,7 +851,7 @@ def _test_share(t):
     t.raises("share truncated", decode_share, s[:-1])
     t.raises("share too many txids", decode_share, hb + cbb + varint(MAX_SHARE_TXIDS + 1))
     t.eq("split_seed", split_seed(cid, _id(50), sd.parent),
-         sha3_labeled("p2pool-split", cid + _id(50) + sd.parent))
+         hashlib.sha3_256(b"krado/v1/p2pool-split" + cid + _id(50) + sd.parent).digest())
 
 
 def _test_split(t):
@@ -914,7 +927,7 @@ def _test_split_statistical(t, rounds=1500):
     sampled count is within 1 of Q_eff·w_i/T (strictly)."""
     rnd = random.Random(2)
     m = 300
-    pds = sorted({bytes([rnd.randrange(256) for _ in range(4)]) + b"\x00" * 28 for _ in range(m)})
+    pds = sorted({bytes([rnd.randrange(256) for _ in range(4)]) + b"\x00" * (PD_LEN - 4) for _ in range(m)})
     m = len(pds)
     # mostly comparable weights (every entry has a fair chance of a quantum), some tiny, a few
     # holding more than one quantum
@@ -986,7 +999,7 @@ def _sh(i, parent, h, d, pd, uncles=(), ts=0, cd=0):
 def _test_window(t):
     A, B, C = _pd(1), _pd(2), _pd(3)
     a0, a1, a2, u1 = _id(0), _id(1), _id(2), _id(11)
-    g = _graph([_sh(a0, ZERO32, 0, 10, A), _sh(a1, a0, 1, 20, B), _sh(a2, a1, 2, 30, A, [u1]),
+    g = _graph([_sh(a0, ZERO_ID, 0, 10, A), _sh(a1, a0, 1, 20, B), _sh(a2, a1, 2, 30, A, [u1]),
                 _sh(u1, a0, 1, 50, C)])
     t.eq("window all", window(a2, g, 1000, 2160, 10), [(C, 45), (A, 35), (B, 20), (A, 10)])
     t.eq("window L=50", window(a2, g, 50, 2160, 10), [(C, 45), (A, 35)])
@@ -1013,7 +1026,7 @@ def _test_retarget(t):
     ids = [_id(200 + i) for i in range(12)]
     nodes = []
     for i in range(12):
-        nodes.append(_sh(ids[i], ids[i - 1] if i else ZERO32, i, 100, _pd(1),
+        nodes.append(_sh(ids[i], ids[i - 1] if i else ZERO_ID, i, 100, _pd(1),
                          ts=30 * i, cd=100 * (i + 1)))
     g = _graph(nodes)
     t.eq("retarget absent", retarget(None, g, 30, 2160, 16), 16)
@@ -1044,8 +1057,8 @@ def _test_retarget(t):
 def _test_uncles(t):
     g0, g1, g2, g3 = (_id(300 + i) for i in range(4))
     b0, b1, b2, b2x = _id(310), _id(311), _id(312), _id(313)
-    nodes = [_sh(g0, ZERO32, 0, 1, _pd(1)), _sh(g1, g0, 1, 1, _pd(1)), _sh(g2, g1, 2, 1, _pd(1)),
-             _sh(g3, g2, 3, 1, _pd(1)), _sh(b0, ZERO32, 0, 1, _pd(2)), _sh(b1, g0, 1, 1, _pd(2)),
+    nodes = [_sh(g0, ZERO_ID, 0, 1, _pd(1)), _sh(g1, g0, 1, 1, _pd(1)), _sh(g2, g1, 2, 1, _pd(1)),
+             _sh(g3, g2, 3, 1, _pd(1)), _sh(b0, ZERO_ID, 0, 1, _pd(2)), _sh(b1, g0, 1, 1, _pd(2)),
              _sh(b2, g1, 2, 1, _pd(2)), _sh(b2x, b1, 2, 1, _pd(2))]
     g = _graph(nodes)
     cases = [
@@ -1070,7 +1083,7 @@ def _test_uncles(t):
 def _test_mining_key(t):
     rnd = random.Random(3)
     view = bytes(rnd.randrange(256) for _ in range(32))
-    ok = elems_bytes([rnd.randrange(P) for _ in range(8)])
+    ok = elems_bytes([rnd.randrange(P) for _ in range(PD_ELEMS)])
     mine = mine_root(view)
     t.eq("mine_a", mine, kdf("mining", [view], 32))
     d0 = mining_div(mine, 0)
@@ -1080,13 +1093,13 @@ def _test_mining_key(t):
     pd0 = mining_pd(ok, d0)
     t.ok("pd canonical", is_canonical_digest(pd0))
     t.eq("pd via the slow sponge", pd0, elems_bytes(__import__("kd_ref.poseidon1", fromlist=["x"]).sponge(
-        DS_PD, digest_elems(ok) + d0, 8)))
+        DS_PD, digest_elems(ok) + d0, PD_ELEMS)))
     for net in ("mainnet", "testnet"):
         s = encode_mining_key(ok, mine, net)
         t.eq("kdm length %s" % net, len(s), encoded_length(net))
         t.eq("kdm prefix %s" % net, s.split("1")[0], MINING_HRP[net])
         t.eq("kdm roundtrip %s" % net, decode_mining_key(s, net), (ok, mine))
-    t.eq("kdm length 126", encoded_length("mainnet"), 126)
+    t.eq("kdm length 158", encoded_length("mainnet"), 158)
     s = encode_mining_key(ok, mine)
     t.raises("kdm wrong network", decode_mining_key, s, "testnet")
     bad_ok = P.to_bytes(4, "little") + ok[4:]

@@ -27,8 +27,12 @@ use serde_json::{Value, json};
 use crate::error::{Result, WalletError};
 use crate::nodekeys::{NodeKeyError, NodeKeyStore, Pin};
 
-/// Overall deadline of one JSON-RPC call (connect, send, receive).
+/// Overall deadline of one JSON-RPC call (connect, send, receive), plus [`UPLOAD_RATE`] time
+/// for the request body.
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+/// Request bytes per second a call's deadline allows for: the pace a public node demands
+/// (`body_min_rate`, 16 KiB/s). A Q128 8→2 transaction is ~2.4 MB of hex (D350): ~145 s more.
+pub const UPLOAD_RATE: u64 = 16 * 1024;
 /// Size limit of `get_blocks` / `get_mempool` responses.
 pub const MAX_BULK_RESPONSE: usize = 64 * 1024 * 1024;
 /// Size limit of all other responses.
@@ -834,7 +838,8 @@ impl JsonRpc {
     /// "busy" (HTTP 429 or 503: it refused the request without taking it), within the call's
     /// deadline ([`BUSY_RETRIES`]).
     fn post(&self, body: &[u8], limit: usize) -> Result<Vec<u8>> {
-        let deadline = Instant::now() + self.deadline;
+        let upload = Duration::from_millis(body.len() as u64 * 1000 / UPLOAD_RATE);
+        let deadline = Instant::now() + self.deadline + upload;
         let mut tries = 0;
         loop {
             match self.post_once(body, limit, deadline) {

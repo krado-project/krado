@@ -32,9 +32,9 @@ pub struct PoseidonCrypto;
 
 /// The wide digest returned for (impossible) non-canonical input: every 4-byte element is
 /// `0xffff_ffff ≥ p`, so it is not canonical and equals no digest the hash functions produce.
-pub const POISON_WIDE: WideDigest = [0xff; 40];
+pub const POISON_WIDE: WideDigest = [0xff; 52];
 /// The proof digest returned for (impossible) non-canonical input (see [`POISON_WIDE`]).
-pub const POISON_PROOF: ProofDigest = [0xff; 48];
+pub const POISON_PROOF: ProofDigest = [0xff; 52];
 
 /// Inputs reaching this adapter are canonical by construction (all decoders reject
 /// non-canonical encodings), so the error path is unreachable. Debug builds and tests panic on
@@ -58,6 +58,10 @@ impl Compress for PoseidonCrypto {
     fn h2(&self, left: &WideDigest, right: &WideDigest) -> WideDigest {
         fc::h2(left, right).unwrap_or_else(|_| unreachable_fallback())
     }
+
+    fn nf_leaf(&self, v: &Digest, u: &Digest) -> WideDigest {
+        fc::nf_leaf(v, u).unwrap_or_else(|_| unreachable_fallback())
+    }
 }
 
 impl PoseidonCrypto {
@@ -77,8 +81,8 @@ impl PoseidonCrypto {
 }
 
 impl ConsensusCrypto for PoseidonCrypto {
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest {
-        fc::digest_fe(pd)
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest {
+        fc::wide_fe(pd)
             .and_then(|pd| kd_core::note::coinbase_cm(&pd, value, height, index))
             .map_or_else(|_| unreachable_fallback(), |cm| fc::wide_bytes(&cm))
     }
@@ -97,8 +101,8 @@ mod tests {
     #[test]
     fn matches_kd_core_and_tree_works() {
         let c = PoseidonCrypto;
-        let pd = [7u8; 32];
-        let pd_fe = fc::digest_fe(&pd).expect("canonical");
+        let pd = [7u8; 52];
+        let pd_fe = fc::wide_fe(&pd).expect("canonical");
         let cm = c.coinbase_cm(&pd, 5, 10, 1);
         assert_eq!(
             cm,
@@ -131,7 +135,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "non-canonical input")]
     fn non_canonical_input_is_caught_in_debug_builds() {
-        let _ = PoseidonCrypto.h2(&[0xff; 40], &[0; 40]);
+        let _ = PoseidonCrypto.h2(&[0xff; 52], &[0; 52]);
     }
 
     /// Audit F4/Q1: the poison digests are not canonical, so the hash functions refuse them
@@ -140,15 +144,15 @@ mod tests {
     #[test]
     fn poison_is_not_canonical_and_propagates() {
         assert!(fc::wide_fe(&POISON_WIDE).is_err());
-        assert!(fc::h2(&POISON_WIDE, &[0; 40]).is_err());
-        assert!(fc::h2(&[0; 40], &POISON_WIDE).is_err());
+        assert!(fc::h2(&POISON_WIDE, &[0; 52]).is_err());
+        assert!(fc::h2(&[0; 52], &POISON_WIDE).is_err());
         let elems: Vec<u32> = POISON_PROOF
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
         assert!(kd_core::crypto::s12(7, &elems).is_err());
-        assert_eq!(poison::<40>(), POISON_WIDE);
-        assert_eq!(poison::<48>(), POISON_PROOF);
+        assert_eq!(poison::<52>(), POISON_WIDE);
+        assert_eq!(poison::<52>(), POISON_PROOF);
     }
 
     /// Release builds (the full gate runs the tests with `--release`): non-canonical input
@@ -157,10 +161,10 @@ mod tests {
     #[cfg(not(debug_assertions))]
     fn non_canonical_input_yields_poison_in_release_builds() {
         let c = PoseidonCrypto;
-        assert_eq!(c.h2(&[0xff; 40], &[0; 40]), POISON_WIDE);
-        assert_eq!(c.h2(&POISON_WIDE, &[1; 40]), POISON_WIDE);
-        assert_eq!(c.coinbase_cm(&[0xff; 32], 1, 2, 3), POISON_WIDE);
+        assert_eq!(c.h2(&[0xff; 52], &[0; 52]), POISON_WIDE);
+        assert_eq!(c.h2(&POISON_WIDE, &[1; 52]), POISON_WIDE);
+        assert_eq!(c.coinbase_cm(&[0xff; 52], 1, 2, 3), POISON_WIDE);
         assert_eq!(c.s12(3, &[u32::MAX]), POISON_PROOF);
-        assert_ne!(c.h2(&[0xff; 40], &[0; 40]), c.h2(&[0; 40], &[0; 40]));
+        assert_ne!(c.h2(&[0xff; 52], &[0; 52]), c.h2(&[0; 52], &[0; 52]));
     }
 }

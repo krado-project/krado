@@ -12,8 +12,7 @@ use kd_core::ids;
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::Compress;
 use kd_core::types::{
-    BlockBody, Digest, EpochProof, Header, Output, Proof, ProofDigest, Shape, Tx, WideDigest,
-    Witness,
+    BlockBody, EpochProof, Header, Output, Proof, ProofDigest, Shape, Tx, WideDigest, Witness,
 };
 use kd_crypto::kdf::{Sha3Label, sha3_labeled_parts};
 
@@ -22,10 +21,10 @@ struct Mock;
 
 fn wide(parts: &[&[u8]]) -> WideDigest {
     let a = sha3_labeled_parts(Sha3Label::Node, parts);
-    let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 40];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..8]);
+    let b = sha3_labeled_parts(Sha3Label::Leaf, &[&a]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&a);
+    out[48..].copy_from_slice(&b[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -33,11 +32,11 @@ fn wide(parts: &[&[u8]]) -> WideDigest {
 }
 
 fn proof_digest(parts: &[&[u8]]) -> ProofDigest {
-    let a = sha3_labeled_parts(Sha3Label::Node, parts);
-    let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 48];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..16]);
+    let a = sha3_labeled_parts(Sha3Label::Leaf, parts);
+    let b = sha3_labeled_parts(Sha3Label::Node, &[&a]);
+    let mut out: ProofDigest = [0u8; 52];
+    out[..48].copy_from_slice(&a);
+    out[48..].copy_from_slice(&b[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -51,7 +50,7 @@ impl Compress for Mock {
 }
 
 impl ConsensusCrypto for Mock {
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest {
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest {
         wide(&[
             b"cb",
             pd,
@@ -83,7 +82,7 @@ impl ProofVerifier for MockVerifier {
     }
 }
 
-const MINER: Digest = [7; 32];
+const MINER: WideDigest = [7; 52];
 
 type Block = (Header, BlockBody, Vec<Witness>);
 
@@ -94,9 +93,9 @@ struct Chain {
     time: u64,
 }
 
-fn pd(x: u8) -> Digest {
-    let mut d = [0u8; 32];
-    d[28] = x; // element 7
+fn pd(x: u8) -> WideDigest {
+    let mut d = [0u8; 52];
+    d[48] = x; // element 12
     d[0] = 1;
     d
 }
@@ -194,7 +193,7 @@ impl Chain {
             shape: Shape::TwoToTwo,
             fee_tier: tier,
             anchor: u8::try_from(self.state.tip().height % 256).expect("u8"),
-            nullifiers: vec![[nfs[0]; 32], [nfs[1]; 32]],
+            nullifiers: vec![[nfs[0]; 36], [nfs[1]; 36]],
             outputs: [out, out2],
         }
     }
@@ -202,13 +201,13 @@ impl Chain {
     fn tx8(&self, first: u8) -> Tx {
         let mut t = self.tx([first, first + 1], 0);
         t.shape = Shape::EightToTwo;
-        t.nullifiers = (first..first + 8).map(|i| [i; 32]).collect();
+        t.nullifiers = (first..first + 8).map(|i| [i; 36]).collect();
         t
     }
 
     /// An epoch proof accepted by the mock verifier for `epoch` (with the chain's `n(E)`)
     /// whose payee position `p` has the destination `pick(p)`.
-    fn epoch_proof(&self, epoch: u64, pick: impl Fn(usize) -> Digest) -> EpochProof {
+    fn epoch_proof(&self, epoch: u64, pick: impl Fn(usize) -> WideDigest) -> EpochProof {
         let n_leaves = self.state.leaf_count(epoch).expect("epoch complete");
         let mut e = EpochProof {
             epoch,
@@ -237,7 +236,7 @@ fn reseal(mut blk: Block) -> Block {
 }
 
 /// A distinct destination per payee position.
-fn distinct(p: usize) -> Digest {
+fn distinct(p: usize) -> WideDigest {
     pd(u8::try_from(p + 1).expect("P(n) <= 128"))
 }
 
@@ -281,7 +280,7 @@ fn spend_double_spend_duplicate_and_zero_nullifier() {
     let tx = c.tx([1, 2], 0);
     let blk = c.block(vec![tx], vec![]);
     c.apply(&blk).expect("spend");
-    assert!(c.state.is_spent(&[1; 32]));
+    assert!(c.state.is_spent(&[1; 36]));
     assert_eq!(c.state.sigma().nf_count, 3);
     for (nfs, reason) in [
         ([1, 3], "nullifier already spent"),
@@ -311,12 +310,65 @@ fn spend_double_spend_duplicate_and_zero_nullifier() {
     );
     // A block built elsewhere with a spent nullifier is rejected by apply.
     let (h, mut body, mut w) = c.block(vec![c.tx([20, 21], 0)], vec![]);
-    body.txs[0].nullifiers[0] = [1; 32];
+    body.txs[0].nullifiers[0] = [1; 36];
     w[0] = c.witness(&body.txs[0]);
     let blk = reseal((h, body, w));
     assert_eq!(
         c.apply(&blk),
         Err(BlockError::Tx {
+            index: 0,
+            reason: "nullifier already spent"
+        })
+    );
+}
+
+/// docs/design/pq128.md §5.1: consensus sees only nullifiers. Two spends of ONE note (`rho`)
+/// under two keys `nk ≠ nk'` (as an `ok` / `pd` collision would allow, `kd-circuit`
+/// `tests::okpd`) carry `nf = H(nk ‖ rho) ≠ nf' = H(nk' ‖ rho)`; with proofs accepted (mock
+/// verifier) both transactions are applied, in one block or in two.
+#[test]
+fn two_nullifiers_of_one_note_are_both_accepted() {
+    use kd_crypto::poseidon::{Fe, digest_to_bytes};
+    let digest = |s: u32| -> [Fe; 9] {
+        core::array::from_fn(|k| Fe::reduce_u32(s + u32::try_from(k).expect("k")))
+    };
+    let rho = digest(1_000);
+    let (nk, nk2) = (digest(2_000), digest(3_000));
+    let nf = digest_to_bytes(&kd_core::note::nullifier(&nk, &rho).expect("nf"));
+    let nf2 = digest_to_bytes(&kd_core::note::nullifier(&nk2, &rho).expect("nf"));
+    assert_ne!(nf, nf2);
+    let spend = |c: &Chain, nf: [u8; 36], other: u8| {
+        let mut t = c.tx([other, other + 1], 0);
+        t.nullifiers[0] = nf;
+        t
+    };
+    // Two blocks.
+    let mut c = Chain::new();
+    c.mine(3);
+    let blk = c.block(vec![spend(&c, nf, 40)], vec![]);
+    c.apply(&blk).expect("first spend");
+    let blk = c.block(vec![spend(&c, nf2, 50)], vec![]);
+    c.apply(&blk).expect("second spend of the same note");
+    assert!(c.state.is_spent(&nf) && c.state.is_spent(&nf2));
+    // One block.
+    let mut c = Chain::new();
+    c.mine(3);
+    let blk = c.block(vec![spend(&c, nf, 40), spend(&c, nf2, 50)], vec![]);
+    c.apply(&blk).expect("both spends in one block");
+    // The same nullifier twice is caught (the honest double spend).
+    let pairs: Vec<(Tx, Witness)> = [spend(&c, nf, 60)]
+        .into_iter()
+        .map(|t| {
+            let w = c.witness(&t);
+            (t, w)
+        })
+        .collect();
+    let r = c
+        .state
+        .assemble_block(&Mock, &pairs, vec![], MINER, vec![], c.time + 120);
+    assert_eq!(
+        r.err(),
+        Some(BlockError::Tx {
             index: 0,
             reason: "nullifier already spent"
         })
@@ -487,8 +539,8 @@ fn coinbase_rules() {
         pd: MINER,
         value: 1,
     });
-    // One more output of 32 + 1 bytes.
-    h.weight += 16 * 33;
+    // One more output of 52 + 1 bytes.
+    h.weight += 16 * 53;
     let blk = reseal((h, b, w));
     assert_eq!(
         c.apply(&blk),
@@ -673,7 +725,7 @@ fn epoch_claim_pays_the_payees_by_units() {
     // The chain statement carries n and d(n).
     let st = c.state.chain_statement_for(&Mock, &ep).expect("statement");
     assert_eq!(st.n_leaves, 3);
-    assert_eq!(&st.to_elements()[52..], &[3, 3, 0, 0]);
+    assert_eq!(&st.to_elements()[56..], &[3, 3]);
     // Missing epoch proof, wrong proof bytes, wrong system id.
     let mut bad = blk.clone();
     bad.1.epoch_proofs.clear();
@@ -954,7 +1006,7 @@ fn state_rebuilt_from_a_boundary_snapshot_continues_like_the_live_one() {
     );
     let mut wrong_cbq = boundary.clone();
     let mut lists = parts.lists.clone();
-    lists[0].push([3; 40]);
+    lists[0].push([3; 52]);
     wrong_cbq.cbq = CoinbaseQueue::from_snapshot(&Mock, b, &parts.stale, &lists).expect("q");
     assert!(
         ChainState::from_boundary(
@@ -1002,7 +1054,7 @@ fn state_rebuilt_from_a_boundary_snapshot_continues_like_the_live_one() {
     other.time = c.time;
     let blk = c.block(vec![c.tx([5, 6], 0)], vec![]);
     let mut spend_again = blk.clone();
-    spend_again.1.txs[0].nullifiers[0] = [1; 32]; // spent before the boundary
+    spend_again.1.txs[0].nullifiers[0] = [1; 36]; // spent before the boundary
     let spend_again = reseal(spend_again);
     assert!(c.apply(&spend_again).is_err());
     assert!(other.apply(&spend_again).is_err());
@@ -1093,7 +1145,7 @@ fn state_rebuilt_from_a_boundary_snapshot_continues_like_the_live_one() {
     s.apply_block_with(&Mock, &MockVerifier, no_w, Validation::History)
         .expect("history");
     let mut tampered = blk.clone();
-    tampered.1.txs[0].nullifiers[0] = [1; 32]; // spent before the boundary
+    tampered.1.txs[0].nullifiers[0] = [1; 36]; // spent before the boundary
     let tampered = reseal(tampered);
     let mut s = c.state.clone();
     assert!(

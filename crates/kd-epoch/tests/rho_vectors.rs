@@ -6,7 +6,7 @@ use kd_epoch::native::witness::{AccW, RhoW, SigmaW};
 use kd_epoch::statement::{digest_bytes, elements_n};
 use serde_json::Value;
 
-fn digest(v: &Value) -> [kd_epoch::config::F; 12] {
+fn digest(v: &Value) -> [kd_epoch::config::F; kd_epoch::config::DIGEST] {
     let b = hex::decode(v.as_str().expect("hex")).expect("hex");
     elements_n(&b).expect("canonical digest")
 }

@@ -109,13 +109,13 @@ def limbs_to_u64(limbs):
 # ---------------------------------------------------------------- field elements
 
 def is_canonical(data, p):
-    """True iff every 4-byte LE chunk of a 32- or 40-byte digest is < p.
+    """True iff every 4-byte LE chunk of a 36- or 52-byte digest is < p (D337, D369).
 
     Raises PackingError for any other length (not a digest).
     """
     data = bytes(data)
-    if len(data) not in (32, 40):
-        raise PackingError("digest must be 32 or 40 bytes")
+    if len(data) not in (36, 52):
+        raise PackingError("digest must be 36 or 52 bytes")
     return all(int.from_bytes(data[k:k + 4], "little") < p for k in range(0, len(data), 4))
 
 

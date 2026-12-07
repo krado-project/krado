@@ -59,7 +59,7 @@ class ValidityError(RefError):
 
 PERM_MULT = 16
 WITNESS_DISCOUNT = 4
-WITNESS_MAX = (315_392, 342_426)          # indexed by shape bit (0 = 2->2, 1 = 8->2)
+WITNESS_MAX = (540_672, 653_312)      # indexed by shape bit (0 = 2->2, 1 = 8->2); Q128 proofs, D351, D392
 Z = 4_000_000
 FEE_NUM = 10                              # D148 (was 4)
 FEE_DEN = 1000
@@ -97,8 +97,8 @@ MAINNET_PARAMS = {
     "max_coinbase_outputs": MAX_COINBASE_OUTPUTS,
     "max_epoch_proofs_per_block": MAX_EPOCH_PROOFS_PER_BLOCK,
     "max_epoch_payees": 128,
-    "max_epoch_proof_bytes": 2_000_000,
-    "epoch_proof_weight": 2_100_000,
+    "max_epoch_proof_bytes": 3_955_917,
+    "epoch_proof_weight": 1_200_000,
     "max_epoch_leaves": 12_000_000,
     "epoch_len": EPOCH_LEN,
     "epoch_min_depth": EPOCH_MIN_DEPTH,
@@ -112,11 +112,11 @@ MAINNET_PARAMS = {
 MAX_TXS = 10 ** 6                 # transactions per block
 MAX_EP_DECODE = 16                # epoch proofs per body / compact block (decoding bound)
 MAX_WITNESS_PROOFS = 4
-MAX_PROOF_BYTES = 4 * 1024 * 1024
-MAX_EPOCH_PROOF_BYTES = 2_000_000   # 05 §5.1 (D71, D126)
+MAX_PROOF_BYTES = 1024 * 1024     # 04 §4.1 decoding bound (D385; 4 MiB before)
+MAX_EPOCH_PROOF_BYTES = 3_955_917   # 05 §5.1 (D71, D126, D363, D395)
 MAX_EPOCH_PAYEES = 128              # 05 §5.1 (D79): P(n) <= 127 by construction (D83, D145)
 MAX_LEAF_COUNT = 1 << 23            # 1 <= n_leaves <= 2^23 (05 §5.10, 03 §3.6)
-MAX_EPOCH_PROOF_OBJECT = 2_004_082  # 06 §6.7: largest encoded EpochProof (P(2^23) = 127, D145)
+MAX_EPOCH_PROOF_OBJECT = 3_962_540  # 06 §6.7: largest encoded EpochProof (P(2^23) = 127 wide pd of 52 B; D145, D344, D372)
 MAX_COINBASE_CLAIMS = MAX_EPOCH_PROOFS_PER_BLOCK
 MAX_EXTRA_NONCE = 64
 
@@ -129,7 +129,10 @@ SHAPE_8TO2 = 1
 SHAPE_NAMES = ("2to2", "8to2")
 N_IN = (2, 8)
 
-CM_LEN = 40
+CM_LEN = 52  # wide digest, 13 elements (D337, D369)
+NF_LEN = 36  # digest, 9 elements (D337)
+PD_LEN = 52  # wide digest (D338, D369)
+ID_LEN = 48  # SHA3-384 ids and roots (D340)
 TAG_LEN = 8
 ENC_V_LEN = 8
 KEM_CT_LEN = 1120
@@ -137,7 +140,7 @@ XWING_PK_LEN = 1216
 MLKEM768_EK_LEN = 1184
 MLKEM_Q = 3329
 
-ZERO32 = b"\x00" * 32
+ZERO32 = b"\x00" * ID_LEN  # the zero id (name kept)
 
 
 def shape_from_name(s):
@@ -187,7 +190,7 @@ class Reader:
         return v
 
     def digest(self, n_bytes):
-        """A canonical digest of n_bytes (8 or 10 field elements)."""
+        """A canonical digest of n_bytes (9 or 13 field elements)."""
         b = self.take(n_bytes)
         if not is_canonical_digest(b):
             raise DecodeError("non-canonical digest at offset %d" % (self.pos - n_bytes))
@@ -307,12 +310,12 @@ def make_kind(shape, first_contact, fee_tier):
 
 
 def tx_size(shape, first_contact):
-    """|Tx(kind)|: 3 + 32 n_in + 2 x 56 (+1120 per first contact)."""
-    return (3 + 32 * N_IN[shape] + 2 * (CM_LEN + TAG_LEN + ENC_V_LEN)
+    """|Tx(kind)|: 3 + 36 n_in + 2 x 68 (+1120 per first contact)."""
+    return (3 + NF_LEN * N_IN[shape] + 2 * (CM_LEN + TAG_LEN + ENC_V_LEN)
             + KEM_CT_LEN * sum(1 for f in first_contact if f))
 
 
-MAX_TX_LEN = tx_size(1, [True, True])  # 2 611 B (03 §3.5)
+MAX_TX_LEN = tx_size(1, [True, True])  # 2 667 B (03 §3.5, D372)
 
 
 def kind_size(kind):
@@ -328,7 +331,7 @@ def encode_tx(tx):
         raise ValueError("wrong number of nullifiers / outputs for the shape")
     out = bytearray([tx.version, tx.kind]) + _u8(tx.anchor)
     for nf in tx.nullifiers:
-        out += _fixed(nf, 32, "nullifier")
+        out += _fixed(nf, NF_LEN, "nullifier")
     for j, o in enumerate(tx.outputs):
         out += _fixed(o.cm, CM_LEN, "cm") + _fixed(o.tag, TAG_LEN, "tag") + _fixed(o.enc_v, ENC_V_LEN, "enc_v")
         if tx.first_contact[j]:
@@ -349,7 +352,7 @@ def read_tx(r):
         raise DecodeError("reserved kind bits (3, 6-7) set")
     anchor = r.u8()
     shape = kind & 1
-    nfs = [r.digest(32) for _ in range(N_IN[shape])]
+    nfs = [r.digest(NF_LEN) for _ in range(N_IN[shape])]
     outs = []
     for j in range(2):
         cm = r.digest(CM_LEN)
@@ -464,7 +467,7 @@ def encode_coinbase(cb):
         raise ValueError("extra_nonce too long")
     out = bytearray([cb.version]) + varint_encode(cb.height) + varint_encode(len(cb.outputs))
     for pd, v in cb.outputs:
-        out += _fixed(pd, 32, "pd") + varint_encode(v)
+        out += _fixed(pd, PD_LEN, "pd") + varint_encode(v)
     out += _u8(len(cb.claims))
     for n in cb.claims:
         out += varint_encode(n)
@@ -482,7 +485,7 @@ def read_coinbase(r):
         raise DecodeError("coinbase n_out %d > %d" % (n_out, MAX_COINBASE_OUTPUTS))
     outs = []
     for _ in range(n_out):
-        pd = r.digest(32)
+        pd = r.digest(PD_LEN)
         v = r.varint()
         outs.append((pd, v))
     n_claims = r.u8()
@@ -505,7 +508,7 @@ def payee_section_size(cb):
     """05 §5.8: the n_claims byte (also for k_h = 0), the leaf-count varints and the payee
     outputs (the first sum_i P(n_i) outputs, or all outputs if there are fewer)."""
     size = 1 + sum(len(varint_encode(n)) for n in cb.claims)
-    return size + sum(32 + len(varint_encode(v)) for _, v in cb.outputs[:n_payee_outputs(cb)])
+    return size + sum(PD_LEN + len(varint_encode(v)) for _, v in cb.outputs[:n_payee_outputs(cb)])
 
 
 def decode_coinbase(b):
@@ -520,15 +523,15 @@ def coinbase_hash(cb_bytes):
 
 
 def coinbase_rho(h, k):
-    return pf.sponge(DS_CBRHO, u64_to_limbs(h) + [k], 8)
+    return pf.sponge(DS_CBRHO, u64_to_limbs(h) + [k], 9)
 
 
 def coinbase_rcm(h, k):
-    return pf.sponge(DS_CBRCM, u64_to_limbs(h) + [k], 8)
+    return pf.sponge(DS_CBRCM, u64_to_limbs(h) + [k], 9)
 
 
 def note_cm(pd, v, rho, rcm):
-    return pf.sponge(DS_CM, list(pd) + u64_to_limbs(v) + list(rho) + list(rcm), 10)
+    return pf.sponge(DS_CM, list(pd) + u64_to_limbs(v) + list(rho) + list(rcm), 13)
 
 
 def coinbase_cm(pd_bytes, v, h, k):
@@ -591,12 +594,12 @@ class Header:
 def encode_header(h):
     if h.version != HEADER_VERSION:
         raise ValueError("header version must be 1")
-    if not is_canonical_digest(h.state_root) or len(h.state_root) != 48:
-        raise ValueError("state_root must be 12 canonical field elements")
+    if not is_canonical_digest(h.state_root) or len(h.state_root) != 52:
+        raise ValueError("state_root must be 13 canonical field elements")
     return (bytes([h.version]) + varint_encode(h.height) + varint_encode(h.timestamp)
-            + _fixed(h.prev_id, 32, "prev_id") + _fixed(h.tx_root, 32, "tx_root")
-            + _fixed(h.witness_root, 32, "witness_root") + _fixed(h.state_root, 48, "state_root")
-            + _fixed(h.epoch_root, 32, "epoch_root") + varint_encode(h.weight)
+            + _fixed(h.prev_id, ID_LEN, "prev_id") + _fixed(h.tx_root, ID_LEN, "tx_root")
+            + _fixed(h.witness_root, ID_LEN, "witness_root") + _fixed(h.state_root, 52, "state_root")
+            + _fixed(h.epoch_root, ID_LEN, "epoch_root") + varint_encode(h.weight)
             + varint_encode_u128(h.fees) + varint_encode_u128(h.generated)
             + varint_encode(h.epochs_proven) + _u64le(h.nonce))
 
@@ -607,11 +610,11 @@ def read_header(r):
         raise DecodeError("header version %d != 1" % version)
     height = r.varint()
     ts = r.varint()
-    prev_id = r.take(32)
-    tx_root = r.take(32)
-    witness_root = r.take(32)
-    state_root = r.digest(48)
-    epoch_root = r.take(32)
+    prev_id = r.take(ID_LEN)
+    tx_root = r.take(ID_LEN)
+    witness_root = r.take(ID_LEN)
+    state_root = r.digest(52)
+    epoch_root = r.take(ID_LEN)
     weight = r.varint()
     fees = read_varint_u128(r)
     generated = read_varint_u128(r)
@@ -646,7 +649,7 @@ class EpochProof:
 
 
 def digest_order_key(pd):
-    """05 §5.3 digest order: by field elements, element 7 most significant (not byte order)."""
+    """05 §5.3 digest order: by field elements, the last element most significant (not byte order)."""
     return tuple(reversed(digest_felts(pd)))
 
 
@@ -658,7 +661,7 @@ def encode_epoch_proof(ep):
         raise ValueError("positional list of %d entries for n_leaves = %d" % (len(ep.payees), ep.n_leaves))
     out = bytearray(varint_encode(ep.epoch) + varint_encode(ep.n_leaves))
     for pd in ep.payees:
-        out += _fixed(pd, 32, "pd")
+        out += _fixed(pd, PD_LEN, "pd")
     return bytes(out) + _u8(ep.system_id) + varint_encode(len(pb)) + pb
 
 
@@ -666,7 +669,7 @@ def read_epoch_proof(r):
     """05 §5.10: epoch, n_leaves (1..2^23), P(n_leaves) canonical pd, system_id, len, bytes."""
     epoch = r.varint()
     n = check_leaf_count(r.varint())
-    payees = [r.digest(32) for _ in range(epo.payee_count(n))]
+    payees = [r.digest(PD_LEN) for _ in range(epo.payee_count(n))]
     sid = r.u8()
     ln = r.varint()
     if ln > MAX_EPOCH_PROOF_BYTES:
@@ -830,13 +833,13 @@ def nominal_weight(kind, perm_mult=PERM_MULT, witness_discount=WITNESS_DISCOUNT,
 
 
 def block_weight(header_len, coinbase, coinbase_len, nominals, k_h, perm_mult=PERM_MULT,
-                 epoch_proof_weight=2_100_000):
+                 epoch_proof_weight=1_200_000):
     """05 §5.8: PERM_MULT · (|Header| + |Coinbase| − |payee section|) + Σ nominal + k_h · EPW."""
     return (perm_mult * (header_len + coinbase_len - payee_section_size(coinbase)) + sum(nominals)
             + k_h * epoch_proof_weight)
 
 
-def w_prime(weight, header_len, h, k_h, perm_mult=PERM_MULT, epoch_proof_weight=2_100_000):
+def w_prime(weight, header_len, h, k_h, perm_mult=PERM_MULT, epoch_proof_weight=1_200_000):
     """05 §5.8: W'_h = weight_h − PERM_MULT · (|Header_h| + 2 + varint_len(h)) − k_h · EPW (signed)."""
     return weight - perm_mult * (header_len + 2 + len(varint_encode(h))) - k_h * epoch_proof_weight
 
@@ -922,7 +925,7 @@ def reward_split(height, generated, fees, incl, weight, m_s, slow_start=SLOW_STA
     if weight > 2 * m_s:
         raise ValidityError("block weight above 2 M_S: penalty undefined")
     bp = cmath_.penalty(b, weight, m_s)
-    agg = bp // 100 + fees // 4
+    agg = 3 * bp // 100 + fees // 2  # 05 §5.7: floor(3 · base' / 100) + floor(fees / 2) (D367)
     miner = bp + fees - agg + incl
     return {"base_full": bf, "base": b, "base_after_penalty": bp, "agg": agg, "miner": miner}
 
@@ -934,7 +937,7 @@ def supply_next(generated, coinbase_total, fees, agg, claimed_agg):
 
 # ---------------------------------------------------------------- 05 §5.3 note tree
 
-ZERO_WIDE = [0] * 10
+ZERO_WIDE = [0] * 13
 _EMPTY = {}
 
 
@@ -959,7 +962,7 @@ class NoteTree:
 
     def append(self, cm):
         cm = list(cm)
-        if len(cm) != 10:
+        if len(cm) != 13:
             raise ValueError("leaf must be a wide digest")
         if self.size >= 1 << self.depth:
             raise ValidityError("note tree full")
@@ -1111,7 +1114,7 @@ class ChainState:
 
     Not checked: transaction proof verification, PoW (RandomX), FTL. Epoch proofs are
     checked natively (epoch, system id, n_leaves = n(E) by packing v1, the payee section of
-    the coinbase) and their 56-element chain statement is computed (R, A_E from the header
+    the coinbase) and their 58-element chain statement is computed (R, A_E from the header
     records, Y from the positional list, n, d(n)); the proof itself is passed to the optional
     `epoch_proof_verifier(ep, statement) -> bool` (None: not verified). The proven state σ
     and the header economics are those of the independent D65 reference (`d65()`);
@@ -1165,7 +1168,7 @@ class ChainState:
         return epo.leaf_count(blocks)
 
     def chain_statement(self, ep):
-        """The 56-element statement an epoch proof of epoch ep.epoch is verified against
+        """The 58-element statement an epoch proof of epoch ep.epoch is verified against
         (05 §5.10), with its own n_leaves."""
         E = ep.epoch
         if E not in self.accs:

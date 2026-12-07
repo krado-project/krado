@@ -11,10 +11,10 @@
 //! * **Shape.** Unpadded: `L.c = 2^(k−2)` (a constant) and `c = L.c + R.c`; padded: `c = L.c`.
 //! * **Payee digest** by class (constant-coefficient sums of the `b_j`): upper iff
 //!   `k ≤ d ≤ k + 5` — `S12(DS_PAYEE, pd ‖ L.Y ‖ R.Y)`, padded `S12(DS_PAYEE, pd ‖ L.Y)`; task iff
-//!   `d = k + 6` — `S12(DS_PAYEE, pd)`; below iff `d ≥ k + 7` — `Y = 0^12` and `pd = 0^8`. All
+//!   `d = k + 6` — `S12(DS_PAYEE, pd)`; below iff `d ≥ k + 7` — `Y = 0^13` and `pd = 0^13`. All
 //!   variants that the level admits are computed and one is selected by the class flags.
 //!
-//! Export: `L.D_in ‖ (pad ? L.D_out : R.D_out) ‖ L.P ‖ L.E ‖ Y ‖ [c] ‖ [L.d] ‖ 0^2`.
+//! Export: `L.D_in ‖ (pad ? L.D_out : R.D_out) ‖ L.P ‖ L.E ‖ Y ‖ [c] ‖ [L.d]` (58 elements, D376).
 
 use p3_circuit::tables::Traces;
 use p3_circuit::{Circuit, ExprId, StatementExport, StatementSchema};
@@ -33,8 +33,7 @@ use crate::geometry::enable_ops;
 use crate::node::{self, NodeProof};
 use crate::slot::{self, Child, Slot, Source};
 use crate::statement::{
-    DIG8, Dig8, NodeStatement, PAYEE_DEPTH, PayeeClass, ZERO, node as ns, payee_class, y_task,
-    y_upper,
+    NodeStatement, PAYEE_DEPTH, PayeeClass, Pd, ZERO, node as ns, payee_class, y_task, y_upper,
 };
 use crate::system::{MAX_DEPTH, ParamSet, Relation, RelationId};
 
@@ -133,7 +132,7 @@ pub fn build_circuit(
     left.pin(&mut cb, &sources)?;
     right.pin(&mut cb, &sources)?;
     let pad = bools(&mut cb, 1)[0];
-    let pd = privates(&mut cb, DIG8);
+    let pd = privates(&mut cb, crate::statement::PD);
     touch(&mut cb, &pd);
     let b = privates(&mut cb, levels(k).count());
     cb.assert_exactly_one(&b).map_err(rel)?;
@@ -200,12 +199,14 @@ pub fn build_circuit(
         x.extend_from_slice(ry);
         let full = s12_circuit(&mut cb, DS_PAYEE, &x).map_err(rel)?;
         let y_up = select_slice(&mut cb, pad, &padded, &full);
+        assert_eq!(y_up.len(), y.len(), "upper payee digest width");
         for (yj, &u) in y.iter_mut().zip(&y_up) {
             *yj = cb.mul_add(upper, u, *yj);
         }
     }
     if let Some(task) = task {
         let y_t = s12_circuit(&mut cb, DS_PAYEE, &pd).map_err(rel)?;
+        assert_eq!(y_t.len(), y.len(), "task payee digest width");
         for (yj, &t) in y.iter_mut().zip(&y_t) {
             *yj = cb.mul_add(task, t, *yj);
         }
@@ -224,8 +225,6 @@ pub fn build_circuit(
     out.extend(y);
     out.push(c);
     out.push(ls[ns::D]);
-    let zero = constant(&mut cb, 0);
-    out.extend([zero, zero]);
     let schema = export(&mut cb, &out)?;
     let circuit = cb.build().map_err(rel)?;
     Ok(InnerCircuit {
@@ -263,7 +262,7 @@ impl InnerCircuit {
         left: Child<'_>,
         right: Child<'_>,
         pad: bool,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<Traces<Challenge>, EpochError> {
         self.run_with(left, right, pad, pd, &Overrides::default())
     }
@@ -274,7 +273,7 @@ impl InnerCircuit {
         left: Child<'_>,
         right: Child<'_>,
         pad: bool,
-        pd: &Dig8,
+        pd: &Pd,
         o: &Overrides<'_>,
     ) -> Result<Traces<Challenge>, EpochError> {
         let mut private = self.left.selector_values(&left, o.left_selectors)?;
@@ -307,7 +306,7 @@ pub fn combine(
     k: u8,
     left: &NodeStatement,
     right: Option<&NodeStatement>,
-    pd: &Dig8,
+    pd: &Pd,
 ) -> Option<NodeStatement> {
     let k32 = u32::from(k);
     if !(2..=u32::from(MAX_LEVEL)).contains(&k32) || !(k32..=u32::from(MAX_LEVEL)).contains(&left.d)
@@ -388,7 +387,7 @@ impl InnerProver {
         &self,
         left: Child<'_>,
         right: Option<Child<'_>>,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<(NodeProof, NodeStatement), EpochError> {
         let parse = |c: &Child<'_>| {
             NodeStatement::from_elements(c.statement)

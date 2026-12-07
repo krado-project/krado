@@ -16,8 +16,8 @@ use kd_core::types::{Digest, Header, WideDigest};
 use proptest::prelude::*;
 use ruint::aliases::U256;
 
-fn nf(elems: [u32; 8]) -> Digest {
-    let mut d = [0u8; 32];
+fn nf(elems: [u32; 9]) -> Digest {
+    let mut d = [0u8; 36];
     for (c, e) in d.chunks_exact_mut(4).zip(elems) {
         c.copy_from_slice(&e.to_le_bytes());
     }
@@ -90,7 +90,7 @@ fn imt_stress_with_reorgs() {
         let mut d = t.begin();
         let mut inserted = 0;
         for _ in 0..n {
-            let mut e = [0u32; 8];
+            let mut e = [0u32; 9];
             for x in &mut e {
                 *x = rng.elem();
             }
@@ -99,7 +99,7 @@ fn imt_stress_with_reorgs() {
                 let i = rng.next() % t.count();
                 let v = t.leaf(i).expect("leaf").value;
                 let r = t.insert(&mut d, &v);
-                if v == [0; 32] {
+                if v == [0; 36] {
                     assert_eq!(r, Err(NfError::Zero));
                 } else {
                     assert_eq!(r, Err(NfError::Spent));
@@ -109,7 +109,7 @@ fn imt_stress_with_reorgs() {
             let v = nf(e);
             match t.insert(&mut d, &v) {
                 Ok(()) => inserted += 1,
-                Err(NfError::Zero) => assert_eq!(v, [0; 32]),
+                Err(NfError::Zero) => assert_eq!(v, [0; 36]),
                 Err(NfError::Spent) => assert!(t.contains(&v)),
                 Err(NfError::Duplicate) => {}
                 Err(e) => panic!("{e:?}"),
@@ -153,10 +153,10 @@ fn header_at(prev: &Header, weight: u64, fees: u128, generated: u128, ep: u64) -
         height: prev.height + 1,
         timestamp: prev.timestamp + 120,
         prev_id: kd_core::ids::block_id(prev),
-        tx_root: [0; 32],
-        witness_root: [0; 32],
-        state_root: [0; 48],
-        epoch_root: [0; 32],
+        tx_root: [0; 48],
+        witness_root: [0; 48],
+        state_root: [0; 52],
+        epoch_root: [0; 48],
         weight,
         fees,
         generated,

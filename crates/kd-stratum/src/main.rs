@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
+use kd_core::field::WIDE_BYTES;
 use kd_stratum::vardiff::VardiffConfig;
 use kd_stratum::{Config, Stratum};
 
@@ -77,12 +78,12 @@ struct Args {
     password: Option<String>,
 }
 
-fn parse_pd(s: &str) -> Result<[u8; 32], String> {
+fn parse_pd(s: &str) -> Result<[u8; WIDE_BYTES], String> {
     let bytes = hex::decode(s).map_err(|_| "--miner-pd is not hex".to_owned())?;
-    let pd = <[u8; 32]>::try_from(bytes.as_slice())
-        .map_err(|_| "--miner-pd must be 32 bytes".to_owned())?;
-    kd_core::crypto::digest_fe(&pd)
-        .map_err(|_| "--miner-pd is not a canonical digest".to_owned())?;
+    let pd = <[u8; WIDE_BYTES]>::try_from(bytes.as_slice())
+        .map_err(|_| format!("--miner-pd must be {WIDE_BYTES} bytes"))?;
+    kd_core::crypto::wide_fe(&pd)
+        .map_err(|_| "--miner-pd is not a canonical wide digest".to_owned())?;
     Ok(pd)
 }
 

@@ -55,7 +55,7 @@ impl ChainSource for Shared {
 }
 
 fn pd(i: usize) -> Pd {
-    let mut b = [0u8; 32];
+    let mut b = [0u8; 52];
     b[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
     Pd::new(b).unwrap()
 }

@@ -2,21 +2,23 @@
 //! Scanning lives in [`crate::scan`], spending in [`crate::build`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::params::{DEVNET_MIN_INITIAL_DIFFICULTY, Params, target_for_difficulty};
 use kd_consensus::state::ProofVerifier;
 use kd_consensus::state::genesis_block;
 use kd_core::channel::{self, ChannelKey};
-use kd_core::crypto::{digest_bytes, digest_fe};
+use kd_core::crypto::wide_bytes;
+use kd_core::field::ID_BYTES;
+use kd_core::ids::Id;
 use kd_core::keys::{Fvk, Ivk, SpendingKey};
-use kd_core::types::Digest;
+use kd_core::types::{Digest, WideDigest};
 use kd_core::witness::TxProver;
 use kd_crypto::address::Network;
 use kd_crypto::kdf::sha3_256;
 use kd_crypto::poseidon::P;
-use kd_crypto::seed::{BIRTHDAY_MONTH_SECONDS, MasterSecret, Seed};
+use kd_crypto::seed::{BIRTHDAY_MONTH_SECONDS, MasterSecret};
 use zeroize::Zeroizing;
 
 use crate::db::{Db, Get, T, WTx};
@@ -29,8 +31,6 @@ use crate::records::{
     BlockRec, ChanKind, ChannelRec, Dest, NoteRec, SentRec, SentStatus, Source, decode_tag_list,
     decode_u32, decode_u64, encode_tag_list, encode_u32,
 };
-use crate::scan::VerifiedScan;
-use crate::signer::{Signer, SignerStatus, SoftwareSigner};
 use crate::{CHANNEL_WINDOW, DEPOSIT_GAP, MINING_LOOKAHEAD, SELF_CHANNEL_WINDOW, SUBADDRESS_GAP};
 
 /// Meta key of the chain-data format version.
@@ -70,7 +70,14 @@ pub struct WalletConfig {
     /// Prove with the INSECURE mock prover instead of the STARK prover (needs the
     /// `mock-prover` feature; for tests and mock-proof devnets only). Off in every preset.
     pub allow_insecure_prover: bool,
+    /// Threads for the first-contact trial decapsulations of a scan (07 §7.1 step 3): `1`
+    /// scans on the calling thread only; `0` (the default) uses the available parallelism, at
+    /// most [`MAX_AUTO_SCAN_THREADS`]. The scan result does not depend on it.
+    pub scan_threads: usize,
 }
+
+/// Upper bound of the automatic scan thread count ([`WalletConfig::scan_threads`] `= 0`).
+pub const MAX_AUTO_SCAN_THREADS: usize = 16;
 
 impl WalletConfig {
     /// A configuration with the default policy: PoW verification on, fee cap
@@ -85,6 +92,18 @@ impl WalletConfig {
             max_fee: Some(DEFAULT_MAX_FEE),
             default_tier: 0,
             allow_insecure_prover: false,
+            scan_threads: 0,
+        }
+    }
+
+    /// The scan thread count in force: [`Self::scan_threads`], or for `0` the available
+    /// parallelism capped at [`MAX_AUTO_SCAN_THREADS`].
+    pub fn effective_scan_threads(&self) -> usize {
+        match self.scan_threads {
+            0 => std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(MAX_AUTO_SCAN_THREADS),
+            n => n,
         }
     }
 
@@ -99,7 +118,7 @@ impl WalletConfig {
 
     /// The genesis block id (05 §5.11), computed from `params` and `genesis_bitcoin_hash`:
     /// the only block the wallet accepts at height 0.
-    pub fn genesis_id(&self) -> [u8; 32] {
+    pub fn genesis_id(&self) -> Id {
         let (header, _) = genesis_block(&self.params, &PoseidonCrypto, self.genesis_bitcoin_hash);
         kd_core::ids::block_id(&header)
     }
@@ -312,7 +331,7 @@ pub struct Transfer {
     /// Inclusion height (`None`: pending).
     pub height: Option<u64>,
     /// Transaction id (`None` for coinbase).
-    pub txid: Option<[u8; 32]>,
+    pub txid: Option<Id>,
     /// Amount: received value (in) or `inputs − own outputs` (out, includes the fee).
     pub amount: u128,
     /// Implied fee (known for transactions this wallet built).
@@ -384,7 +403,7 @@ pub struct Wallet {
     /// RandomX hasher for header checks (`None` when `cfg.verify_pow` is off).
     pub(crate) pow: Option<Box<dyn PowHasher + Send>>,
     /// `cfg.genesis_id()`, the pinned genesis block id.
-    pub(crate) genesis_id: [u8; 32],
+    pub(crate) genesis_id: Id,
     /// Local clock (seconds since the Unix epoch) for the FTL rule (05 §5.6).
     pub(crate) clock: fn() -> u64,
     /// Header-chain state at the stored tip, if loaded ([`crate::headers`]); it is valid only
@@ -393,90 +412,9 @@ pub struct Wallet {
     /// Deposit history bound to exact checked tips, with separate observed-use watermarks.
     pub(crate) deposit_checked: HashMap<[u8; 32], crate::build::DepositHistory>,
     pub(crate) birthday: u16,
-    /// The signer of an authorized account: the in-process software signer (created when it
-    /// is first needed: key generation takes a while) or one set with [`Wallet::set_signer`].
-    pub(crate) signer: Option<Box<dyn Signer>>,
-    /// The software signer's state file ([`signer_state_path`]; `None` in memory).
-    pub(crate) signer_state: Option<PathBuf>,
-}
-
-/// Meta key of the wallet's own copy of the software signer's high-water mark (written after
-/// every signature; the signer starts from the higher of it and its state file).
-const SIGNER_NEXT_KEY: &str = "signer_next";
-/// Meta key of the wallet's copy of the signer's self-counter mark (D173: it signs once per
-/// self counter), written after every signature like [`SIGNER_NEXT_KEY`].
-const SIGNER_SELF_KEY: &str = "signer_next_self";
-/// Durable authorization state for the signer (07 §7.13, D204 and D211).
-const SIGNER_RESTORE_KEY: &[u8] = b"signer_restore";
-const SIGNER_LEGACY_READY: u8 = 0;
-const SIGNER_RESTORE_PENDING: u8 = 1;
-const SIGNER_READY: u8 = 2;
-
-fn signer_restore_pending(r: &impl Get) -> Result<bool> {
-    match r.get(T::Meta, SIGNER_RESTORE_KEY)?.as_deref() {
-        Some([SIGNER_READY]) => Ok(false),
-        // Neither absence nor the old ready tag proves a completed recovery.
-        None | Some([SIGNER_LEGACY_READY]) | Some([SIGNER_RESTORE_PENDING]) => Ok(true),
-        Some(_) => Err(WalletError::Corrupt("signer restore state")),
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SignerMarks {
-    leaf: u32,
-    self_counter: u32,
-}
-
-impl SignerMarks {
-    fn from_signer(signer: &dyn Signer) -> Self {
-        Self {
-            leaf: signer.status().next_leaf,
-            self_counter: signer.next_self_counter().unwrap_or(0),
-        }
-    }
-
-    fn from_db(rows: &impl Get) -> Result<Self> {
-        Ok(Self {
-            leaf: meta_u32(rows, SIGNER_NEXT_KEY, 0)?,
-            self_counter: meta_u32(rows, SIGNER_SELF_KEY, 0)?,
-        })
-    }
-
-    fn max(self, other: Self) -> Self {
-        Self {
-            leaf: self.leaf.max(other.leaf),
-            self_counter: self.self_counter.max(other.self_counter),
-        }
-    }
-
-    fn require(self, minimum: Self) -> Result<()> {
-        if self.leaf < minimum.leaf || self.self_counter < minimum.self_counter {
-            return Err(WalletError::Invalid(
-                "signer is behind the known leaf or self-counter mark".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn mirror(self, w: &mut WTx) -> Result<()> {
-        let marks = self.max(Self::from_db(w)?);
-        w.put_raw(T::Meta, SIGNER_NEXT_KEY.as_bytes(), &encode_u32(marks.leaf))?;
-        w.put_raw(
-            T::Meta,
-            SIGNER_SELF_KEY.as_bytes(),
-            &encode_u32(marks.self_counter),
-        )
-    }
-}
-
-/// The state file of the software signer of the wallet file `wallet`: `<wallet>.signer`
-/// (07 §7.13: the leaf high-water mark and, since D173, the self-counter mark, 4 bytes
-/// little-endian each). Keep it with the wallet file; a wallet whose state file is lost starts
-/// from its own copy of the marks.
-pub fn signer_state_path(wallet: &Path) -> PathBuf {
-    let mut s = wallet.as_os_str().to_owned();
-    s.push(".signer");
-    PathBuf::from(s)
+    /// Thread pool of the scan's first-contact trials, built on first use (`None` inside: one
+    /// scan thread, [`WalletConfig::scan_threads`]).
+    pub(crate) scan_pool: std::sync::OnceLock<Option<rayon::ThreadPool>>,
 }
 
 impl std::fmt::Debug for Wallet {
@@ -600,24 +538,6 @@ fn encode_keys(m: &KeyMaterial, master: Option<&MasterSecret>) -> Result<Zeroizi
             out.push(1);
             out.extend_from_slice(&f.to_bytes());
         }
-        KeyMaterial::Authorized {
-            account,
-            fvk,
-            height,
-            master,
-            phrase,
-            ..
-        } => {
-            // `[3] ‖ account ‖ h ‖ A ‖ master ‖ phrase`: `nsk` and the FVK are re-derived from
-            // `master`; `A` is cached so that opening does not regenerate the signing key.
-            let a = fvk.auth_root().ok_or(WalletError::Corrupt("auth root"))?;
-            out.push(3);
-            out.extend_from_slice(&account.to_le_bytes());
-            out.push(*height);
-            out.extend_from_slice(&digest_bytes(a));
-            out.extend_from_slice(master.as_bytes());
-            out.extend_from_slice(phrase.as_ref().map_or("", |p| p.as_str()).as_bytes());
-        }
         KeyMaterial::Incoming(i) => {
             out.push(2);
             out.extend_from_slice(&i.to_bytes());
@@ -654,25 +574,11 @@ fn decode_keys(b: &[u8]) -> Result<KeyMaterial> {
         }
         1 => Ok(KeyMaterial::Full(Fvk::from_bytes(rest)?)),
         2 => Ok(KeyMaterial::Incoming(Ivk::from_bytes(rest)?)),
-        3 => {
-            let corrupt = || WalletError::Corrupt("keys");
-            if rest.len() < 101 {
-                return Err(bad);
-            }
-            let account = u32::from_le_bytes(rest[..4].try_into().map_err(|_| corrupt())?);
-            let height = rest[4];
-            let a: Digest = rest[5..37].try_into().map_err(|_| corrupt())?;
-            let master = MasterSecret::from_bytes(rest[37..101].try_into().map_err(|_| corrupt())?);
-            let phrase =
-                Zeroizing::new(String::from_utf8(rest[101..].to_vec()).map_err(|_| corrupt())?);
-            KeyMaterial::authorized(
-                master,
-                account,
-                height,
-                digest_fe(&a)?,
-                (!phrase.is_empty()).then_some(phrase),
-            )
-        }
+        // `[3] ‖ …` held an authorized account (owner type 1), which the protocol no longer
+        // has (D390): such a file is refused, never read as another kind.
+        3 => Err(WalletError::Invalid(
+            "authorized accounts (owner type 1) are no longer supported".into(),
+        )),
         _ => Err(bad),
     }
 }
@@ -687,7 +593,6 @@ impl Wallet {
         material: KeyMaterial,
         master: Option<&MasterSecret>,
         birthday: u16,
-        restore_signer: bool,
     ) -> Result<Self> {
         let db = create_db(path, password)?;
         if db.read()?.get(T::Meta, b"keys")?.is_some() {
@@ -714,8 +619,7 @@ impl Wallet {
             headers: None,
             deposit_checked: HashMap::new(),
             birthday,
-            signer: None,
-            signer_state: path.map(signer_state_path),
+            scan_pool: std::sync::OnceLock::new(),
         };
         let mut w = wallet.db.write()?;
         w.put_raw(
@@ -723,14 +627,6 @@ impl Wallet {
             b"keys",
             &encode_keys(&wallet.keys.material, master)?,
         )?;
-        if matches!(&wallet.keys.material, KeyMaterial::Authorized { .. }) {
-            let state = if restore_signer {
-                SIGNER_RESTORE_PENDING
-            } else {
-                SIGNER_READY
-            };
-            w.put_raw(T::Meta, SIGNER_RESTORE_KEY, &[state])?;
-        }
         w.put_raw(T::Meta, b"birthday", &birthday.to_le_bytes())?;
         w.put_raw(
             T::Meta,
@@ -750,7 +646,7 @@ impl Wallet {
         Ok(wallet)
     }
 
-    /// Create a new wallet with a fresh seed; returns the wallet and its 24-word phrase.
+    /// Create a new wallet with a fresh seed; returns the wallet and its 26-word phrase.
     /// `birthday` defaults to the current month.
     ///
     /// `path`: the wallet file (`None`: in memory, encrypted under a random key). `password`
@@ -771,7 +667,7 @@ impl Wallet {
         Ok((w, phrase.to_string()))
     }
 
-    /// Restore account 0 from a 24-word phrase (07 §7.4). See [`Wallet::create`] for the
+    /// Restore account 0 from a 26-word phrase (07 §7.4). See [`Wallet::create`] for the
     /// arguments.
     pub fn restore(
         path: Option<&Path>,
@@ -784,7 +680,7 @@ impl Wallet {
         Self::restore_account(path, password, cfg, node, phrase, passphrase, 0)
     }
 
-    /// Restore account `account` from a 24-word phrase.
+    /// Restore account `account` from a 26-word phrase.
     pub fn restore_account(
         path: Option<&Path>,
         password: &str,
@@ -803,106 +699,7 @@ impl Wallet {
             material,
             Some(&master),
             seed.birthday(),
-            false,
         )
-    }
-
-    /// Create a wallet of a new authorized account (owner type 1, 02 §2.8) with a fresh seed;
-    /// returns the wallet and its 24-word phrase. The account's signer is the in-process
-    /// software signer ([`SoftwareSigner`]) with a key of height `height`
-    /// ([`crate::signer::DEFAULT_HEIGHT`] by default; 1 to 20): key generation runs here
-    /// (`2^height` leaves on all cores). Its high-water mark is kept in
-    /// [`signer_state_path`] next to the wallet file. Other arguments as [`Wallet::create`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_authorized(
-        path: Option<&Path>,
-        password: &str,
-        cfg: WalletConfig,
-        node: Box<dyn NodeClient + Send>,
-        passphrase: &str,
-        birthday: Option<u16>,
-        account: u32,
-        height: usize,
-    ) -> Result<(Self, String)> {
-        let bd = birthday.unwrap_or_else(|| birthday_of(&cfg.params, now_secs()));
-        let seed = KeyMaterial::generate_seed(bd)?;
-        let phrase = Zeroizing::new(seed.to_phrase());
-        let w = Self::authorized_from_phrase(
-            path, password, cfg, node, &phrase, passphrase, account, height, false,
-        )?;
-        Ok((w, phrase.to_string()))
-    }
-
-    /// Restore authorized account `account` from a 24-word phrase (07 §7.4). Before the
-    /// restored signer signs for the first time, its high-water mark is raised to the restore
-    /// floor computed from the wallet's scan (07 §7.13): the old signer of the account MUST NOT
-    /// be used any more.
-    #[allow(clippy::too_many_arguments)]
-    pub fn restore_authorized(
-        path: Option<&Path>,
-        password: &str,
-        cfg: WalletConfig,
-        node: Box<dyn NodeClient + Send>,
-        phrase: &str,
-        passphrase: &str,
-        account: u32,
-        height: usize,
-    ) -> Result<Self> {
-        Self::authorized_from_phrase(
-            path, password, cfg, node, phrase, passphrase, account, height, true,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn authorized_from_phrase(
-        path: Option<&Path>,
-        password: &str,
-        cfg: WalletConfig,
-        node: Box<dyn NodeClient + Send>,
-        phrase: &str,
-        passphrase: &str,
-        account: u32,
-        height: usize,
-        restored: bool,
-    ) -> Result<Self> {
-        let h = u8::try_from(height)
-            .ok()
-            .filter(|h| (1..=kd_crypto::authsig::H_MAX).contains(&usize::from(*h)))
-            .ok_or_else(|| WalletError::Invalid("signing key height: 1 to 20".into()))?;
-        if path.is_some_and(Path::exists) {
-            return Err(WalletError::Invalid(
-                "a wallet already exists at this path".into(),
-            ));
-        }
-        let seed = Seed::from_phrase(phrase)?;
-        let master = seed.master(passphrase)?;
-        let state = path.map(signer_state_path);
-        let signer = SoftwareSigner::new(
-            master.as_bytes(),
-            account,
-            height,
-            state.as_deref(),
-            &cfg.params,
-        )?;
-        let material = KeyMaterial::authorized(
-            master,
-            account,
-            h,
-            signer.auth_root(),
-            Some(Zeroizing::new(seed.to_phrase())),
-        )?;
-        let mut w = Self::init(
-            path,
-            password,
-            cfg,
-            node,
-            material,
-            None,
-            seed.birthday(),
-            restored,
-        )?;
-        w.signer = Some(Box::new(signer));
-        Ok(w)
     }
 
     /// Create a view-only wallet from an exported viewing key (`kdv…` incoming or `kdx…` full).
@@ -915,7 +712,7 @@ impl Wallet {
         birthday: u16,
     ) -> Result<Self> {
         let material = KeyMaterial::from_viewing_key(cfg.network, key)?;
-        Self::init(path, password, cfg, node, material, None, birthday, false)
+        Self::init(path, password, cfg, node, material, None, birthday)
     }
 
     /// Open an existing wallet file with its password ([`WalletError::WrongPassword`] if it is
@@ -979,8 +776,7 @@ impl Wallet {
             headers: None,
             deposit_checked: HashMap::new(),
             birthday,
-            signer: None,
-            signer_state: Some(signer_state_path(path)),
+            scan_pool: std::sync::OnceLock::new(),
         };
         // Chain data of an older format (block records without the header facts): rescan.
         if chain_format.as_deref() != Some(&[CHAIN_FORMAT][..]) {
@@ -1055,6 +851,13 @@ impl Wallet {
         self.node.as_ref()
     }
 
+    /// The decrypted contents of every table as `(table id, key, value)` rows, with the undo
+    /// journal's sealed values opened: equal for two wallets with equal contents (tests).
+    #[doc(hidden)]
+    pub fn plain_image(&self) -> Result<Vec<crate::db::ImageRow>> {
+        self.db.read()?.plain_image()
+    }
+
     /// Configuration.
     pub fn config(&self) -> &WalletConfig {
         &self.cfg
@@ -1068,201 +871,6 @@ impl Wallet {
     /// The seed phrase (spending wallets created from a seed).
     pub fn mnemonic(&self) -> Option<Zeroizing<String>> {
         self.keys.material.phrase().cloned()
-    }
-
-    /// The owner type of the account (0 key, 1 authorized; 02 §2.2), if known: an
-    /// incoming-view wallet cannot tell.
-    pub fn owner_type(&self) -> Option<u8> {
-        self.keys.material.owner_type()
-    }
-
-    /// Attach the signer of this authorized account (for example an external device behind
-    /// the [`Signer`] interface) in place of the in-process software signer. Its auth root
-    /// must be the account's and neither mark may be behind a mark already known to the wallet.
-    pub fn set_signer(&mut self, signer: Box<dyn Signer>) -> Result<()> {
-        let KeyMaterial::Authorized { fvk, .. } = &self.keys.material else {
-            return Err(WalletError::Invalid(
-                "only an authorized account has a signer".into(),
-            ));
-        };
-        if fvk.auth_root() != Some(&signer.auth_root()) {
-            return Err(WalletError::Invalid(
-                "the signer's key is not this account's".into(),
-            ));
-        }
-        let marks = SignerMarks::from_signer(signer.as_ref());
-        marks.require(self.signer_marks()?)?;
-        let mut w = self.db.write()?;
-        marks.mirror(&mut w)?;
-        w.commit()?;
-        self.signer = Some(signer);
-        Ok(())
-    }
-
-    /// The signer of an authorized account (`None` for other wallets): key height,
-    /// high-water mark, leaves left ([`SignerStatus::low`]: fewer than 64, sweep the account's
-    /// notes to a new account, 07 §7.13). The mark is the highest known to the wallet or
-    /// signer, without generating the key. A pending restore floor is applied at the first
-    /// spend after a complete scan.
-    pub fn signer_status(&self) -> Result<Option<SignerStatus>> {
-        let KeyMaterial::Authorized { height, .. } = &self.keys.material else {
-            return Ok(None);
-        };
-        Ok(Some(SignerStatus::new(
-            usize::from(*height),
-            self.signer_marks()?.leaf,
-        )))
-    }
-
-    /// Estimate the signing capacity at the current scan, including a pending restore floor
-    /// (07 §7.13). Unlike the actual signer mark, this projection can change with the scan.
-    /// It does not generate a key, persist the floor or sign. Sync before relying on it for
-    /// a spend; the builder checks the capacity again on its freshly synced state.
-    pub fn signer_spend_status(&self) -> Result<Option<SignerStatus>> {
-        let Some(status) = self.signer_status()? else {
-            return Ok(None);
-        };
-        let r = self.db.read()?;
-        if !signer_restore_pending(&r)? {
-            return Ok(Some(status));
-        }
-        let fvk = self
-            .keys
-            .material
-            .fvk()
-            .ok_or(WalletError::Corrupt("signer without FVK"))?;
-        let cid = chan_id(0, &fvk.self_secret()?);
-        let channel = ChannelRec::decode(
-            &r.get(T::Channels, &cid)?
-                .ok_or(WalletError::Corrupt("self channel"))?,
-        )?;
-        let floor = SoftwareSigner::restore_floor(channel.max_seen.unwrap_or(0));
-        Ok(Some(SignerStatus::new(
-            status.height,
-            status.next_leaf.max(floor),
-        )))
-    }
-
-    fn recorded_signer_marks(&self) -> Result<SignerMarks> {
-        let mut marks = SignerMarks::from_db(&self.db.read()?)?;
-        if let Some(p) = &self.signer_state
-            && let Some((leaf, self_counter)) = crate::signer::read_marks(p)?
-        {
-            marks = marks.max(SignerMarks { leaf, self_counter });
-        }
-        Ok(marks)
-    }
-
-    fn signer_marks(&self) -> Result<SignerMarks> {
-        let marks = self.recorded_signer_marks()?;
-        Ok(self
-            .signer
-            .as_deref()
-            .map_or(marks, |s| marks.max(SignerMarks::from_signer(s))))
-    }
-
-    /// The highest known self-counter mark, without loading a dormant software key.
-    pub(crate) fn signer_self_mark(&self) -> Result<u32> {
-        Ok(self.signer_marks()?.self_counter)
-    }
-
-    /// Reject a spend on an incomplete recovery scan before preparing or reserving it.
-    pub(crate) fn check_signer_recovery(&self, complete: Option<&VerifiedScan>) -> Result<bool> {
-        if !matches!(&self.keys.material, KeyMaterial::Authorized { .. }) {
-            return Ok(false);
-        }
-        let rows = self.db.read()?;
-        let pending = signer_restore_pending(&rows)?;
-        if pending && !complete.map_or(Ok(false), |scan| scan.matches(&rows))? {
-            return Err(WalletError::SignerRestoreIncomplete);
-        }
-        Ok(pending)
-    }
-
-    /// Publish ready only after the signer persisted both marks from a complete scan.
-    pub(crate) fn prepare_signer(
-        &mut self,
-        complete: Option<&VerifiedScan>,
-        highest_confirmed: Option<u32>,
-    ) -> Result<()> {
-        let pending = self.check_signer_recovery(complete)?;
-        let known = self.signer_marks()?;
-        let signer = self.load_signer()?;
-        SignerMarks::from_signer(signer.as_ref()).require(known)?;
-        if pending {
-            let required = known.max(SignerMarks {
-                leaf: SoftwareSigner::restore_floor(highest_confirmed.unwrap_or(0)),
-                self_counter: highest_confirmed.map_or(0, |n| n.saturating_add(1)),
-            });
-            signer.restore(highest_confirmed)?;
-            let marks = SignerMarks::from_signer(signer.as_ref());
-            marks.require(required)?;
-            let mut w = self.db.write()?;
-            marks.mirror(&mut w)?;
-            w.put_raw(T::Meta, SIGNER_RESTORE_KEY, &[SIGNER_READY])?;
-            w.commit()?;
-        }
-        Ok(())
-    }
-
-    /// Keep the wallet's copy monotonic on both success and refusal.
-    pub(crate) fn mirror_signer_marks(&self) -> Result<()> {
-        if let Some(signer) = self.signer.as_deref() {
-            let mut w = self.db.write()?;
-            SignerMarks::from_signer(signer).mirror(&mut w)?;
-            w.commit()?;
-        }
-        Ok(())
-    }
-
-    /// Signing must not get ahead of a committed restore, even for an in-memory signer.
-    pub(crate) fn signer(&mut self) -> Result<&mut Box<dyn Signer>> {
-        if signer_restore_pending(&self.db.read()?)? {
-            return Err(WalletError::Invalid(
-                "the signer restore floor has not been committed".into(),
-            ));
-        }
-        let required = self.recorded_signer_marks()?;
-        let signer = self
-            .signer
-            .as_mut()
-            .ok_or(WalletError::ViewOnly("signing"))?;
-        SignerMarks::from_signer(signer.as_ref()).require(required)?;
-        Ok(signer)
-    }
-
-    /// Load the software signer on first use, using the higher of its state file and the
-    /// wallet's copy of the marks. Loading alone does not authorize signing.
-    fn load_signer(&mut self) -> Result<&mut Box<dyn Signer>> {
-        if self.signer.is_none() {
-            let KeyMaterial::Authorized {
-                account,
-                fvk,
-                height,
-                master,
-                ..
-            } = &self.keys.material
-            else {
-                return Err(WalletError::ViewOnly("signing"));
-            };
-            let mut s = SoftwareSigner::new(
-                master.as_bytes(),
-                *account,
-                usize::from(*height),
-                self.signer_state.as_deref(),
-                &self.cfg.params,
-            )?;
-            if fvk.auth_root() != Some(&s.auth_root()) {
-                return Err(WalletError::Corrupt(
-                    "the signing key does not match the account's auth root",
-                ));
-            }
-            let marks = SignerMarks::from_db(&self.db.read()?)?;
-            s.raise_floor(marks.leaf)?;
-            s.raise_self_floor(marks.self_counter)?;
-            self.signer = Some(Box::new(s));
-        }
-        self.signer.as_mut().ok_or(WalletError::ViewOnly("signing"))
     }
 
     /// Birthday month.
@@ -1289,7 +897,7 @@ impl Wallet {
     pub(crate) fn ensure_static_channels(&mut self, w: &mut WTx) -> Result<()> {
         if let Some(fvk) = self.keys.material.fvk() {
             let k = fvk.self_secret()?;
-            let pd = digest_bytes(&fvk.internal_pd()?);
+            let pd = wide_bytes(&fvk.internal_pd()?);
             create_static_channel(w, ChanKind::SelfChannel, k, pd, Dest::Internal)?;
         }
         let used = meta_u32(w, "deps_used", 0)?;
@@ -1300,7 +908,7 @@ impl Wallet {
                 w,
                 ChanKind::Deposit(j),
                 dep.key(),
-                digest_bytes(&dep.pd),
+                wide_bytes(&dep.pd),
                 Dest::Deposit(j),
             )?;
         }
@@ -1377,8 +985,8 @@ impl Wallet {
     }
 
     /// Payment destination `pd` of subaddress `i` (e.g. for coinbase outputs of a miner).
-    pub fn subaddress_pd(&self, i: u32) -> Result<Digest> {
-        Ok(digest_bytes(&self.keys.material.ivk().subaddress_pd(i)?))
+    pub fn subaddress_pd(&self, i: u32) -> Result<WideDigest> {
+        Ok(wide_bytes(&self.keys.material.ivk().subaddress_pd(i)?))
     }
 
     /// Deposit address `j` (`kdd…`). It is a channel secret: give it to a single payer.
@@ -1426,7 +1034,7 @@ impl Wallet {
     }
 
     /// Id of the processed block at `height` (`None`: not processed by this wallet).
-    pub fn block_id(&self, height: u64) -> Result<Option<[u8; 32]>> {
+    pub fn block_id(&self, height: u64) -> Result<Option<Id>> {
         Ok(block_rec(&self.db.read()?, height)?.map(|b| b.id))
     }
 
@@ -1525,7 +1133,7 @@ impl Wallet {
             .collect::<core::result::Result<_, _>>()?;
         let mut out = Vec::new();
         // Mined transactions spending this wallet's notes: (height, value spent).
-        let mut spends: BTreeMap<[u8; 32], (u64, u128)> = BTreeMap::new();
+        let mut spends: BTreeMap<Id, (u64, u128)> = BTreeMap::new();
         for n in &notes {
             if let Some((h, txid)) = n.spent {
                 let e = spends.entry(txid).or_insert((h, 0));
@@ -1533,7 +1141,7 @@ impl Wallet {
             }
         }
         // Outputs paying this wallet, per transaction: (value, output indices).
-        let mut own_out: BTreeMap<[u8; 32], (u128, HashSet<u8>)> = BTreeMap::new();
+        let mut own_out: BTreeMap<Id, (u128, HashSet<u8>)> = BTreeMap::new();
         for n in &notes {
             let txid = match n.source {
                 Source::Output { txid, index, .. } => {
@@ -1566,7 +1174,7 @@ impl Wallet {
                 });
             }
         }
-        let sent: BTreeMap<[u8; 32], SentRec> = r
+        let sent: BTreeMap<Id, SentRec> = r
             .all(T::Sent)?
             .into_iter()
             .filter_map(|(k, v)| Some((k.try_into().ok()?, SentRec::decode(&v).ok()?)))
@@ -1663,7 +1271,7 @@ impl Wallet {
     }
 
     /// Sent transaction record.
-    pub fn sent(&self, txid: &[u8; 32]) -> Result<Option<SentRec>> {
+    pub fn sent(&self, txid: &Id) -> Result<Option<SentRec>> {
         let r = self.db.read()?;
         r.get(T::Sent, txid)?
             .map(|b| SentRec::decode(&b).map_err(Into::into))
@@ -1683,7 +1291,7 @@ fn create_static_channel(
     w: &mut WTx,
     kind: ChanKind,
     k: ChannelKey,
-    pd: Digest,
+    pd: WideDigest,
     dest: Dest,
 ) -> Result<()> {
     let cid = chan_id(0, &k);
@@ -1707,9 +1315,9 @@ fn create_static_channel(
 }
 
 /// `(height, id)` of the last processed block.
-pub(crate) fn chain_tip(r: &impl Get) -> Result<Option<(u64, [u8; 32])>> {
+pub(crate) fn chain_tip(r: &impl Get) -> Result<Option<(u64, Id)>> {
     match r.get(T::Chain, b"tip")? {
-        Some(b) if b.len() == 40 => Ok(Some((
+        Some(b) if b.len() == 8 + ID_BYTES => Ok(Some((
             decode_u64(&b[..8])?,
             b[8..].try_into().map_err(|_| WalletError::Corrupt("tip"))?,
         ))),
@@ -1723,4 +1331,38 @@ pub(crate) fn block_rec(r: &impl Get, h: u64) -> Result<Option<BlockRec>> {
     r.get(T::Blocks, &h.to_be_bytes())?
         .map(|b| BlockRec::decode(&b).map_err(Into::into))
         .transpose()
+}
+
+#[cfg(test)]
+mod key_material_tests {
+    use super::*;
+
+    #[test]
+    fn an_authorized_account_record_is_refused_and_type_0_keys_decode() {
+        let key = SpendingKey::from_master(&[7; 64], 0).expect("type-0 key");
+        let full = KeyMaterial::Full(key.fvk().clone());
+        let bytes = encode_keys(&full, None).expect("encode");
+        assert!(matches!(decode_keys(&bytes), Ok(KeyMaterial::Full(f)) if f == *key.fvk()));
+        let master = MasterSecret::from_bytes([7; 64]);
+        let spending = KeyMaterial::Spending {
+            key: key.clone(),
+            phrase: None,
+        };
+        let bytes = encode_keys(&spending, Some(&master)).expect("encode");
+        assert!(matches!(
+            decode_keys(&bytes),
+            Ok(KeyMaterial::Spending { .. })
+        ));
+        // Tag 3 held an authorized account (owner type 1, D390).
+        let mut old = vec![3u8];
+        old.extend_from_slice(&[0; 200]);
+        assert!(matches!(
+            decode_keys(&old),
+            Err(WalletError::Invalid(m)) if m == "authorized accounts (owner type 1) are no longer supported"
+        ));
+        assert!(matches!(
+            decode_keys(&[4]),
+            Err(WalletError::Corrupt("keys"))
+        ));
+    }
 }

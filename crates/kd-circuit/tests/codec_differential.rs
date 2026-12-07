@@ -4,15 +4,16 @@
 //! write the same bytes, accept the same inputs with the same value and reject the same inputs
 //! with the same error class (malformed / not canonical).
 //!
-//! Inputs: the proof vectors (`tests/vectors/`), random mutations of them, and random values
-//! and mutated encodings of a structure that uses every part of the serde data model the
-//! format supports.
+//! Inputs: the proof vectors (`tests/vectors/`, consensus `q128::Q128Proof` since D350), random
+//! mutations of them, and random values and mutated encodings of a structure that uses every
+//! part of the serde data model the format supports.
 
 use std::collections::BTreeMap;
 
 use bincode::Options;
-use kd_circuit::codec::{self, CodecError, MAX_PROOF_BYTES, TxProof, wire};
+use kd_circuit::codec::{self, CodecError, MAX_PROOF_BYTES, wire};
 use kd_circuit::poseidon::F;
+use kd_circuit::q128::Q128Proof;
 use p3_field::PrimeCharacteristicRing;
 use proptest::prelude::*;
 use rand::rngs::StdRng;
@@ -71,14 +72,14 @@ fn class(e: &CodecError) -> Class {
     }
 }
 
-/// `codec::decode` and the oracle agree on `b`: the same class, or values with the same
-/// encoding under both encoders.
+/// `codec::decode_as::<Q128Proof>` and the oracle agree on `b`: the same class, or values with
+/// the same encoding under both encoders.
 fn check_proof(b: &[u8]) -> bool {
-    let new = codec::decode(b);
-    let old = oracle::<TxProof>(b);
+    let new = codec::decode_as::<Q128Proof>(b);
+    let old = oracle::<Q128Proof>(b);
     match (&new, &old) {
         (Ok(p), Ok(q)) => {
-            let e = codec::encode(p).expect("encode");
+            let e = codec::encode_as(p).expect("encode");
             assert_eq!(e, options().serialize(q).expect("bincode encode"));
             assert_eq!(e, options().serialize(p).expect("bincode encode"));
             assert_eq!(e, b);
@@ -110,7 +111,7 @@ fn vectors_encode_and_decode_as_bincode() {
     for file in VECTORS {
         let b = vector(file);
         assert!(check_proof(&b), "{file} decodes");
-        let p = codec::decode(&b).expect("decode");
+        let p: Q128Proof = codec::decode_as(&b).expect("decode");
         let fri = &p.opening_proof.1;
         // Part sizes as bincode's `serialized_size`.
         let parts: [(u64, u64); 6] = [
@@ -153,7 +154,7 @@ fn mutated_vectors_are_judged_as_bincode() {
     let mut r = StdRng::seed_from_u64(199);
     for file in VECTORS {
         let good = vector(file);
-        let p = codec::decode(&good).expect("decode");
+        let p: Q128Proof = codec::decode_as(&good).expect("decode");
         let mut accepted = 0;
         for i in 0..1200 {
             let mut m = good.clone();
@@ -197,11 +198,17 @@ fn mutated_vectors_are_judged_as_bincode() {
         ] {
             let m = [&good[..at], &long, &good[at + 1..]].concat();
             assert!(!check_proof(&m));
-            assert_eq!(codec::decode(&m).err(), Some(CodecError::NonCanonical));
+            assert_eq!(
+                codec::decode_as::<Q128Proof>(&m).err(),
+                Some(CodecError::NonCanonical)
+            );
             // Not canonical and trailing data: malformed, as before.
             let mut t = m.clone();
             t.push(0);
-            assert!(matches!(codec::decode(&t), Err(CodecError::Malformed(_))));
+            assert!(matches!(
+                codec::decode_as::<Q128Proof>(&t),
+                Err(CodecError::Malformed(_))
+            ));
             assert!(!check_proof(&t));
         }
         // Over the limit.

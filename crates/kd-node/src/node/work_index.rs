@@ -48,7 +48,7 @@ pub(super) fn chain_facts(
             None => {
                 if header.height != 0
                     || ids::block_id(header) != *genesis
-                    || header.prev_id != [0; 32]
+                    || header.prev_id != [0; kd_core::field::ID_BYTES]
                 {
                     return Err(NodeError::Corrupt);
                 }
@@ -164,7 +164,10 @@ fn migrate(
             }
             let work = match &previous {
                 None => {
-                    if height != 0 || id != *genesis || header.prev_id != [0; 32] {
+                    if height != 0
+                        || id != *genesis
+                        || header.prev_id != [0; kd_core::field::ID_BYTES]
+                    {
                         return Err(NodeError::Corrupt);
                     }
                     asert::work(params.initial_target)

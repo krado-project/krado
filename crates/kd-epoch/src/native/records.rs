@@ -1,6 +1,6 @@
 //! The header-record tree `P_E` (04 §4.5.1): a Merkle tree over `REC_SLOTS = 1024` slots with
 //! nodes `S12(DS_PRECNODE, left ‖ right)`; slot `j` holds `rec_{h(j)}`,
-//! `h(j) = first(E) − ANCHOR_WINDOW + j`, if `0 ≤ h(j) ≤ last(E)`, else `0^12` (at the leaf level
+//! `h(j) = first(E) − ANCHOR_WINDOW + j`, if `0 ≤ h(j) ≤ last(E)`, else `0^13` (at the leaf level
 //! only: nodes above empty slots are hashed normally). Same semantics as
 //! `kd_consensus::econ::record_root`.
 
@@ -22,7 +22,7 @@ pub const REC_DEPTH: usize = 10;
 const _: () = assert!(1 << REC_DEPTH == REC_SLOTS);
 
 /// Elements of a header record.
-pub const REC_LEN: usize = 72;
+pub const REC_LEN: usize = 78;
 
 fn invalid(height: u64, reason: impl Into<String>) -> EpochError {
     EpochError::Invalid {
@@ -31,7 +31,7 @@ fn invalid(height: u64, reason: impl Into<String>) -> EpochError {
     }
 }
 
-/// The 72 elements of `rec_h` as field elements (`None` if an element is non-canonical or the
+/// The 78 elements of `rec_h` as field elements (`None` if an element is non-canonical or the
 /// record has more than four payouts).
 pub fn record_elements(r: &Record) -> Option<Vec<F>> {
     if r.payouts.len() > 4 {

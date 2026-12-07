@@ -103,7 +103,7 @@ async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 
 fn mine(n: &mut Node) {
     let t = n.state().tip().timestamp + 120;
-    let (h, b, w) = n.block_template([1; 32], t, vec![1]).expect("template");
+    let (h, b, w) = n.block_template([1; 52], t, vec![1]).expect("template");
     let h = solve_with(n.next_seed_id(), n.next_target(), h);
     n.submit_block(h, b, w).expect("submit");
 }
@@ -151,7 +151,7 @@ fn source() -> Node {
     n
 }
 
-fn summary(n: &Node) -> (u64, [u8; 32], Vec<u8>) {
+fn summary(n: &Node) -> (u64, [u8; 48], Vec<u8>) {
     let s = n.state();
     (s.tip().height, s.tip().id, s.sigma().encode().to_vec())
 }

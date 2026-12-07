@@ -71,6 +71,8 @@ fn read_window(reader: &mut Reader<'_>, n: usize) -> kd_core::wire::Result<Vec<u
     (0..n).map(|_| reader.varint()).collect()
 }
 
+const ID_BYTES: usize = kd_core::field::ID_BYTES;
+
 fn key(height: u64) -> String {
     format!("historic-template:{height}")
 }
@@ -78,7 +80,7 @@ fn key(height: u64) -> String {
 pub(super) fn template_result(
     econ: &HeaderEcon,
     target: U256,
-    seed: BlockId,
+    seed: [u8; 32],
 ) -> Result<TemplateHeaderCheck, NodeError> {
     let miner_total = econ
         .cb_total
@@ -104,11 +106,11 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         let Some(raw) = rows.meta_value(&key(parent.height))? else {
             return Ok(None);
         };
-        let found = raw.get(..32).ok_or(NodeError::Corrupt)?;
+        let found = raw.get(..ID_BYTES).ok_or(NodeError::Corrupt)?;
         if found != id {
             return Ok(None); // A different canonical block used to occupy this height.
         }
-        let data = HistoricalEconInputs::decode(&raw[32..], self.state.params())
+        let data = HistoricalEconInputs::decode(&raw[ID_BYTES..], self.state.params())
             .map_err(|_| NodeError::Corrupt)?;
         if !data.matches_parent(parent) {
             return Err(NodeError::Corrupt);
@@ -121,7 +123,10 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             return Ok(None);
         };
         let mut reader = Reader::new(&raw);
-        let (Ok(height), Ok(id)) = (reader.u64_le(), reader.array::<32>()) else {
+        let (Ok(height), Ok(id)) = (
+            reader.u64_le(),
+            reader.array::<{ kd_core::field::ID_BYTES }>(),
+        ) else {
             return Ok(None);
         };
         if height >= goal || rows.main_at(height)? != Some(id) {
@@ -281,6 +286,6 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         let checked = data
             .check_next(self.state.params(), header)
             .map_err(|_| NodeError::BadHeader("economic header rule"))?;
-        template_result(&checked, target, seed).map(Some)
+        template_result(&checked, target, kd_pow::rx_key(&seed)).map(Some)
     }
 }

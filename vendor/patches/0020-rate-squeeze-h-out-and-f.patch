@@ -1,0 +1,159 @@
+krado patch 0020 (PQ128 BHT D376, docs/design/pq128-bht-epoch.md): rate-squeeze gadgets for the
+protocol hashes. add_rate_squeeze_hash_out: the rate-11 / capacity-13 sponge with 1..22 outputs
+(H of spec 01 1.2, D368, when the caller prepends [ds, len]: 9 outputs need no squeeze row,
+13 are add_rate_squeeze_hash, whose rows are unchanged). add_truncated_ff_compress: f(x) =
+first13(pi(x) + x) (D371) on one capacity-fed row (patch 0019) with every lane bus-fed (unset
+lanes get the constant zero) and 13 ALU feed-forward additions.
+
+diff --git a/recursion/src/pcs/rate_squeeze.rs b/recursion/src/pcs/rate_squeeze.rs
+index 7b227bd..11df4d5 100644
+--- a/recursion/src/pcs/rate_squeeze.rs
++++ b/recursion/src/pcs/rate_squeeze.rs
+@@ -204,9 +204,54 @@ pub fn add_rate_squeeze_hash<EF: Field>(
+     input: &[Target],
+ ) -> Result<Vec<Target>, CircuitBuilderError> {
+     let cfg: PermConfig = permutation_config.into();
++    if !input.is_empty() {
++        return add_rate_squeeze_hash_out(circuit, cfg, input, RATE_SQUEEZE_DIGEST);
++    }
+     check_rate_squeeze_config(cfg)?;
++    // Squeeze of the zero state: a chain start whose lanes the builder feeds with zero.
+     let zero = circuit.define_const(EF::ZERO);
+     let mut digest = vec![zero; RATE_SQUEEZE_RATE];
++    let squeezed = add_row(
++        circuit,
++        cfg,
++        true,
++        vec![None; TABLE_WIDTH],
++        RATE_SQUEEZE_DIGEST - RATE_SQUEEZE_RATE,
++    )?;
++    digest.extend(squeezed);
++    Ok(digest)
++}
++
++/// krado patch 0020 (PQ128 BHT D376): the rate-11 / capacity-13 sponge of
++/// [`add_rate_squeeze_hash`] with `out_len` outputs, `1 <= out_len <= 22`, on a non-empty
++/// input: `state[0..min(out_len, 11)]` after absorbing, then (only if `out_len > 11`) one squeeze
++/// row and its first `out_len - 11` lanes. This is also the protocol hash `H` of spec 01 §1.2
++/// (D368) when the caller prepends `[ds, len(x)]`: 9-element digests need no squeeze row,
++/// 13-element ones are exactly [`add_rate_squeeze_hash`].
++///
++/// Rows: `ceil(len / 11)` absorb rows (+ 1 squeeze row if `out_len > 11`). ALU: none.
++pub fn add_rate_squeeze_hash_out<EF: Field>(
++    circuit: &mut CircuitBuilder<EF>,
++    permutation_config: impl Into<PermConfig>,
++    input: &[Target],
++    out_len: usize,
++) -> Result<Vec<Target>, CircuitBuilderError> {
++    let cfg: PermConfig = permutation_config.into();
++    check_rate_squeeze_config(cfg)?;
++    if input.is_empty() {
++        return Err(CircuitBuilderError::InvalidDimension {
++            expected: 1,
++            actual: 0,
++        });
++    }
++    if out_len == 0 || out_len > 2 * RATE_SQUEEZE_RATE {
++        return Err(CircuitBuilderError::InvalidDimension {
++            expected: RATE_SQUEEZE_DIGEST,
++            actual: out_len,
++        });
++    }
++    let zero = circuit.define_const(EF::ZERO);
++    let mut digest = Vec::new();
+     let num_chunks = input.len().div_ceil(RATE_SQUEEZE_RATE);
+     for (k, chunk) in input.chunks(RATE_SQUEEZE_RATE).enumerate() {
+         let mut inputs = vec![None; TABLE_WIDTH];
+@@ -220,23 +265,82 @@ pub fn add_rate_squeeze_hash<EF: Field>(
+             }
+         }
+         let last = k + 1 == num_chunks;
+-        let exposed = if last { RATE_SQUEEZE_RATE } else { 0 };
++        let exposed = if last {
++            out_len.min(RATE_SQUEEZE_RATE)
++        } else {
++            0
++        };
+         let outs = add_row(circuit, cfg, k == 0, inputs, exposed)?;
+         if last {
+             digest = outs;
+         }
+     }
+-    // Squeeze: one more permutation of the whole state (of the zero state for an empty input,
+-    // whose chain-start lanes the builder feeds with zero).
+-    let squeezed = add_row(
+-        circuit,
++    if out_len > RATE_SQUEEZE_RATE {
++        // Squeeze: one more permutation of the whole state.
++        let squeezed = add_row(
++            circuit,
++            cfg,
++            false,
++            vec![None; TABLE_WIDTH],
++            out_len - RATE_SQUEEZE_RATE,
++        )?;
++        digest.extend(squeezed);
++    }
++    Ok(digest)
++}
++
++/// krado patch 0020 (PQ128 BHT D371, D376): the truncated feed-forward compression
++/// `f(x) = first13(π(x) + x)` over 24 lifted base targets (`x[i] = None` is a zero lane), on one
++/// row of the width-24 table (patch 0019: a capacity-fed sponge chain start takes all 24 lanes from
++/// the bus and exposes 13 output lanes).
++///
++/// What pins what: every input lane is a bus read (the builder feeds unset lanes with the constant
++/// zero on a capacity-fed chain start), so the permutation input is exactly `x`; the 13 outputs are
++/// bus-checked post-state lanes 0..13; the feed-forward is 13 ALU additions of the same targets.
++/// If every capacity lane is unset the row is an ordinary rate-only chain start and the AIR
++/// zero-pins lanes 12..24, which is the same value.
++///
++/// Rows: 1. ALU: 13 additions.
++pub fn add_truncated_ff_compress<EF: Field>(
++    circuit: &mut CircuitBuilder<EF>,
++    permutation_config: impl Into<PermConfig>,
++    x: &[Option<Target>],
++) -> Result<Vec<Target>, CircuitBuilderError> {
++    let cfg: PermConfig = permutation_config.into();
++    check_rate_squeeze_config(cfg)?;
++    if x.len() != TABLE_WIDTH {
++        return Err(CircuitBuilderError::InvalidDimension {
++            expected: TABLE_WIDTH,
++            actual: x.len(),
++        });
++    }
++    let zero = circuit.define_const(EF::ZERO);
++    let mut inputs: Vec<Option<Target>> = x.to_vec();
++    // Feed every lane explicitly (unset lanes with the constant zero over the bus).
++    for lane in &mut inputs {
++        lane.get_or_insert(zero);
++    }
++    let (_, outputs) = circuit.add_perm(
+         cfg,
+-        input.is_empty(),
+-        vec![None; TABLE_WIDTH],
+-        RATE_SQUEEZE_DIGEST - RATE_SQUEEZE_RATE,
++        &PermCall {
++            new_start: true,
++            merkle_path: false,
++            mmcs_bit: None,
++            mmcs_bit2: None,
++            inputs: inputs.clone(),
++            out_ctl: (0..RATE_SQUEEZE_DIGEST).map(|_| true).collect(),
++            return_all_outputs: false,
++        },
+     )?;
+-    digest.extend(squeezed);
+-    Ok(digest)
++    outputs
++        .into_iter()
++        .take(RATE_SQUEEZE_DIGEST)
++        .zip(inputs)
++        .map(|(o, i)| {
++            let o = o.ok_or(CircuitBuilderError::MissingOutput)?;
++            Ok(circuit.add(o, i.unwrap_or(zero)))
++        })
++        .collect()
+ }
+ 
+ /// `CompressionFunctionFromHasher<RateSqueezeSponge, 2, 13>::compress([left, right])`.

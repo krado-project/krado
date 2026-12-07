@@ -9,14 +9,14 @@ mod leaf_kit;
 use kd_epoch::config::F;
 use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext};
 use kd_epoch::native::witness::{BoundaryW, CoinbaseItemW, LeafWitness, SlotW};
-use kd_epoch::statement::{Dig8, Digest};
+use kd_epoch::statement::{Digest, PD, Pd};
 use kd_epoch::system::ParamSet;
 use leaf_kit::{Model, leaf, pad, pd};
 use p3_field::PrimeCharacteristicRing;
 
 const D: u32 = 3;
 
-fn payee() -> Dig8 {
+fn payee() -> Pd {
     pd(42)
 }
 
@@ -411,11 +411,11 @@ fn active_bl_and_cl_prove_and_verify() {
         .expect("verify BL");
     let (ws, outs) = scenario_b();
     let cl = leaf::build(&set, &tx, Template::Cl).expect("CL");
-    let proof = cl.prove(&tx, &ws[1], 9, &[F::ZERO; 8]).expect("prove CL");
+    let proof = cl.prove(&tx, &ws[1], 9, &[F::ZERO; PD]).expect("prove CL");
     cl.relation
         .verify(
             &proof,
-            &ws[1].statement(&outs[1], 9, &[F::ZERO; 8]).to_elements(),
+            &ws[1].statement(&outs[1], 9, &[F::ZERO; PD]).to_elements(),
         )
         .expect("verify CL");
 }

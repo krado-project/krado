@@ -10,7 +10,7 @@ Written from the specification only. Contents:
 - the split of a payout among the payee positions (05 §5.7, D81 amended by D83);
 - packing v1: the canonical leaf count `n(E)` from per-block summaries (04 §4.5.3, 05 §5.10);
 - header records `rec_h`, the record tree `P_E` and the header accumulator `A_E` (04 §4.5.1);
-- the 56-element chain statement and its byte form (04 §4.5.4, 05 §5.10).
+- the 58-element chain statement and its byte form (04 §4.5.4, 05 §5.10).
 
 Standard library only; integer arithmetic only.
 """
@@ -35,16 +35,17 @@ DS_HIST = 23
 DS_PAYEE = 24
 DS_PRECNODE = 28
 
-ZERO12 = (0,) * 12
-# VK_C = commit(C), the pinned preprocessing commitment of the chain relation (04 §4.5.5; S4
-# key generation, docs/benchmarks/epoch-params.md "Pinned verifier keys"; regenerated for D132
-# and for the signature slot, D155; for D191 step 2, D192 and D193): a consensus constant.
-VK_C = (1932149953, 584836658, 864320168, 929622760, 1892678879, 632041832, 1888915891,
-        899922071, 1431578630, 14263974, 1877031588, 1077861241)
+ZERO12 = (0,) * 13  # the zero proof digest (13 elements since D370; name kept)
+# VK_C = S12(DS_VK, commit(C)), the digest of the pinned preprocessing commitment of the chain
+# relation (04 §4.5.4-4.5.5; 13 elements / 52 bytes since D377): a consensus constant, pinned by
+# the key generation of D394 (the same value as kd_consensus::params::VK_C, 4-byte little-endian
+# elements daa80e3d ... ab5d2f71).
+VK_C = (1024370906, 1817531400, 1340011575, 167343077, 1288842663, 1343743327, 786339379,
+        167787208, 315178836, 1046510588, 2117141206, 301847999, 1898929579)
 
 
 def S12(ds, xs):
-    return tuple(pf.sponge(ds, list(xs), 12))
+    return tuple(pf.sponge(ds, list(xs), 13))
 
 
 def limbs16(v, n):
@@ -141,15 +142,15 @@ def total_units(n):
 
 
 def payee_digest(n, pds):
-    """Native Y of 04 §4.5.7 from n and the positional list (P(n) digests of 8 elements): the
+    """Native Y of 04 §4.5.7 from n and the positional list (P(n) wide digests of 13 elements, D338, D369): the
     chain statement's Y = S12(DS_PAYEE, pd(d, 0) || Y(d, 0)) reuses the root's pd (D145)."""
     d, K = tree_depth(n), task_level(n)
     pds = [tuple(x) for x in pds]
     if len(pds) != payee_count(n):
         raise ValueError("positional list of %d entries, P(n) = %d" % (len(pds), payee_count(n)))
     for x in pds:
-        if len(x) != 8 or not all(0 <= v < P for v in x):
-            raise ValueError("pd is not a canonical 8-element digest")
+        if len(x) != 13 or not all(0 <= v < P for v in x):
+            raise ValueError("pd is not a canonical 13-element wide digest")
     at = 0
     w = level_width(n, K)
     level = [S12(DS_PAYEE, pds[at + i]) for i in range(w)]
@@ -268,21 +269,21 @@ def epoch_blocks(E, epoch_len, coinbase_maturity, n_out, shapes):
 # ---------------------------------------------------------------- header records, P_E, A_E (04 §4.5.1)
 
 def header_record(h, block_id, R_h, F_min, W_prime, fees, cb_total, k_h, payouts):
-    """rec_h = S12(DS_PREC, ... 72 elements)."""
+    """rec_h = S12(DS_PREC, ... 78 elements; pack_fixed of the 48-byte block id is 16, D340)."""
     if not 0 <= k_h <= 4 or len(payouts) != k_h:
         raise ValueError("k_h / payouts")
     x = (limbs16_u64(h) + pack_fixed(bytes(block_id)) + list(R_h) + limbs16_u128(F_min)
          + limbs16_u64(W_prime) + limbs16_u128(fees) + limbs16_u128(cb_total) + [k_h])
     for v in list(payouts) + [0] * (4 - k_h):
         x += limbs16_u64(v)
-    if len(x) != 72:
+    if len(x) != 78:
         raise AssertionError("rec_h layout")
     return S12(DS_PREC, x)
 
 
 def record_tree_root(E, recs, epoch_len, anchor_window, rec_slots=REC_SLOTS):
     """P_E: slot j holds rec_{h(j)}, h(j) = first(E) - ANCHOR_WINDOW + j, if 0 <= h(j) <= last(E);
-    empty slots are 0^12 at the leaf level only. `recs` maps height -> rec_h."""
+    empty slots are 0^13 at the leaf level only. `recs` maps height -> rec_h."""
     first, last = E * epoch_len, (E + 1) * epoch_len - 1
     level = {}
     for j in range(rec_slots):
@@ -302,16 +303,16 @@ def record_tree_root(E, recs, epoch_len, anchor_window, rec_slots=REC_SLOTS):
 
 
 def accumulator(prev_A, P_E, E):
-    """A_E = S12(DS_HIST, A_{E-1} || P_E || limbs16_u64(E)), A_{-1} = 0^12."""
+    """A_E = S12(DS_HIST, A_{E-1} || P_E || limbs16_u64(E)), A_{-1} = 0^13."""
     return S12(DS_HIST, list(prev_A) + list(P_E) + limbs16_u64(E))
 
 
 # ---------------------------------------------------------------- chain statement (04 §4.5.4)
 
 def chain_statement(E, R, A, Y, n, vk=VK_C):
-    """limbs16_u64(E) || R || A_E || VK_C || Y || [n] || [d(n)] || 0^2 (56 elements)."""
-    st = limbs16_u64(E) + list(R) + list(A) + list(vk) + list(Y) + [n, tree_depth(n), 0, 0]
-    if len(st) != 56 or not all(0 <= x < P for x in st):
+    """limbs16_u64(E) || R || A_E || VK_C || Y || [n] || [d(n)] (58 elements, D372)."""
+    st = limbs16_u64(E) + list(R) + list(A) + list(vk) + list(Y) + [n, tree_depth(n)]
+    if len(st) != 58 or not all(0 <= x < P for x in st):
         raise ValueError("chain statement layout")
     return st
 

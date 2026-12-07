@@ -116,7 +116,7 @@ impl NodeProof {
 
     /// Size estimate in bytes (for budgets).
     pub fn encoded_len(&self) -> usize {
-        self.artifact.len() + 32 * self.payees.len() + 32
+        self.artifact.len() + crate::payee::PD_BYTES * self.payees.len() + 32
     }
 }
 
@@ -580,7 +580,7 @@ mod tests {
     use crate::payee::credit_by_pd;
 
     fn pd(i: u8) -> Pd {
-        let mut b = [0u8; 32];
+        let mut b = [0u8; 52];
         b[0] = i;
         Pd::new(b).unwrap()
     }

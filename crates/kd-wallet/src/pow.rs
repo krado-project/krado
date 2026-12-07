@@ -13,7 +13,8 @@ use kd_pow::{Cache, Vm};
 
 /// The proof-of-work value of header blobs (05 §5.5).
 pub trait PowHasher {
-    /// The RandomX v2 commitment `Blake2b-256(blob ‖ RandomX_v2(seed_id, blob))`.
+    /// The RandomX v2 commitment `Blake2b-256(blob ‖ RandomX_v2(seed_id, blob))`; `seed_id` is the
+    /// RandomX key of the seed block ([`kd_pow::rx_key`]: the first 32 bytes of its 48-byte id).
     fn pow_hash(&self, seed_id: &[u8; 32], blob: &[u8]) -> [u8; 32];
 }
 

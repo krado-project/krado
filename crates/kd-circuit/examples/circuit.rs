@@ -1,13 +1,16 @@
 //! Parameter report and benchmark of the transaction circuit.
 //!
 //! ```text
-//! cargo run --release -p kd-circuit --example circuit -- <info|bench> [--n-in 2|8]
-//!     [--log-blowup N] [--queries N] [--pow N] [--arity N] [--final-poly N] [--cap N]
-//!     [--merged 0|1] [--prove-iters N] [--verify-iters N] [--seed N]
+//! cargo run --release -p kd-circuit --example circuit -- <info|bench> [--profile v1|q128]
+//!     [--n-in 2|8] [--log-blowup N] [--queries N] [--pow N] [--arity N] [--final-poly N]
+//!     [--cap N] [--merged 0|1] [--prove-iters N] [--verify-iters N] [--seed N]
 //! ```
 //!
 //! Threads: `RAYON_NUM_THREADS=1` for single-threaded proving. Without parameter options the
-//! consensus parameters `ProofParams::V1` are used.
+//! parameters of the profile are used: `kd_circuit::q128::PARAMS` (`--profile q128`, default:
+//! the consensus proof system since D350, `StarkProver` / `StarkVerifier`,
+//! `docs/benchmarks/q128.md`) or `ProofParams::V1` (`--profile v1`: the V1 baseline,
+//! `kd_circuit::v1`); parameter options override them, in any order.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,12 +24,41 @@ use kd_alloc as _;
 use std::time::{Duration, Instant};
 
 use kd_circuit::codec::{self, encoded_len};
-use kd_circuit::config::{DIGEST, EXT_DEGREE, RANDOM_CODEWORDS, RATE, SALT_ELEMS};
+use kd_circuit::config::{GEOMETRY, Geometry};
 use kd_circuit::layout::{self, TRACE_WIDTH};
-use kd_circuit::{ProofParams, StarkProver, StarkVerifier, testkit};
+use kd_circuit::q128;
+use kd_circuit::v1::{V1Prover, V1Verifier};
+use kd_circuit::{ProofParams, ShapeAir, StarkProver, StarkVerifier, VerifyError, testkit};
+use kd_core::statement::TxStatement;
+
+/// The proof profile under test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    /// The V1 baseline `ProofParams::V1` (`kd_circuit::v1`).
+    V1,
+    /// The consensus profile `kd_circuit::q128` (D350).
+    Q128,
+}
+
+impl Profile {
+    fn params(self) -> ProofParams {
+        match self {
+            Self::V1 => ProofParams::V1,
+            Self::Q128 => q128::PARAMS,
+        }
+    }
+
+    fn geometry(self) -> Geometry {
+        match self {
+            Self::V1 => GEOMETRY,
+            Self::Q128 => q128::GEOMETRY,
+        }
+    }
+}
 
 struct Cli {
     cmd: String,
+    profile: Profile,
     n_in: usize,
     p: ProofParams,
     prove_iters: usize,
@@ -36,56 +68,159 @@ struct Cli {
 
 fn parse() -> Cli {
     let mut args = std::env::args().skip(1);
-    let mut cli = Cli {
-        cmd: args.next().unwrap_or_else(|| "info".into()),
-        n_in: 2,
-        p: ProofParams::V1,
-        prove_iters: 5,
-        verify_iters: 50,
-        seed: 1,
-    };
+    let cmd = args.next().unwrap_or_else(|| "info".into());
+    let mut profile = Profile::Q128;
+    let (mut n_in, mut prove_iters, mut verify_iters, mut seed) = (2, 5, 50, 1);
+    let mut overrides = Vec::new();
     while let Some(a) = args.next() {
-        let v: usize = args
-            .next()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| panic!("{a} needs a number"));
+        let v = args.next().unwrap_or_else(|| panic!("{a} needs a value"));
+        if a == "--profile" {
+            profile = match v.as_str() {
+                "v1" => Profile::V1,
+                "q128" => Profile::Q128,
+                other => panic!("unknown profile {other} (v1 or q128)"),
+            };
+            continue;
+        }
+        let v: usize = v.parse().unwrap_or_else(|_| panic!("{a} needs a number"));
         match a.as_str() {
-            "--n-in" => cli.n_in = v,
-            "--log-blowup" => cli.p.log_blowup = v,
-            "--queries" => cli.p.num_queries = v,
-            "--pow" => cli.p.query_pow_bits = v,
-            "--arity" => cli.p.max_log_arity = v,
-            "--final-poly" => cli.p.log_final_poly_len = [v, v],
-            "--cap" => cli.p.cap_height = v,
-            "--merged" => cli.p.randomizer_in_quotient = v != 0,
-            "--prove-iters" => cli.prove_iters = v,
-            "--verify-iters" => cli.verify_iters = v,
-            "--seed" => cli.seed = v as u64,
+            "--n-in" => n_in = v,
+            "--prove-iters" => prove_iters = v,
+            "--verify-iters" => verify_iters = v,
+            "--seed" => seed = v as u64,
+            _ => overrides.push((a, v)),
+        }
+    }
+    let mut p = profile.params();
+    for (a, v) in overrides {
+        match a.as_str() {
+            "--log-blowup" => p.log_blowup = v,
+            "--queries" => p.num_queries = v,
+            "--pow" => p.query_pow_bits = v,
+            "--arity" => p.max_log_arity = v,
+            "--final-poly" => p.log_final_poly_len = [v, v],
+            "--cap" => p.cap_height = v,
+            "--merged" => p.randomizer_in_quotient = v != 0,
             other => panic!("unknown argument {other}"),
         }
     }
-    cli
+    Cli {
+        cmd,
+        profile,
+        n_in,
+        p,
+        prove_iters,
+        verify_iters,
+        seed,
+    }
+}
+
+/// The prover of the profile.
+enum Prover {
+    V1(V1Prover),
+    Q128(StarkProver),
+}
+
+impl Prover {
+    fn new(cli: &Cli) -> Self {
+        match cli.profile {
+            Profile::V1 => Self::V1(V1Prover::with_params(cli.p)),
+            Profile::Q128 => Self::Q128(StarkProver::with_params(cli.p)),
+        }
+    }
+
+    fn shape(&self, n_in: usize) -> &ShapeAir {
+        match self {
+            Self::V1(p) => p.shape(n_in),
+            Self::Q128(p) => p.shape(n_in),
+        }
+        .expect("shape 2 or 8")
+    }
+
+    fn prove(&self, tx: &testkit::Tx) -> Vec<u8> {
+        match self {
+            Self::V1(p) => p.prove_bytes(&tx.statement, &tx.witness),
+            Self::Q128(p) => p.prove_bytes(&tx.statement, &tx.witness),
+        }
+        .expect("prove")
+    }
+}
+
+/// The verifier of the profile.
+enum Verifier {
+    V1(V1Verifier),
+    Q128(StarkVerifier),
+}
+
+impl Verifier {
+    fn new(cli: &Cli) -> Self {
+        match cli.profile {
+            Profile::V1 => Self::V1(V1Verifier::with_params(cli.p)),
+            Profile::Q128 => Self::Q128(StarkVerifier::with_params(cli.p)),
+        }
+    }
+
+    fn verify(&self, s: &TxStatement, bytes: &[u8]) -> Result<(), VerifyError> {
+        match self {
+            Self::V1(v) => v.verify_bytes(s, bytes),
+            Self::Q128(v) => v.verify_bytes(s, bytes),
+        }
+    }
+}
+
+/// Runs `$body` with `$proof` (the decoded proof bytes) and `$config` (the configuration of
+/// the shape) of the profile's own types.
+macro_rules! with_proof {
+    ($cli:expr, $bytes:expr, |$proof:ident, $config:ident| $body:block) => {
+        match $cli.profile {
+            Profile::V1 => {
+                let $proof = codec::decode($bytes).expect("decode");
+                let $config = $cli
+                    .p
+                    .config($cli.n_in, &mut rand::SeedableRng::seed_from_u64(0));
+                $body
+            }
+            Profile::Q128 => {
+                let $proof: q128::Q128Proof = codec::decode_as($bytes).expect("decode");
+                let $config =
+                    q128::config(&$cli.p, $cli.n_in, &mut rand::SeedableRng::seed_from_u64(0));
+                $body
+            }
+        }
+    };
 }
 
 fn info(cli: &Cli) {
-    let prover = StarkProver::with_params(cli.p);
-    let shape = prover.shape(cli.n_in).expect("shape 2 or 8");
+    let prover = Prover::new(cli);
+    let shape = prover.shape(cli.n_in);
     let air = shape.air();
     let p = &cli.p;
-    let (sp, proven, report) = p.soundness(air);
+    let g = cli.profile.geometry();
+    let (sp, proven, report) = match cli.profile {
+        Profile::V1 => p.soundness(air),
+        Profile::Q128 => p.soundness_for::<q128::Challenge>(air, &g),
+    };
     let a = shape.analysis();
     let n = air.height();
-    let width = TRACE_WIDTH + RANDOM_CODEWORDS;
+    let width = TRACE_WIDTH + g.random_codewords;
     let chunks = sp.num_quotient_chunks;
-    let batched = 2 * width + chunks * (EXT_DEGREE + RANDOM_CODEWORDS) + 2 * EXT_DEGREE;
-    println!("== shape {} -> 2", cli.n_in);
+    let batched = g.batched_polys(chunks);
+    println!(
+        "== shape {} -> 2{}",
+        cli.n_in,
+        match cli.profile {
+            Profile::V1 => " (profile v1, baseline)",
+            Profile::Q128 => " (profile q128, consensus)",
+        }
+    );
     println!(
         "trace rows N               {n} ({} used), committed with zk: {}",
         layout::used_rows(cli.n_in),
         2 * n
     );
     println!(
-        "main columns               {TRACE_WIDTH} (+{RANDOM_CODEWORDS} hiding random columns)"
+        "main columns               {TRACE_WIDTH} (+{} hiding random columns)",
+        g.random_codewords
     );
     {
         use p3_air::BaseAir;
@@ -122,9 +257,18 @@ fn info(cli: &Cli) {
         p.final_poly(cli.n_in)
     );
     println!(
-        "Merkle                     {DIGEST}-element digests, leaf rate {RATE}, binary, salt {SALT_ELEMS}, cap {}",
-        p.cap_height
+        "Merkle                     {}-element digests, leaf rate {}, binary, salt {}, cap {}",
+        g.digest, g.rate, g.salt_elems, p.cap_height
     );
+    if cli.profile == Profile::Q128 {
+        println!(
+            "hash / challenge field     rate-squeeze sponge on π ({} + {} outputs), nodes = the sponge over {} elements; degree {}",
+            g.rate,
+            g.digest - g.rate,
+            2 * g.digest,
+            g.ext_degree
+        );
+    }
     println!(
         "randomizer                 {}",
         if p.randomizer_in_quotient {
@@ -142,10 +286,11 @@ fn info(cli: &Cli) {
     }
     println!("== project calculator command");
     println!(
-        "python3 -I refimpl/soundness/fri_soundness.py --p koalabear --ext-degree 5 --columns {width} \
+        "python3 -I refimpl/soundness/fri_soundness.py --p koalabear --ext-degree {} --columns {width} \
          --constraints {} --constraint-degree {} --quotient-chunks {chunks} --batched-polys {batched} \
          --fold-arity {} --final-degree {} --trace-log {} --log-blowup {} --queries {} --grinding {} \
-         --regime unique --digest-elems {DIGEST}",
+         --regime johnson --m 3 --digest-elems {}",
+        g.ext_degree,
         a.constraints,
         a.degree + 1,
         1usize << p.max_log_arity,
@@ -153,7 +298,8 @@ fn info(cli: &Cli) {
         n.trailing_zeros() + 1,
         p.log_blowup,
         p.num_queries,
-        p.query_pow_bits
+        p.query_pow_bits,
+        g.digest
     );
 }
 
@@ -176,16 +322,14 @@ fn peak_rss() -> String {
 fn bench(cli: &Cli) {
     info(cli);
     let tx = testkit::honest(cli.n_in, cli.seed);
-    let prover = StarkProver::with_params(cli.p);
-    let verifier = StarkVerifier::with_params(cli.p);
+    let prover = Prover::new(cli);
+    let verifier = Verifier::new(cli);
     let mut times = Vec::new();
     let mut sizes = Vec::new();
     let mut bytes = Vec::new();
     for it in 0..cli.prove_iters {
         let t = Instant::now();
-        bytes = prover
-            .prove_bytes(&tx.statement, &tx.witness)
-            .expect("prove");
+        bytes = prover.prove(&tx);
         let el = t.elapsed();
         println!(
             "prove {it}: {:.1} ms, {} bytes",
@@ -195,25 +339,17 @@ fn bench(cli: &Cli) {
         times.push(el);
         sizes.push(bytes.len());
     }
-    verifier
-        .verify_bytes(&tx.statement, &bytes)
-        .expect("verify");
+    verifier.verify(&tx.statement, &bytes).expect("verify");
     let mut vt = Vec::new();
     for _ in 0..cli.verify_iters {
         let t = Instant::now();
-        verifier
-            .verify_bytes(&tx.statement, &bytes)
-            .expect("verify");
+        verifier.verify(&tx.statement, &bytes).expect("verify");
         vt.push(t.elapsed());
     }
     // Plonky3's own entry point on the plain AIR (symbolic analysis on every call).
-    {
-        let proof = codec::decode(&bytes).expect("decode");
+    with_proof!(cli, &bytes, |proof, config| {
         let pv = kd_circuit::witness::public_values(&tx.statement).expect("pv");
-        let config = cli
-            .p
-            .config(cli.n_in, &mut rand::SeedableRng::seed_from_u64(0));
-        let air = prover.shape(cli.n_in).expect("shape").air();
+        let air = prover.shape(cli.n_in).air();
         let mut ut = Vec::new();
         let mut at = Vec::new();
         for _ in 0..cli.verify_iters.clamp(1, 20) {
@@ -229,10 +365,10 @@ fn bench(cli: &Cli) {
             median(ut),
             median(at)
         );
-    }
+    });
     let mut bad = tx.statement.clone();
     bad.txid[0] ^= 1;
-    assert!(verifier.verify_bytes(&bad, &bytes).is_err());
+    assert!(verifier.verify(&bad, &bytes).is_err());
     println!("== results (n_in {})", cli.n_in);
     println!(
         "prove median               {:.1} ms over {}",
@@ -251,34 +387,35 @@ fn bench(cli: &Cli) {
         median(vt),
         cli.verify_iters
     );
-    let proof = codec::decode(&bytes).expect("decode");
-    let (rand_open, fri) = &proof.opening_proof;
-    let (mut iv, mut ip) = (0, 0);
-    for o in &fri.input_openings {
-        iv += encoded_len(&o.opened_values);
-        ip += encoded_len(&o.opening_proof);
-    }
-    let (mut cv, mut cp) = (0, 0);
-    for s in &fri.commit_phase_openings {
-        cv += encoded_len(&s.sibling_values);
-        cp += encoded_len(&s.opening_proof);
-    }
-    println!(
-        "breakdown: commitments {} | OOD values {} | random openings {} | query rows {} | query Merkle+salts {} | FRI values {} | FRI Merkle {} ({} rounds) | final poly {}",
-        encoded_len(&proof.commitments),
-        encoded_len(&proof.opened_values),
-        encoded_len(rand_open),
-        iv,
-        ip,
-        cv,
-        cp,
-        fri.commit_phase_openings.len(),
-        encoded_len(&fri.final_poly)
-    );
-    println!(
-        "same proof, M2 encoding     {} bytes (bincode fixed-width integers)",
-        bincode::serialized_size(&proof).unwrap()
-    );
+    with_proof!(cli, &bytes, |proof, _config| {
+        let (rand_open, fri) = &proof.opening_proof;
+        let (mut iv, mut ip) = (0, 0);
+        for o in &fri.input_openings {
+            iv += encoded_len(&o.opened_values);
+            ip += encoded_len(&o.opening_proof);
+        }
+        let (mut cv, mut cp) = (0, 0);
+        for s in &fri.commit_phase_openings {
+            cv += encoded_len(&s.sibling_values);
+            cp += encoded_len(&s.opening_proof);
+        }
+        println!(
+            "breakdown: commitments {} | OOD values {} | random openings {} | query rows {} | query Merkle+salts {} | FRI values {} | FRI Merkle {} ({} rounds) | final poly {}",
+            encoded_len(&proof.commitments),
+            encoded_len(&proof.opened_values),
+            encoded_len(rand_open),
+            iv,
+            ip,
+            cv,
+            cp,
+            fri.commit_phase_openings.len(),
+            encoded_len(&fri.final_poly)
+        );
+        println!(
+            "same proof, M2 encoding     {} bytes (bincode fixed-width integers)",
+            bincode::serialized_size(&proof).unwrap()
+        );
+    });
     println!("peak RSS (VmHWM)           {}", peak_rss());
 }
 
@@ -286,17 +423,12 @@ fn bench(cli: &Cli) {
 /// constraint pre-check).
 fn phases(cli: &Cli) {
     let tx = testkit::honest(cli.n_in, cli.seed);
-    let prover = StarkProver::with_params(cli.p);
-    let shape = prover.shape(cli.n_in).expect("shape");
+    let prover = Prover::new(cli);
+    let shape = prover.shape(cli.n_in);
     let (mut conv, mut gen_t, mut check) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..cli.prove_iters {
         let t = Instant::now();
-        let w = kd_circuit::witness::from_core(
-            &tx.statement,
-            &tx.witness,
-            &testkit::test_dummy_seed(cli.seed),
-        )
-        .expect("witness");
+        let w = kd_circuit::witness::from_core(&tx.statement, &tx.witness).expect("witness");
         let pv = kd_circuit::witness::public_values(&tx.statement).expect("pv");
         conv.push(t.elapsed());
         let t = Instant::now();
@@ -316,44 +448,12 @@ fn phases(cli: &Cli) {
     );
 }
 
-/// Native authorization signer: key generation (`--n-in` is the tree height `h`), signing and
-/// verification times, signature size.
-fn sigbench(cli: &Cli) {
-    use kd_circuit::hwsig::{self, SigningKey};
-    let h = cli.n_in;
-    let seed = core::array::from_fn(|k| kd_crypto::poseidon::Fe::reduce_u32(7 + k as u32));
-    let t = Instant::now();
-    let mut key = SigningKey::generate(seed, h).expect("height");
-    let keygen = t.elapsed();
-    let auth = key.auth_root();
-    let n = cli.prove_iters.min(1 << h);
-    let (mut st, mut vt) = (Vec::new(), Vec::new());
-    let mut len = 0;
-    for i in 0..n {
-        let txid = [i as u8; 32];
-        let t = Instant::now();
-        let sig = key.sign(&txid).expect("leaf");
-        st.push(t.elapsed());
-        let t = Instant::now();
-        assert!(hwsig::verify(&auth, &txid, &sig));
-        vt.push(t.elapsed());
-        len = sig.to_bytes().len();
-    }
-    println!(
-        "h {h}: keygen {:.1} ms (2^{h} leaves, 1 thread) | sign median {:.3} ms | verify median {:.3} ms | signature {len} bytes",
-        keygen.as_secs_f64() * 1e3,
-        median(st),
-        median(vt)
-    );
-}
-
 fn main() {
     let cli = parse();
     match cli.cmd.as_str() {
         "info" => info(&cli),
         "bench" => bench(&cli),
         "phases" => phases(&cli),
-        "sigbench" => sigbench(&cli),
         other => panic!("unknown command {other}"),
     }
 }

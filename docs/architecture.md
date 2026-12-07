@@ -23,9 +23,9 @@ The separate `krado-lite` repository is its own Cargo workspace; its library and
 
 | Crate | Responsibility | Notes |
 |---|---|---|
-| `kd-crypto` | primitives: encodings, varint, KDF/KDF_F, SHA3 helpers and Merkle, Poseidon1 instance (D191; `Sponge12`, the protocol sponge `H`, `H2`), X-Wing wrapper, seed, address codec | no protocol knowledge beyond spec 01/02 encodings |
-| `kd-core` | protocol data types and their canonical encodings: field element, `Digest`, `WideDigest`, keys (`SpendingKey`, `Fvk`, `Ivk`), addresses, `Note`, channels, `Output`, `Tx`, `Witness`, `Coinbase`, `Header`, `Block`, `EpochProof`; `txid`, `wtxid`, `block_id`; the transaction **statement** (04 §4.2) built from a `Tx` + resolved anchor root + implied fee; note-tree (`H2`, frontier, path) | hand-written canonical encoders/decoders; serde only behind a feature for RPC |
-| `kd-circuit` | transaction circuit (both shapes): `StarkProver` / `StarkVerifier` (epoch proofs delegated to `kd-epoch` through `EpochProofVerifier`) | the only crate that depends on the proof framework |
+| `kd-crypto` | primitives: encodings, varint, KDF/KDF_F, SHA3-384 helpers and Merkle (48-byte ids, D340), Poseidon1 instance (D191; the rate-11 / capacity-13 protocol sponge `H`, D368; the MD2 tree `node`, D371; `Sponge12` only for the V1 baseline), X-Wing wrapper, 26-word seed (D341), address codec | no protocol knowledge beyond spec 01/02 encodings |
+| `kd-core` | protocol data types and their canonical encodings: field element, `Digest`, `WideDigest`, keys (`SpendingKey`, `Fvk`, `Ivk`), addresses, `Note`, channels, `Output`, `Tx`, `Witness`, `Coinbase`, `Header`, `Block`, `EpochProof`; `txid`, `wtxid`, `block_id`; the transaction **statement** (04 §4.2) built from a `Tx` + resolved anchor root + implied fee; note-tree (MD2 `node`, frontier, path) | hand-written canonical encoders/decoders; serde only behind a feature for RPC |
+| `kd-circuit` | transaction circuit (both shapes): `StarkProver` / `StarkVerifier` on the Q128 proof system (`q128.rs`: degree-16 challenge field `X^16 − 3`, `RateSqueezeSponge` 13-element Merkle digests, rate-11 challenger, FRI `q128::PARAMS`, D350, D384); `v1.rs` keeps the former V1 geometry as a non-consensus benchmark baseline; epoch proofs delegated to `kd-epoch` through `EpochProofVerifier` | the only crate that depends on the proof framework |
 | `kd-consensus` | params and integer math (`asert`, `reward`, `weight`), `ChainState` and block validation (`ChainState::apply_block` → `BlockUndo`, `check_block`, undo) | pure: no I/O, no async, no RandomX; PoW result and proof verification injected via traits |
 | `kd-pow` | RandomX (project configuration), seed height | FFI; unsafe confined to it |
 | `kd-storage` | persistent stores on `redb`: headers, permanent block data, witnesses (prunable), epoch proofs, state (note-tree frontier per block and roots window, nullifier set, counters), undo records, indexes (tx location) | implements the state traits used by `kd-consensus` |
@@ -34,7 +34,7 @@ The separate `krado-lite` repository is its own Cargo workspace; its library and
 | `kd-node` | daemon: chain manager (fork choice, reorg via undo), mempool (06 §6.3), block template + built-in miner, JSON-RPC (`jsonrpsee`), sync | binary `kradod` |
 | `kd-wallet` | wallet-lib: key hierarchy, scanning (tag index, first contact, coinbase, spends), note store and note witnesses, counters, coin selection, tx building and proving, recovery, payment proofs | talks to a node over JSON-RPC |
 | `kd-wallet-cli`, `kd-wallet-rpc` | binaries over `kd-wallet` | |
-| `kd-epoch` | epoch aggregation circuit (04 §4.5): leaf/inner relations over the vendored Plonky3-recursion, pinned verifier keys, `EpochProver`, `EpochVerifier` (plugged into `kd_circuit::StarkVerifier`) | consensus-critical; keys pinned |
+| `kd-epoch` | epoch aggregation circuit (04 §4.5): leaf/inner relations over the vendored Plonky3-recursion (patches 0013–0020) on the Q128 node geometry with the BHT hashes computed in-circuit (D376; node parameters `NodeParams`, D386), pinned verifier keys, `EpochProver`, `EpochVerifier` (plugged into `kd_circuit::StarkVerifier`) | consensus-critical; keys pinned |
 | `kd-aggregator` | follows a node over JSON-RPC (native chain data, `kd_epoch::native::ChainTracker`), proves the D65 transition tree `T_E` ahead of time and the chain proof `C_E` in epoch order with the D65/D76 relations of `kd-epoch` (resumable work directory), submits the epoch proofs with their positional payee lists; solo or as an overlay participant (`kd-agg-net`) | library + binary `krado-aggregator` |
 | `kd-agg-net` | aggregator overlay (06 §6.10, non-consensus): canonical work packing and payee positions, claims and leases, node-proof exchange over the `kd-p2p` transport, network zones and seeds (D185), hashcash stamps (D186) | library |
 | `kd-stratum` | solo Stratum bridge: daemon templates → xmrig-dialect jobs (per-job extra-nonce in the upper header-nonce half), vardiff, light-mode share verification, block submission (07 §7.8, D54) | binary `kd-stratum`; separate process so untrusted miner traffic stays out of the node |
@@ -47,10 +47,10 @@ The separate `krado-lite` repository is its own Cargo workspace; its library and
 
 ```rust
 // kd-core
-pub type Digest = [u8; 32];               // 8 field elements, canonical (field fixed by D19)
-pub type WideDigest = [u8; 40];           // 10 field elements
-pub type ProofDigest = [u8; 48];          // 12 field elements (D46)
-pub struct TxStatement { pool_id: u32, root: WideDigest, nullifiers: Vec<Digest>, cm_out: [WideDigest; 2], fee: u64, txid: [u8; 32] }
+pub type Digest = [u8; 36];               // 9 field elements, canonical (field fixed by D19; D337)
+pub type WideDigest = [u8; 52];           // 13 field elements (D369)
+pub type ProofDigest = [u8; 52];          // 13 field elements (D370)
+pub struct TxStatement { pool_id: u32, root: WideDigest, nullifiers: Vec<Digest>, cm_out: [WideDigest; 2], fee: u64, txid: Id }  // Id: SHA3-384, 48 bytes (D340)
 pub trait TxProver { fn prove(&self, statement: &TxStatement, witness: &TxWitnessData) -> Result<Proof, ProveError>; }
 
 // kd-consensus

@@ -1007,7 +1007,10 @@ impl Download {
 
     /// The peer and the transaction ids of a block whose witnesses are about to be
     /// collected (nothing requested yet), for looking up local copies.
-    pub(crate) fn prefill_txids(&self, id: &BlockId) -> Option<(PeerId, Vec<[u8; 32]>)> {
+    pub(crate) fn prefill_txids(
+        &self,
+        id: &BlockId,
+    ) -> Option<(PeerId, Vec<[u8; kd_core::field::ID_BYTES]>)> {
         match &self.blocks.get(id)?.state {
             State::Witnessing {
                 peer,
@@ -1426,8 +1429,8 @@ mod tests {
             timestamp: 1,
             prev_id: prev,
             tx_root: ids::tx_root(&body(0)),
-            witness_root: [0; 32],
-            state_root: [0; 48],
+            witness_root: [0; 48],
+            state_root: [0; 52],
             weight: 0,
             fees: 0,
             generated: 0,
@@ -1450,9 +1453,9 @@ mod tests {
             shape: kd_core::types::Shape::TwoToTwo,
             fee_tier: 0,
             anchor: 0,
-            nullifiers: vec![[1; 32], [2; 32]],
+            nullifiers: vec![[1; 36], [2; 36]],
             outputs: std::array::from_fn(|_| kd_core::types::Output {
-                cm: [0; 40],
+                cm: [0; 52],
                 tag: [0; 8],
                 enc_v: [0; 8],
                 kem_ct: None,
@@ -1494,7 +1497,7 @@ mod tests {
     #[test]
     fn download_flow_with_witness_pages() {
         let mut d = Download::default();
-        let h1 = header(1, [0; 32], 0);
+        let h1 = header(1, [0; 48], 0);
         let id1 = ids::block_id(&h1);
         let b2 = body(2);
         let h2 = header_for(2, id1, &b2);
@@ -1531,7 +1534,7 @@ mod tests {
         );
         assert!(d.reserved() < 1024, "only held bytes stay reserved");
         let ready = d.ready_candidates();
-        assert_eq!(ready, vec![(id1, [0; 32]), (id2, id1)]);
+        assert_eq!(ready, vec![(id1, [0; 48]), (id2, id1)]);
         let b = d.take_ready(&id2).expect("ready");
         assert_eq!(b.witnesses.len(), 2);
         assert_eq!(d.len(), 1);
@@ -1545,7 +1548,7 @@ mod tests {
         // immediately, and back to the same peers only after NOT_FOUND_RETRY.
         let mut d = Download::default();
         let b = body(0);
-        let h = header_for(1, [0; 32], &b);
+        let h = header_for(1, [0; 48], &b);
         let id = ids::block_id(&h);
         d.add(id, h.clone(), 1, one(), one());
         d.add_source(&id, 2);
@@ -1590,7 +1593,7 @@ mod tests {
         // Budget for one 2-transaction block only.
         let mut d = Download::with_limits(100, 3 * 262_144, [262_144, 262_144]);
         let b = body(2);
-        let ha = header_for(1, [0; 32], &b);
+        let ha = header_for(1, [0; 48], &b);
         let hb = Header {
             nonce: 1,
             ..ha.clone()
@@ -1633,7 +1636,7 @@ mod tests {
     fn missing_witnesses_and_timeouts_requeue_elsewhere() {
         let mut d = Download::default();
         let b = body(1);
-        let h1 = header_for(1, [0; 32], &b);
+        let h1 = header_for(1, [0; 48], &b);
         let id1 = ids::block_id(&h1);
         d.add(id1, h1.clone(), 1, one(), one());
         d.add(id1, h1.clone(), 2, one(), one());
@@ -1669,12 +1672,12 @@ mod tests {
         let mut b = body(usize::from(n));
         for (k, t) in b.txs.iter_mut().enumerate() {
             let k = u8::try_from(k).expect("small");
-            t.nullifiers = vec![[k; 32], [k.wrapping_add(100); 32]];
+            t.nullifiers = vec![[k; 36], [k.wrapping_add(100); 36]];
         }
         let ws: Vec<Witness> = (0..n).map(|k| witness(10 + usize::from(k))).collect();
         let h = Header {
             witness_root: ids::witness_root(&b, &ws),
-            ..header_for(1, [0; 32], &b)
+            ..header_for(1, [0; 48], &b)
         };
         (h, b, ws)
     }
@@ -1716,7 +1719,7 @@ mod tests {
         // A queued block being completed another way is not scheduled; once stored that way
         // it is forgotten (a block in flight is not).
         let mut d = Download::default();
-        let h1 = header(1, [0; 32], 0);
+        let h1 = header(1, [0; 48], 0);
         let id1 = ids::block_id(&h1);
         assert!(d.add(id1, h1, 7, one(), one()));
         let usable: HashSet<PeerId> = [7].into_iter().collect();
@@ -1724,7 +1727,7 @@ mod tests {
         assert!(d.contains(&id1));
         d.forget_queued(&id1);
         assert!(!d.contains(&id1));
-        let h2 = header(1, [0; 32], 1);
+        let h2 = header(1, [0; 48], 1);
         let id2 = ids::block_id(&h2);
         assert!(d.add(id2, h2, 7, one(), one()));
         assert_eq!(
@@ -1881,7 +1884,7 @@ mod tests {
         let id = downloading(&mut d, &h, &b, 1);
         assert_eq!(d.prefill(&id, 1, vec![None], now), Some(Fetch::Witness(0)));
         assert_eq!(
-            d.prefill(&ids::block_id(&header(9, [1; 32], 0)), 1, vec![], now),
+            d.prefill(&ids::block_id(&header(9, [1; 48], 0)), 1, vec![], now),
             None
         );
     }
@@ -1889,7 +1892,7 @@ mod tests {
     #[test]
     fn many_timed_out_requests_of_one_peer_count_once() {
         let mut d = Download::default();
-        let mut prev = [0; 32];
+        let mut prev = [0; 48];
         for h in 1..=10 {
             let hd = header(h, prev, 0);
             prev = ids::block_id(&hd);
@@ -1905,7 +1908,7 @@ mod tests {
     #[test]
     fn queue_room_and_branch_work() {
         let mut d = Download::with_limits(3, MAX_BUFFERED_BYTES, [1, 1]);
-        let mut prev = [0; 32];
+        let mut prev = [0; 48];
         let mut ids_ = Vec::new();
         for h in 1..=4 {
             let hd = header(h, prev, 0);
@@ -1927,11 +1930,11 @@ mod tests {
     #[test]
     fn invalid_block_drops_descendants_and_peer_loss_forgets_headers() {
         let mut d = Download::default();
-        let h1 = header(1, [0; 32], 0);
+        let h1 = header(1, [0; 48], 0);
         let id1 = ids::block_id(&h1);
         let h2 = header(2, id1, 0);
         let id2 = ids::block_id(&h2);
-        let h1b = header(1, [0; 32], 1);
+        let h1b = header(1, [0; 48], 1);
         let id1b = ids::block_id(&h1b);
         d.add(id1, h1, 1, one(), one());
         d.add(id2, h2, 1, one(), one());
@@ -1956,7 +1959,7 @@ mod tests {
         tx_at: u64,
         salt: u64,
     ) -> Vec<BlockId> {
-        let mut prev = [0; 32];
+        let mut prev = [0; 48];
         let mut cum = U256::ZERO;
         let mut headers = Vec::new();
         for k in 1..=n {
@@ -1985,7 +1988,7 @@ mod tests {
         let proof = kd_core::types::EpochProof {
             epoch: 0,
             n_leaves: 1,
-            payees: vec![[1; 32]; kd_core::payee::payee_count(1)],
+            payees: vec![[1; 52]; kd_core::payee::payee_count(1)],
             proof: Proof {
                 system_id: 2,
                 bytes: vec![7],
@@ -1993,7 +1996,7 @@ mod tests {
         };
         let mut full = body(1);
         full.epoch_proofs = vec![proof];
-        let h = header_for(1, [0; 32], &full);
+        let h = header_for(1, [0; 48], &full);
         let id = ids::block_id(&h);
         let usable: HashSet<PeerId> = [1].into_iter().collect();
         let mut d = Download::default();
@@ -2041,7 +2044,7 @@ mod tests {
         // Room for one 2-transaction block (2 · WITNESS_MAX and its body), not for two.
         let mut d = Download::with_limits(100, 3 * 262_144, [W, W]);
         let b = body(2);
-        let h1 = header_for(1, [0; 32], &b);
+        let h1 = header_for(1, [0; 48], &b);
         let id1 = ids::block_id(&h1);
         let h2 = header_for(2, id1, &b);
         let id2 = ids::block_id(&h2);
@@ -2105,7 +2108,7 @@ mod tests {
         let mut d = Download::default();
         let n = MAX_IN_PROGRESS as u64 + 2;
         let mut headers = Vec::new();
-        let mut prev = [0; 32];
+        let mut prev = [0; 48];
         for h in 1..=n {
             let hd = header(h, prev, 0);
             prev = ids::block_id(&hd);
@@ -2188,7 +2191,7 @@ mod tests {
         assert_eq!(retry_delay(2), NOT_FOUND_RETRY * 2);
         assert_eq!(retry_delay(30), RETRY_MAX);
         let mut d = Download::default();
-        let chain = chain_on(&mut d, (0, [0; 32]), 3, 1, 1, U256::from(3u8), 0);
+        let chain = chain_on(&mut d, (0, [0; 48]), 3, 1, 1, U256::from(3u8), 0);
         let (a1, _) = chain[0];
         let usable: HashSet<PeerId> = [1].into_iter().collect();
         let mut t = Instant::now();
@@ -2227,7 +2230,7 @@ mod tests {
         let n = MAX_IN_PROGRESS as u64;
         // The attacker's branch on a stored block at height 100: n + 1 cheap blocks, announced
         // by peer 66.
-        let attack = chain_on(&mut d, (100, [3; 32]), n + 1, 66, 1, U256::from(n + 1), 7);
+        let attack = chain_on(&mut d, (100, [3; 48]), n + 1, 66, 1, U256::from(n + 1), 7);
         let usable: HashSet<PeerId> = (1..=10).chain([66]).collect();
         let now = Instant::now();
         // Every slot goes to the attacker's blocks; it withholds the first, serves the rest.
@@ -2256,7 +2259,7 @@ mod tests {
         // work; its next blocks are queued above every complete block of the attacker.
         let mut honest = Vec::new();
         for p in 1..=10 {
-            let mut prev = [5u8; 32];
+            let mut prev = [5u8; 48];
             for k in 1..=20u64 {
                 let hd = header(300 + k, prev, 1000);
                 let id = ids::block_id(&hd);
@@ -2290,10 +2293,10 @@ mod tests {
     #[test]
     fn fallen_behind_branches_leave_and_a_full_queue_makes_room() {
         let mut d = Download::with_limits(32, MAX_BUFFERED_BYTES, [1, 1]);
-        let low = chain_on(&mut d, (0, [0; 32]), 32, 1, 1, U256::from(32u8), 1);
+        let low = chain_on(&mut d, (0, [0; 48]), 32, 1, 1, U256::from(32u8), 1);
         assert_eq!(d.room(), 0);
         // A branch with more work is queued although the queue is full.
-        let high = chain_on(&mut d, (0, [0; 32]), 4, 2, 100, U256::from(400u16), 2);
+        let high = chain_on(&mut d, (0, [0; 48]), 4, 2, 100, U256::from(400u16), 2);
         assert!(high.iter().all(|(id, _)| d.contains(id)));
         assert!(d.len() <= 32);
         // The low branch's highest blocks went first.
@@ -2304,8 +2307,8 @@ mod tests {
         assert!(high.iter().all(|(id, _)| d.contains(id)));
         // A branch without more work than a full queue's least is refused.
         let mut d = Download::with_limits(4, MAX_BUFFERED_BYTES, [1, 1]);
-        chain_on(&mut d, (0, [0; 32]), 4, 1, 10, U256::from(40u8), 1);
-        let hd = header(1, [0; 32], 9);
+        chain_on(&mut d, (0, [0; 48]), 4, 1, 10, U256::from(40u8), 1);
+        let hd = header(1, [0; 48], 9);
         assert!(!d.add(ids::block_id(&hd), hd, 3, U256::from(5u8), U256::from(5u8)));
     }
 
@@ -2314,7 +2317,7 @@ mod tests {
     #[test]
     fn a_slow_peer_that_keeps_delivering_does_not_time_out() {
         let mut d = Download::default();
-        let chain = chain_on(&mut d, (0, [0; 32]), 8, 1, 1, U256::from(8u8), 0);
+        let chain = chain_on(&mut d, (0, [0; 48]), 8, 1, 1, U256::from(8u8), 0);
         let usable: HashSet<PeerId> = [1].into_iter().collect();
         let t0 = Instant::now();
         assert_eq!(d.schedule(&usable, t0)[0].1.len(), 8);
@@ -2340,7 +2343,7 @@ mod tests {
         let proof = kd_core::types::EpochProof {
             epoch: 0,
             n_leaves: 1,
-            payees: vec![[1; 32]; kd_core::payee::payee_count(1)],
+            payees: vec![[1; 52]; kd_core::payee::payee_count(1)],
             proof: Proof {
                 system_id: 2,
                 bytes: vec![7],
@@ -2348,7 +2351,7 @@ mod tests {
         };
         let mut full = body(0);
         full.epoch_proofs = vec![proof];
-        let h = header_for(1, [0; 32], &full);
+        let h = header_for(1, [0; 48], &full);
         let id = ids::block_id(&h);
         let mut d = Download::default();
         assert!(d.add(id, h.clone(), 1, one(), one()));
@@ -2383,9 +2386,9 @@ mod tests {
         let usable: HashSet<PeerId> = [1].into_iter().collect();
         let now = Instant::now();
         let mut d = Download::default();
-        let fake = chain_on(&mut d, (0, [0; 32]), 5, 1, 1, U256::from(5u8), 3);
+        let fake = chain_on(&mut d, (0, [0; 48]), 5, 1, 1, U256::from(5u8), 3);
         let mut real = Download::default();
-        let honest = chain_on(&mut real, (0, [0; 32]), 5, 1, 1, U256::from(5u8), 4);
+        let honest = chain_on(&mut real, (0, [0; 48]), 5, 1, 1, U256::from(5u8), 4);
         let cp = crate::checkpoints::Checkpoints::new([(3, honest[2].0)], U256::from(1000u16));
         d.set_checkpoints(&cp);
         assert!(
@@ -2395,7 +2398,7 @@ mod tests {
         assert!(fake.iter().all(|(id, _)| d.contains(id)));
         let mut d = Download::default();
         d.set_checkpoints(&cp);
-        let honest = chain_on(&mut d, (0, [0; 32]), 5, 1, 1, U256::from(5u8), 4);
+        let honest = chain_on(&mut d, (0, [0; 48]), 5, 1, 1, U256::from(5u8), 4);
         let got: Vec<BlockId> = d
             .schedule(&usable, now)
             .into_iter()

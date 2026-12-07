@@ -2123,6 +2123,7 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror 2.0.21",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2203,12 +2204,14 @@ dependencies = [
  "p3-poseidon1-circuit-air",
  "p3-recursion",
  "p3-symmetric",
+ "p3-test-utils",
  "p3-uni-stark",
  "rand 0.10.3",
  "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2388,6 +2391,7 @@ dependencies = [
  "kd-storage",
  "kd-tls",
  "kd-wallet",
+ "rayon",
  "redb",
  "ruint",
  "rustls",
@@ -3192,8 +3196,6 @@ dependencies = [
 [[package]]
 name = "p3-koala-bear"
 version = "0.9.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d298600089b470d3236e48386776f0bc2391087a00c46be25db2598285588a6"
 dependencies = [
  "p3-field",
  "p3-mds",
@@ -3282,8 +3284,6 @@ dependencies = [
 [[package]]
 name = "p3-monty-31"
 version = "0.9.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa494ffaf526118fe49f975babd5b5d9a7fff7d012a2d9e2b2511572a845a450"
 dependencies = [
  "itertools 0.15.0",
  "num-bigint 0.5.1",
@@ -3541,6 +3541,30 @@ dependencies = [
  "p3-util",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "p3-test-utils"
+version = "0.1.0"
+dependencies = [
+ "p3-air",
+ "p3-baby-bear",
+ "p3-batch-stark",
+ "p3-binary-field",
+ "p3-blake3",
+ "p3-challenger",
+ "p3-commit",
+ "p3-dft",
+ "p3-field",
+ "p3-fri",
+ "p3-goldilocks",
+ "p3-keccak",
+ "p3-koala-bear",
+ "p3-lookup",
+ "p3-matrix",
+ "p3-merkle-tree",
+ "p3-symmetric",
+ "p3-uni-stark",
 ]
 
 [[package]]

@@ -35,11 +35,12 @@ use kd_consensus::state::{
     BlockError, BlockInput, BlockUndo, ChainState, ConsensusCrypto, POW_CHECKED, ProofVerifier,
     TX_SYSTEM_ID, Validation, genesis_block,
 };
+use kd_core::field::ID_BYTES;
 use kd_core::ids;
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::types::{
     BlockBody, CoinbaseOutput, Digest, EpochProof, Header, MAX_EXTRA_NONCE, Proof, Shape, Tx,
-    Witness, decode_witnesses, encode_witnesses,
+    WideDigest, Witness, decode_witnesses, encode_witnesses,
 };
 use kd_storage::{BlockMeta, Store, StoreError};
 use ruint::aliases::U256;
@@ -59,6 +60,7 @@ pub mod manifest;
 mod prefix_proof;
 #[cfg(test)]
 mod prefix_tests;
+mod preverify;
 pub mod recent;
 pub mod snapdl;
 mod snapshot_rebuild;
@@ -78,7 +80,8 @@ pub struct PowUnavailable;
 
 /// Proof-of-work values for verification (light mode is enough).
 pub trait PowHasher {
-    /// The proof-of-work value of `blob` with the RandomX key `seed_id` (05 §5.5): the RandomX v2
+    /// The proof-of-work value of `blob` with the RandomX key `seed_id` (05 §5.5; the first 32
+    /// bytes of the seed block id, [`kd_pow::rx_key`]): the RandomX v2
     /// commitment `Blake2b-256(blob ‖ RandomX_v2(seed_id, blob))`; [`PowUnavailable`] if it
     /// cannot be computed now (a local failure: the caller retries later and never treats the
     /// block as invalid).
@@ -226,11 +229,18 @@ const META_PRUNED_PROOFS: &str = "pruned_proofs";
 /// Stored blocks a sweep looks at per step ([`NodeCore::sweep_side_blocks`]): bounded work
 /// under the node lock at every block.
 const SWEEP_STEP: usize = 256;
+/// Mempool capacity per unit of the long-term median (and of `Z`, its floor; 06 §6.3, D366).
+const MEMPOOL_PER_ZONE: u64 = 20;
+/// Stem-pool capacity per unit of the long-term median (and of `Z`, its floor; D366).
+const STEMPOOL_PER_ZONE: u64 = 4;
+/// Default ceiling of the mempool capacity in units of `Z` (`--mempool-max-weight`, D366):
+/// 80 · Z = 320 M units on mainnet, about 1.27 GB of Q128 transactions.
+const DEFAULT_POOL_CEILING_PER_ZONE: u64 = 80;
 /// Most own transactions kept across restarts ([`NodeCore::remember_own_tx`], audit L9).
 pub const MAX_OWN_TXS: usize = 1024;
 
 /// Encoded size of the smallest transaction (2→2, no first-contact outputs): the denominator of [`NodeCore::max_block_txs`].
-pub const MIN_TX_BYTES: u64 = 179;
+pub const MIN_TX_BYTES: u64 = 195;
 
 /// Header-derived states kept for checking header chains ([`NodeCore::header_jobs`]).
 const ECON_CACHE: usize = 4;
@@ -249,21 +259,24 @@ pub struct Base {
 
 impl Base {
     fn encode(&self) -> Vec<u8> {
-        let mut v = Vec::with_capacity(48);
+        let mut v = Vec::with_capacity(Self::LEN);
         v.extend_from_slice(&self.height.to_le_bytes());
         v.extend_from_slice(&self.id);
         v.extend_from_slice(&self.epoch.to_le_bytes());
         v
     }
 
+    /// Encoded length: `u64le(height) ‖ id (48 B) ‖ u64le(epoch)`.
+    pub(crate) const LEN: usize = 8 + ID_BYTES + 8;
+
     fn decode(b: &[u8]) -> Option<Self> {
-        if b.len() != 48 {
+        if b.len() != Self::LEN {
             return None;
         }
         Some(Self {
             height: u64::from_le_bytes(b[..8].try_into().ok()?),
-            id: b[8..40].try_into().ok()?,
-            epoch: u64::from_le_bytes(b[40..].try_into().ok()?),
+            id: b[8..8 + ID_BYTES].try_into().ok()?,
+            epoch: u64::from_le_bytes(b[8 + ID_BYTES..].try_into().ok()?),
         })
     }
 }
@@ -271,8 +284,8 @@ impl Base {
 /// A proof-of-work check prepared under the node lock and run without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PowJob {
-    /// RandomX key.
-    pub seed: BlockId,
+    /// RandomX key (the first 32 bytes of the seed block id, 05 §5.5).
+    pub seed: [u8; 32],
     /// Encoded header.
     pub blob: Vec<u8>,
     /// Target after the parent (ASERT).
@@ -305,12 +318,12 @@ pub struct PreparedTx {
 
 impl PreparedTx {
     /// Transaction id.
-    pub fn txid(&self) -> [u8; 32] {
+    pub fn txid(&self) -> [u8; ID_BYTES] {
         self.entry.txid
     }
 
     /// Witness transaction id.
-    pub fn wtxid(&self) -> [u8; 32] {
+    pub fn wtxid(&self) -> [u8; ID_BYTES] {
         self.entry.wtxid
     }
 
@@ -348,22 +361,6 @@ pub enum SubmitOutcome {
         /// Number of blocks disconnected (0 = simple extension).
         disconnected: usize,
     },
-}
-
-/// A verifier that accepts the (statement, proof) pairs it was given, which the pools already
-/// verified, and asks `inner` for every other one ([`NodeCore::connect`], audit L4).
-struct Preverified<'a, V> {
-    inner: &'a V,
-    known: Vec<(&'a TxStatement, &'a Proof)>,
-}
-
-impl<V: ProofVerifier> ProofVerifier for Preverified<'_, V> {
-    fn verify_tx(&self, s: &TxStatement, p: &Proof) -> bool {
-        self.known.iter().any(|(ks, kp)| *ks == s && *kp == p) || self.inner.verify_tx(s, p)
-    }
-    fn verify_epoch(&self, s: &ChainStatement, p: &Proof) -> bool {
-        self.inner.verify_epoch(s, p)
-    }
 }
 
 /// Accepts every proof (used only when replaying blocks this node already validated).
@@ -420,6 +417,8 @@ struct RetainedForkRetry {
 pub struct NodeCore<C, V, P> {
     crypto: Arc<C>,
     verifier: Arc<V>,
+    /// The same verifier for the parallel proof batch of `connect` (D365).
+    par_verifier: preverify::SharedVerifier,
     pow: Arc<P>,
     store: Store,
     tree: HeaderTree,
@@ -470,6 +469,9 @@ pub struct NodeCore<C, V, P> {
     prune: bool,
     /// `--state-only`: no `HISTORY` replay; bodies at or below the base are deleted.
     state_only: bool,
+    /// Ceiling of the mempool capacity in weight units (`--mempool-max-weight`, D366); the
+    /// stem pool's is a fifth of it.
+    pool_ceiling: u64,
     /// Header-derived states at the ends of recently checked header chains.
     econ_cache: VecDeque<(BlockId, Econ)>,
     /// Origin-checked, incremental economics cursor for old canonical P2Pool parents.
@@ -492,7 +494,7 @@ pub struct NodeCore<C, V, P> {
     /// The checkpoints and the minimum chain work of this release (D179).
     checkpoints: Checkpoints,
     /// The kept own transactions ([`NodeCore::remember_own_tx`]): txid → nullifiers.
-    own_txs: BTreeMap<[u8; 32], Vec<Digest>>,
+    own_txs: BTreeMap<[u8; ID_BYTES], Vec<Digest>>,
 }
 
 impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
@@ -506,7 +508,10 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         pow: P,
         store: Store,
         bitcoin_block_hash: [u8; 32],
-    ) -> Result<Self, NodeError> {
+    ) -> Result<Self, NodeError>
+    where
+        V: Send + Sync + 'static,
+    {
         let (gh, gb) = genesis_block(&params, &crypto, bitcoin_block_hash);
         let gid = ids::block_id(&gh);
         let state = ChainState::from_genesis(params.clone(), &crypto, &gh, &gb)
@@ -574,8 +579,12 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         // Params validation guarantees `prune_depth >= undo_horizon`: a reorg within the undo
         // horizon never disconnects the proof of a pruned epoch (D63).
         let undo_horizon = params.reorg_horizon();
-        let mempool = Mempool::new(params.full_reward_zone.saturating_mul(20));
-        let stempool = Mempool::new(params.full_reward_zone.saturating_mul(4));
+        let verifier = Arc::new(verifier);
+        let mempool = Mempool::new(params.full_reward_zone.saturating_mul(MEMPOOL_PER_ZONE));
+        let stempool = Mempool::new(params.full_reward_zone.saturating_mul(STEMPOOL_PER_ZONE));
+        let params_pool_ceiling = params
+            .full_reward_zone
+            .saturating_mul(DEFAULT_POOL_CEILING_PER_ZONE);
         let base = store
             .read()?
             .meta_value(META_BASE)?
@@ -584,7 +593,8 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             .transpose()?;
         let mut node = Self {
             crypto: Arc::new(crypto),
-            verifier: Arc::new(verifier),
+            par_verifier: preverify::SharedVerifier::new(&verifier),
+            verifier,
             pow: Arc::new(pow),
             store,
             tree,
@@ -612,6 +622,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             proof_debt: None,
             prune: false,
             state_only: false,
+            pool_ceiling: params_pool_ceiling,
             econ_cache: VecDeque::new(),
             historic_templates: None,
             header_sync: None,
@@ -673,6 +684,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         // left by an older release or a crash: deleted before the node serves anything.
         let live_tip = node.state.tip().height;
         while node.sweep_side_blocks(live_tip, SWEEP_STEP)? == SWEEP_STEP {}
+        node.resize_pools();
         Ok(node)
     }
 
@@ -819,8 +831,8 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
                 == tree.leaf(stored.saturating_sub(1)).map(|l| l.encode());
         let q = self.state.coinbase_queue();
         for s in 0..kd_consensus::params::CBQ_SLOTS {
-            let mem = q.slot(s).filter(|d| *d != [0; 48]);
-            let disk = r.cbq_slot(s as u64)?.filter(|d| *d != [0; 48]);
+            let mem = q.slot(s).filter(|d| *d != [0; 52]);
+            let disk = r.cbq_slot(s as u64)?.filter(|d| *d != [0; 52]);
             consistent &= mem == disk;
         }
         drop(r);
@@ -861,7 +873,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         }
         let q = state.coinbase_queue();
         for s in 0..kd_consensus::params::CBQ_SLOTS {
-            b.put_cbq_slot(s as u64, &q.slot(s).unwrap_or([0; 48]))?;
+            b.put_cbq_slot(s as u64, &q.slot(s).unwrap_or([0; 52]))?;
         }
         Ok(())
     }
@@ -930,7 +942,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
     /// pools ([`NodeError::TxRejected`], nothing stored).
     pub fn remember_own_tx(
         &mut self,
-        txid: &[u8; 32],
+        txid: &[u8; ID_BYTES],
         tx: &[u8],
         witness: &[u8],
     ) -> Result<(), NodeError> {
@@ -1063,7 +1075,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
     }
 
     /// Forget a kept own transaction (rejected when it was submitted again).
-    pub fn forget_own_tx(&mut self, txid: &[u8; 32]) -> Result<(), NodeError> {
+    pub fn forget_own_tx(&mut self, txid: &[u8; ID_BYTES]) -> Result<(), NodeError> {
         let b = self.store.batch()?;
         b.remove_own_tx(txid)?;
         b.commit()?;
@@ -1232,6 +1244,36 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         self.prune = on;
         if on {
             self.prune_due(self.state.tip().height);
+        }
+    }
+
+    /// Ceiling of the mempool capacity in weight units (`--mempool-max-weight`, D366); values
+    /// below the floor `20 · Z` act as the floor. The pools are resized at once.
+    pub fn set_pool_ceiling(&mut self, max_weight: u64) {
+        self.pool_ceiling = max_weight;
+        self.resize_pools();
+    }
+
+    /// Pool capacities follow the long-term median `M_L` of the next block (06 §6.3, D366):
+    /// the mempool `clamp(20 · M_L, 20 · Z, ceiling)`, the stem pool
+    /// `clamp(4 · M_L, 4 · Z, ceiling / 5)`. A lower capacity (after a reorganisation or a
+    /// lower ceiling) evicts the lowest-priority entries as admission does.
+    fn resize_pools(&mut self) {
+        let z = self.state.params().full_reward_zone;
+        let (m_l, _) = self.state.medians();
+        let size = |per: u64, ceiling: u64| {
+            let floor = z.saturating_mul(per);
+            m_l.saturating_mul(per).min(ceiling).max(floor)
+        };
+        let (mp, sp) = (
+            size(MEMPOOL_PER_ZONE, self.pool_ceiling),
+            size(STEMPOOL_PER_ZONE, self.pool_ceiling / 5),
+        );
+        if self.mempool.max_weight() != mp {
+            self.mempool.set_max_weight(mp);
+        }
+        if self.stempool.max_weight() != sp {
+            self.stempool.set_max_weight(sp);
         }
     }
 
@@ -1506,8 +1548,8 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         let r = self.store.read().ok()?;
         let v = r.meta_value(key).ok()??;
         let n = u64::from_le_bytes(v.get(..8)?.try_into().ok()?);
-        let id: BlockId = v.get(8..40)?.try_into().ok()?;
-        (v.len() == 40 && r.main_at(height_of(n)?).ok()?? == id).then_some(n)
+        let id: BlockId = v.get(8..8 + ID_BYTES)?.try_into().ok()?;
+        (v.len() == 8 + ID_BYTES && r.main_at(height_of(n)?).ok()?? == id).then_some(n)
     }
 
     /// Writes a pruning mark `(n, main-chain id at height_of(n))` into `b`.
@@ -2092,7 +2134,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
                     return Err((k, NodeError::BadHeader("seed")));
                 };
                 jobs.push(PowJob {
-                    seed,
+                    seed: kd_pow::rx_key(&seed),
                     blob: h.encode(),
                     target: self.target_after(parent),
                 });
@@ -2331,7 +2373,9 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             .ok_or(NodeError::Corrupt)?;
         // A hasher that cannot run now is a local, retryable failure (`PowUnavailable`), never
         // recorded as invalidity (audit consensus M1).
-        let pow = self.pow.pow_hash(&seed, &header.encode())?;
+        let pow = self
+            .pow
+            .pow_hash(&kd_pow::rx_key(&seed), &header.encode())?;
         let h = header.height;
         let parent_ep = self.header(&header.prev_id)?.map_or(0, |p| p.epochs_proven);
         let statements: Vec<TxStatement> = body
@@ -2372,33 +2416,42 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         // Proofs the pools verified against the same statement are not verified again under
         // the node lock (audit L4): the block's transaction must be the pool entry itself
         // (same wtxid), and the verifier still compares statement and proof.
-        let known: Vec<(&TxStatement, &Proof)> = match &witnesses {
-            Some(ws) => body
-                .txs
-                .iter()
-                .zip(ws)
-                .filter_map(|(t, w)| {
-                    let txid = ids::txid(t);
-                    let e = self
-                        .mempool
-                        .get(&txid)
-                        .or_else(|| self.stempool.get(&txid))?;
-                    if e.wtxid != ids::wtxid(t, w) {
-                        return None;
+        let mut known: Vec<(&TxStatement, &Proof)> = Vec::new();
+        // The other proofs are verified in parallel when the sequential loop asks for the first
+        // one (after every cheaper rule), against the statements `validate` computes with the
+        // same function on the same state; only identical pairs are taken (D365, see
+        // `preverify`).
+        let mut unseen: Vec<(&TxStatement, &Proof)> = Vec::new();
+        if let Some(ws) = &witnesses {
+            for (i, (t, w)) in body.txs.iter().zip(ws).enumerate() {
+                let txid = ids::txid(t);
+                let pooled = self
+                    .mempool
+                    .get(&txid)
+                    .or_else(|| self.stempool.get(&txid))
+                    .filter(|e| e.wtxid == ids::wtxid(t, w))
+                    .and_then(|e| e.witness.proofs.first().map(|p| (&e.statement, p)));
+                match pooled {
+                    Some(k) => known.push(k),
+                    None => {
+                        if let (Some(s), Some(p)) = (statements.get(i), w.proofs.first()) {
+                            unseen.push((s, p));
+                        }
                     }
-                    e.witness.proofs.first().map(|p| (&e.statement, p))
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        let verifier = Preverified {
+                }
+            }
+        }
+        // One unseen proof gains nothing from a batch: the loop verifies it as before.
+        let batch = (unseen.len() > 1).then(|| preverify::Batch::new(&self.par_verifier, unseen));
+        let verifier = preverify::Preverified {
             inner: &*self.verifier,
             known,
+            batch,
         };
         let undo = self
             .state
             .apply_block_with(&*self.crypto, &verifier, input, mode)?;
-        let txids: Vec<[u8; 32]> = body.txs.iter().map(ids::txid).collect();
+        let txids: Vec<[u8; ID_BYTES]> = body.txs.iter().map(ids::txid).collect();
         let boundary_now = self.state.params().epoch_len.max(1);
         let is_boundary = (h + 1).is_multiple_of(boundary_now);
         let stored = (|| -> Result<(), NodeError> {
@@ -2813,6 +2866,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         };
         self.mempool.retain(still_valid);
         self.stempool.retain(still_valid);
+        self.resize_pools();
         let now = (self.clock)();
         self.mempool.gc(now);
         self.stempool.gc(now);
@@ -2972,7 +3026,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
 
     /// Admit a prepared transaction whose proof was verified. The cheap checks are repeated
     /// (the tip may have changed meanwhile). Returns the txids it replaced or evicted.
-    pub fn commit_tx(&mut self, p: PreparedTx, now: u64) -> Result<Vec<[u8; 32]>, NodeError> {
+    pub fn commit_tx(&mut self, p: PreparedTx, now: u64) -> Result<Vec<[u8; ID_BYTES]>, NodeError> {
         let PreparedTx { mut entry, stem } = p;
         let h = self.state.tip().height + 1;
         let (s, nominal) = self
@@ -3005,7 +3059,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         tx: Tx,
         witness: Witness,
         now: u64,
-    ) -> Result<Vec<[u8; 32]>, NodeError> {
+    ) -> Result<Vec<[u8; ID_BYTES]>, NodeError> {
         let p = self.prepare_tx(tx, witness, now, false)?;
         if !p.verify(&*self.verifier) {
             return Err(NodeError::TxRejected("invalid proof"));
@@ -3021,7 +3075,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         tx: Tx,
         witness: Witness,
         now: u64,
-    ) -> Result<Vec<[u8; 32]>, NodeError> {
+    ) -> Result<Vec<[u8; ID_BYTES]>, NodeError> {
         let p = self.prepare_tx(tx, witness, now, false)?;
         if !self.recent.verified(&p.entry.wtxid, &p.entry.statement) && !p.verify(&*self.verifier) {
             return Err(NodeError::TxRejected("invalid proof"));
@@ -3037,7 +3091,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         tx: Tx,
         witness: Witness,
         now: u64,
-    ) -> Result<Vec<[u8; 32]>, NodeError> {
+    ) -> Result<Vec<[u8; ID_BYTES]>, NodeError> {
         let p = self.prepare_tx(tx, witness, now, true)?;
         if !p.verify(&*self.verifier) {
             return Err(NodeError::TxRejected("invalid proof"));
@@ -3050,9 +3104,9 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
     /// dropped).
     pub fn promote_stem(
         &mut self,
-        txid: &[u8; 32],
+        txid: &[u8; ID_BYTES],
         now: u64,
-    ) -> Result<Option<[u8; 32]>, NodeError> {
+    ) -> Result<Option<[u8; ID_BYTES]>, NodeError> {
         let Some(e) = self.stempool.remove(txid) else {
             return Ok(None);
         };
@@ -3119,7 +3173,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
     /// [`ChainState::assemble_block`] (weight fixed point, payee split, `state_root`).
     pub fn block_template(
         &self,
-        miner_pd: Digest,
+        miner_pd: WideDigest,
         timestamp: u64,
         extra_nonce: Vec<u8>,
     ) -> Result<(Header, BlockBody, Vec<Witness>), NodeError> {
@@ -3136,7 +3190,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
     /// reserve in the weight budget, a transaction count bound and a minimum transaction age.
     pub fn block_template_with(
         &self,
-        miner_pd: Digest,
+        miner_pd: WideDigest,
         timestamp: u64,
         extra_nonce: Vec<u8>,
         opts: &TemplateOptions,
@@ -3277,11 +3331,11 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         &self,
         header: Header,
         coinbase: kd_core::types::Coinbase,
-        txids: &[[u8; 32]],
+        txids: &[[u8; ID_BYTES]],
         supplied: Vec<(Tx, Witness)>,
     ) -> TemplateCheck {
         let h = header.height;
-        let mut given: HashMap<[u8; 32], (Tx, Witness)> = supplied
+        let mut given: HashMap<[u8; ID_BYTES], (Tx, Witness)> = supplied
             .into_iter()
             .map(|(t, w)| (ids::txid(&t), (t, w)))
             .collect();
@@ -3390,7 +3444,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         self.state.next_target()
     }
 
-    /// RandomX key for the next block.
+    /// Id of the RandomX seed block for the next block (its key is [`kd_pow::rx_key`]).
     pub fn next_seed_id(&self) -> BlockId {
         self.seed_id(self.state.tip().height + 1, &self.state.tip().id)
             .unwrap_or(self.tree.genesis())
@@ -3406,11 +3460,11 @@ pub struct TemplateCheck {
     body: BlockBody,
     witnesses: Vec<Witness>,
     /// `txid`s neither supplied nor in the mempool.
-    pub missing: Vec<[u8; 32]>,
+    pub missing: Vec<[u8; ID_BYTES]>,
     /// Claimed epochs whose proofs the node does not hold.
     pub missing_epoch_proofs: Vec<u64>,
     /// `(txid, statement, proof)` of supplied transactions to verify without the node lock.
-    pub to_verify: Vec<([u8; 32], TxStatement, Proof)>,
+    pub to_verify: Vec<([u8; ID_BYTES], TxStatement, Proof)>,
     known: Vec<(TxStatement, Proof)>,
     known_epochs: Vec<(ChainStatement, Proof)>,
 }
@@ -3469,8 +3523,8 @@ pub struct TemplateHeaderCheck {
     pub d_main: U256,
     /// That target.
     pub target: U256,
-    /// RandomX seed id for the header's height.
-    pub seed: BlockId,
+    /// RandomX key for the header's height (the first 32 bytes of the seed block id).
+    pub seed: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

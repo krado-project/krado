@@ -21,8 +21,8 @@
 //! - `resolve_address {address}` → `{kind, address}`: validates a full or deposit address of
 //!   the wallet's network (code -2 if invalid)
 //! - `preview_transfer {destination, amount, tier?}` → `{summary, first_contact, max_amount,
-//!   max_amount_total, confirmation}`: what the send confirmation shows before anything is built (07 §7.14;
-//!   the signer of an authorized account shows the same): `summary` is `{txs: [{payments:
+//!   max_amount_total, confirmation}`: what the send confirmation shows before anything is built (07 §7.14):
+//!   `summary` is `{txs: [{payments:
 //!   [{address, pd, amount}], change, tier, fee}], amount, change, fee, tier}`, one entry per
 //!   transaction `transfer_split` would build now, then the totals (amounts as decimal strings):
 //!   the number of transactions (`txs`) and the total fee (`fee`) to show before confirming.
@@ -50,8 +50,8 @@
 //!
 //! A reviewed spend passes `confirmation` from the latest matching preview, including for
 //! `sweep_all` (a transfer preview of amount 0). The token is consumed before building. A
-//! pending preview or authorized account requires it; a type-0 wallet with no pending
-//! preview still supports one-shot spends. `discard_preview {confirmation}` cancels the
+//! pending preview requires it; a wallet with no pending preview still supports one-shot
+//! spends. `discard_preview {confirmation}` cancels the
 //! pending view. The `summary` in successful sends describes what was built, not an approval
 //! check the caller must do after broadcasting.
 //!
@@ -62,11 +62,6 @@
 //! - `get_payment_proof {txid}` → `{proof}`
 //! - `check_payment_proof {address, proof}` → `{good, received}`
 //! - `export_viewkey {incoming?}` → `{key}`
-//! - `get_signer_status` → `{owner_type, height, next_leaf, remaining, low}` for an authorized
-//!   account (owner type 1, 02 §2.8: its signer's key height, high-water mark and leaves left;
-//!   `low` below 64: sweep the account's notes to a new account, 07 §7.13), else
-//!   `{owner_type, signer: null}` (`owner_type` null for an incoming-view wallet). A spend whose
-//!   signer refuses or fails is error -47.
 //! - `get_mining_key` → `{key}`: the account's mining key (`kdm…`, 02 §2.7) for a P2Pool node
 //!   (`krado-p2pool --mining-key`); it derives only the mining destinations (07 §7.12)
 //!
@@ -91,7 +86,7 @@ use jsonrpsee::server::{HttpRequest, HttpResponse, RpcModule, Server, ServerHand
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use kd_wallet::build::{Consolidation, Recipient, summary_json};
 use kd_wallet::proofs::PaymentProof;
-use kd_wallet::signer::Breakdown;
+use kd_wallet::summary::Breakdown;
 use kd_wallet::wallet::Direction;
 use kd_wallet::{TIER_AUTO, TransferRequest, Wallet, WalletError};
 use serde::Deserialize;
@@ -107,6 +102,8 @@ pub const DEPOSIT_WARNING: &str =
 /// message names both fingerprints, `data` carries `{node, expected, presented}`. The wallet
 /// accepts a new key only through its `--node` URL (`https://host:port#kdn1…`).
 pub const NODE_KEY_CHANGED: i32 = -46;
+
+// -47 was the signer-status error of authorized accounts; retired with them (D390), never reused.
 
 fn error_data(error: &ErrorObjectOwned) -> Value {
     error
@@ -166,7 +163,6 @@ fn werr(e: &WalletError) -> ErrorObjectOwned {
         WalletError::ProofRejected(_) => -40,
         WalletError::GapLimit(_) | WalletError::CounterLimit(_) => -41,
         WalletError::TierTooLow { .. } | WalletError::NoTierAccepted => -42,
-        WalletError::Signer(_) => -47,
         _ => -1,
     };
     ErrorObjectOwned::owned(code, e.to_string(), None::<()>)
@@ -285,11 +281,11 @@ struct AddressParams {
     address: String,
 }
 
-fn txid_param(s: &str) -> Result<[u8; 32], ErrorObjectOwned> {
+fn txid_param(s: &str) -> Result<kd_core::ids::Id, ErrorObjectOwned> {
     hex::decode(s.trim())
         .ok()
-        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        .ok_or_else(|| perr("txid must be 32 bytes of hex"))
+        .and_then(|b| kd_core::ids::Id::try_from(b.as_slice()).ok())
+        .ok_or_else(|| perr("txid must be 48 bytes of hex"))
 }
 
 #[derive(Deserialize, Default)]
@@ -377,12 +373,11 @@ fn remember_review(
 }
 
 /// The wallet lock covers both the review check and the build. A mismatched request does
-/// not consume the latest review; a matching token is consumed before any signing attempt.
+/// not consume the latest review; a matching token is consumed before anything is built.
 fn take_review(
     pending: &mut Option<SpendReview>,
     action: ReviewedAction,
     token: Option<&str>,
-    wallet: &Wallet,
 ) -> Result<Option<Vec<Breakdown>>, ErrorObjectOwned> {
     match token {
         Some(token) => {
@@ -394,9 +389,7 @@ fn take_review(
             }
             Ok(pending.take().map(|r| r.txs))
         }
-        None if pending.is_some() || wallet.owner_type() == Some(1) => {
-            Err(perr("confirmation from a matching preview is required"))
-        }
+        None if pending.is_some() => Err(perr("confirmation from a matching preview is required")),
         None => Ok(None),
     }
 }
@@ -431,7 +424,7 @@ fn reg_review(
 fn with_send_receipt(
     error: ErrorObjectOwned,
     accepted: Vec<Value>,
-    interrupted: Option<[u8; 32]>,
+    interrupted: Option<kd_core::ids::Id>,
     unattempted: Vec<String>,
     abandoned: Vec<String>,
 ) -> ErrorObjectOwned {
@@ -446,10 +439,10 @@ fn with_send_receipt(
 
 fn interrupted_attempt(
     error: &WalletError,
-    txid: [u8; 32],
+    txid: kd_core::ids::Id,
     row: Value,
     accepted: &mut Vec<Value>,
-) -> Option<[u8; 32]> {
+) -> Option<kd_core::ids::Id> {
     if error.accepted_txid() == Some(txid) {
         accepted.push(row);
         None
@@ -462,7 +455,7 @@ fn partial_send_error(
     w: &mut Wallet,
     error: &WalletError,
     accepted: Vec<Value>,
-    interrupted: Option<[u8; 32]>,
+    interrupted: Option<kd_core::ids::Id>,
     tail: &[kd_wallet::build::PendingTx],
 ) -> ErrorObjectOwned {
     let mut unattempted = Vec::with_capacity(tail.len());
@@ -658,7 +651,7 @@ pub fn module(wallet: Wallet) -> Result<M, jsonrpsee::core::RegisterMethodError>
             return Err(perr("amount must be positive"));
         }
         let action = ReviewedAction::payment(&p.destination, p.amount, p.tier.0);
-        let confirmed = take_review(pending, action, p.confirmation.as_deref(), w)?;
+        let confirmed = take_review(pending, action, p.confirmation.as_deref())?;
         let req = TransferRequest {
             destination: p.destination.clone(),
             amount: p.amount,
@@ -692,13 +685,13 @@ pub fn module(wallet: Wallet) -> Result<M, jsonrpsee::core::RegisterMethodError>
             return Err(perr("amount must be positive (sweep_all sends everything)"));
         }
         let action = ReviewedAction::payment(&p.destination, p.amount, p.tier.0);
-        let confirmed = take_review(pending, action, p.confirmation.as_deref(), w)?;
+        let confirmed = take_review(pending, action, p.confirmation.as_deref())?;
         send_split(w, &p.destination, p.amount, p.tier.0, confirmed.as_deref())
     })?;
     reg_review(&mut m, "sweep_all", &reviews, |p, w, pending| {
         let p: SweepParams = obj(p)?;
         let action = ReviewedAction::payment(&p.destination, 0, p.tier.0);
-        let confirmed = take_review(pending, action, p.confirmation.as_deref(), w)?;
+        let confirmed = take_review(pending, action, p.confirmation.as_deref())?;
         send_split(w, &p.destination, 0, p.tier.0, confirmed.as_deref())
     })?;
     reg_review(&mut m, "consolidate", &reviews, |p, w, pending| {
@@ -708,7 +701,7 @@ pub fn module(wallet: Wallet) -> Result<M, jsonrpsee::core::RegisterMethodError>
             tier: p.tier.0,
             opts,
         };
-        let confirmed = take_review(pending, action, p.confirmation.as_deref(), w)?;
+        let confirmed = take_review(pending, action, p.confirmation.as_deref())?;
         let txs = match confirmed {
             Some(confirmed) => w.build_consolidation_confirmed(p.tier.0, &opts, &confirmed),
             None => w.build_consolidation(p.tier.0, &opts),
@@ -794,18 +787,6 @@ pub fn module(wallet: Wallet) -> Result<M, jsonrpsee::core::RegisterMethodError>
     reg(&mut m, "export_viewkey", |p, w| {
         let p: ViewkeyParams = obj(p)?;
         Ok(json!({"key": w.export_viewkey(!p.incoming).map_err(|e| werr(&e))?}))
-    })?;
-    reg(&mut m, "get_signer_status", |_, w| {
-        Ok(match w.signer_status().map_err(|e| werr(&e))? {
-            Some(s) => json!({
-                "owner_type": w.owner_type(),
-                "height": s.height,
-                "next_leaf": s.next_leaf,
-                "remaining": s.remaining,
-                "low": s.low(),
-            }),
-            None => json!({"owner_type": w.owner_type(), "signer": null}),
-        })
     })?;
     reg(&mut m, "get_mining_key", |_, w| {
         Ok(json!({"key": w.mining_key().map_err(|e| werr(&e))?}))
@@ -984,12 +965,12 @@ mod tests {
 
     #[test]
     fn partial_send_error_keeps_the_accepted_prefix_and_original_error() {
-        let accepted = vec![json!({"txid": hex::encode([1; 32]), "amount": 20})];
-        let tail = hex::encode([3; 32]);
+        let accepted = vec![json!({"txid": hex::encode([1; 48]), "amount": 20})];
+        let tail = hex::encode([3; 48]);
         let error = with_send_receipt(
             ErrorObjectOwned::owned(-9, "send refused", Some(json!({"marker": 42}))),
             accepted.clone(),
-            Some([2; 32]),
+            Some([2; 48]),
             vec![tail.clone()],
             vec![tail.clone()],
         );
@@ -998,7 +979,7 @@ mod tests {
         let data: Value =
             serde_json::from_str(error.data().expect("receipt").get()).expect("JSON data");
         assert_eq!(data["accepted"], json!(accepted));
-        assert_eq!(data["interrupted_txid"], hex::encode([2; 32]));
+        assert_eq!(data["interrupted_txid"], hex::encode([2; 48]));
         assert_eq!(data["unattempted_txids"], json!([tail.clone()]));
         assert_eq!(data["abandoned_txids"], json!([tail]));
         assert_eq!(data["marker"], 42);
@@ -1006,12 +987,12 @@ mod tests {
 
     #[test]
     fn matching_acknowledgement_survives_a_local_recording_failure() {
-        let txid = [2; 32];
+        let txid = [2; 48];
         let failure = WalletError::SendRecordingFailed {
             txid,
             cause: Box::new(WalletError::Db("fixture: commit failed".into())),
         };
-        let prior = json!({"txid": hex::encode([1; 32]), "amount": 10});
+        let prior = json!({"txid": hex::encode([1; 48]), "amount": 10});
         let current = json!({"txid": hex::encode(txid), "amount": 20});
         let mut accepted = vec![prior.clone()];
         let interrupted = interrupted_attempt(&failure, txid, current.clone(), &mut accepted);
@@ -1027,7 +1008,7 @@ mod tests {
 
     #[test]
     fn unconfirmed_send_exposes_local_id_after_a_key_store_failure() {
-        let txid = [2; 32];
+        let txid = [2; 48];
         let failure = WalletError::SendUnconfirmed {
             txid,
             cause: Box::new(WalletError::NodeKey(Box::new(

@@ -1,6 +1,6 @@
 //! `kd-wallet-cli send` / `consolidate` against an in-process node over HTTP, with real proofs
 //! (the CLI proves with the STARK prover; the node verifies them): `--dry-run` prints the
-//! summary the signer will show (07 §7.14: payment, change, fee tier and implied fee of every
+//! summary of what will be built (07 §7.14: payment, change, fee tier and implied fee of every
 //! transaction), the command shows it on stderr before building, and the JSON answer carries
 //! the summary of the transactions sent — the same one, for a split payment and a
 //! consolidation.
@@ -18,6 +18,14 @@ use kd_node::node::{NodeCore, PowHasher};
 use kd_storage::Store;
 use serde_json::{Value, json};
 
+/// Mock PoW: the first 32 bytes of a labelled SHA3-384 hash.
+fn mock_pow(seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
+    let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h[..32]);
+    out
+}
+
 #[derive(Debug)]
 struct MockPow;
 impl PowHasher for MockPow {
@@ -26,7 +34,7 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        Ok(mock_pow(seed, blob))
     }
 }
 
@@ -52,7 +60,7 @@ fn devnet_node() -> Shared {
     Arc::new(Mutex::new(n))
 }
 
-fn mine(node: &Shared, pd: [u8; 32], count: usize) {
+fn mine(node: &Shared, pd: [u8; 52], count: usize) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + 120;
@@ -60,7 +68,9 @@ fn mine(node: &Shared, pd: [u8; 32], count: usize) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&seed[..32].try_into().expect("rx key"), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -91,7 +101,7 @@ fn amount(v: &Value) -> u128 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_and_consolidate_show_the_signer_summary() {
+async fn send_and_consolidate_show_the_summary() {
     let node = devnet_node();
     let (addr, handle) = kd_node::rpc::serve("127.0.0.1:0".parse().unwrap(), node.clone())
         .await
@@ -105,7 +115,7 @@ async fn send_and_consolidate_show_the_signer_summary() {
         let (created, _) = cli(&url, &b, &["create", "--birthday", "0"]);
         let dest = created["address"].as_str().unwrap().to_string();
         let (pd, _) = cli(&url, &a, &["miner-pd"]);
-        let pd: [u8; 32] = hex::decode(pd["pd"].as_str().unwrap())
+        let pd: [u8; 52] = hex::decode(pd["pd"].as_str().unwrap())
             .unwrap()
             .try_into()
             .unwrap();
@@ -181,7 +191,7 @@ async fn send_and_consolidate_show_the_signer_summary() {
             sent["fee"].as_u64().map(u128::from),
             Some(amount(&s["fee"]))
         );
-        assert!(err.contains("summary (what the signer shows"), "{err}");
+        assert!(err.contains("summary (amounts in atomic units)"), "{err}");
         assert!(err.contains("transaction 1/"), "{err}");
         assert!(err.contains(&format!("to {dest}")), "{err}");
         assert!(err.contains("change "), "{err}");

@@ -43,7 +43,7 @@ fn open(store: Store) -> Result<Core, NodeError> {
 fn mine(node: &mut Core, tag: u8) -> (Header, BlockBody, Vec<Witness>) {
     let timestamp = node.state().tip().timestamp + 120;
     let block = node
-        .block_template([tag; 32], timestamp, vec![tag])
+        .block_template([tag; 52], timestamp, vec![tag])
         .expect("template");
     node.submit_block(block.0.clone(), block.1.clone(), block.2.clone())
         .expect("checked block");
@@ -220,14 +220,14 @@ fn interrupted_migration_rejects_changed_cursor_branch_params_and_missing_prefix
         match corruption {
             0 => state.cursor.as_mut().expect("cursor").cumulative_work[0] ^= 1,
             1 => state.params.push(b' '),
-            2 => state.tip.id = [17; 32],
+            2 => state.tip.id = [17; 48],
             3 => {
                 batch.unset_main(5).expect("make hole");
             }
             _ => {
                 let id = ids::block_id(&chain[6]);
                 let mut header = chain[6].clone();
-                header.prev_id = [12; 32];
+                header.prev_id = [12; 48];
                 let meta = store
                     .read()
                     .expect("read")
@@ -363,7 +363,7 @@ fn actual_node_open_migrates_a_legacy_copy_and_keeps_admitted_side_rows_unloaded
         }
         batch.set_main(height, &id).expect("main");
     }
-    let side = [43; 32];
+    let side = [43; 48];
     batch
         .put_header(
             &side,
@@ -414,7 +414,7 @@ fn normal_reorg_and_old_checkpoint_correction_preserve_work_and_ready_tip() {
     );
     let bad = a.main_id_at(3).expect("index").expect("main");
     let fact = a.store.read().expect("read").work_fact(&bad).expect("fact");
-    a.set_checkpoints(Checkpoints::new([(3, [55; 32])], U256::ZERO))
+    a.set_checkpoints(Checkpoints::new([(3, [55; 48])], U256::ZERO))
         .expect("corrective rollback");
     assert_eq!(a.state.tip().height, 2);
     assert_main_work(&a);

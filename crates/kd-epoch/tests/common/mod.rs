@@ -12,7 +12,7 @@ use kd_epoch::leaf::Template;
 use kd_epoch::native::witness::RecordW;
 use kd_epoch::node::{self, NodeProof, NodeVerifier};
 use kd_epoch::slot::Child;
-use kd_epoch::statement::{ChainStmt, Dig8, Digest, NodeStatement, ZERO, y_task};
+use kd_epoch::statement::{ChainStmt, Digest, NodeStatement, PD, Pd, ZERO, y_task};
 use kd_epoch::system::{ParamSet, Relation};
 use kd_epoch::testing::{self, StandInProver};
 use p3_circuit::tables::Traces;
@@ -28,12 +28,12 @@ pub fn dig(s: u64) -> Digest {
 }
 
 /// A payout destination.
-pub fn pd(s: u64) -> Dig8 {
+pub fn pd(s: u64) -> Pd {
     core::array::from_fn(|i| F::from_u64(s * 100 + i as u64 + 1))
 }
 
 /// The zero payout destination.
-pub const PD0: Dig8 = [F::ZERO; 8];
+pub const PD0: Pd = [F::ZERO; PD];
 
 /// A node proof with its statement.
 pub struct Node {
@@ -157,7 +157,7 @@ pub fn accepted_inner(
 }
 
 /// A padded `I_k` node over `n` (verifier `v`, source `s`) with prover `pd`.
-pub fn padded(ip: &InnerProver, n: &Node, v: &NodeVerifier, s: usize, pd: &Dig8) -> Node {
+pub fn padded(ip: &InnerProver, n: &Node, v: &NodeVerifier, s: usize, pd: &Pd) -> Node {
     let (proof, st) = ip.prove(n.child(v, s), None, pd).expect("padded node");
     Node {
         proof,
@@ -166,7 +166,7 @@ pub fn padded(ip: &InnerProver, n: &Node, v: &NodeVerifier, s: usize, pd: &Dig8)
 }
 
 /// An unpadded `I_k` node.
-pub fn pair(ip: &InnerProver, l: &Node, r: &Node, v: &NodeVerifier, pd: &Dig8) -> Node {
+pub fn pair(ip: &InnerProver, l: &Node, r: &Node, v: &NodeVerifier, pd: &Pd) -> Node {
     let (proof, st) = ip
         .prove(l.child(v, 0), Some(r.child(v, 0)), pd)
         .expect("unpadded node");
@@ -281,7 +281,7 @@ impl System {
     }
 
     /// `B_0` over `t`.
-    pub fn base(&self, t: &Node, pd: &Dig8) -> Node {
+    pub fn base(&self, t: &Node, pd: &Pd) -> Node {
         let vk = self.c.vk().expect("vk");
         let (proof, st) = self.b.prove(self.as_root(t), &vk, pd).expect("B_0");
         Node {
@@ -291,7 +291,7 @@ impl System {
     }
 
     /// `C_E` over `prev` and `t` (with the boundary opening of [`boundary_of`]).
-    pub fn step(&self, prev: &Node, prev_v: &NodeVerifier, t: &Node, pd: &Dig8) -> Node {
+    pub fn step(&self, prev: &Node, prev_v: &NodeVerifier, t: &Node, pd: &Pd) -> Node {
         let ps = prev.chain();
         let (proof, st) = self
             .c

@@ -1,16 +1,18 @@
-"""24-word seed (spec 02 §2.1, brief bit layout) and master derivation."""
+"""26-word seed (spec 02 §2.1, D341) and master derivation."""
 
 from .errors import SeedError, UnsupportedVersion
 from .kdf import kdf, sha3_labeled
 from . import wordlist
 
-ENTROPY_BYTES = 30
+ENTROPY_BYTES = 32
 BIRTHDAY_BITS = 10
 FEATURE_BITS = 3
-PAYLOAD_BITS = 8 * ENTROPY_BYTES + BIRTHDAY_BITS + FEATURE_BITS  # 253
-CHECKSUM_BITS = 11
-TOTAL_BITS = PAYLOAD_BITS + CHECKSUM_BITS  # 264
-N_WORDS = 24
+PAYLOAD_BITS = 8 * ENTROPY_BYTES + BIRTHDAY_BITS + FEATURE_BITS  # 269
+PAYLOAD_BYTES = (PAYLOAD_BITS + 7) // 8  # 34
+CHECKSUM_BITS = 17
+TOTAL_BITS = PAYLOAD_BITS + CHECKSUM_BITS  # 286
+N_WORDS = 26
+assert TOTAL_BITS == 11 * N_WORDS
 SECONDS_PER_MONTH = 2629746
 
 
@@ -27,7 +29,7 @@ def birthday_from_time(t, genesis_time):
 def _check_fields(entropy, birthday, features):
     entropy = bytes(entropy)
     if len(entropy) != ENTROPY_BYTES:
-        raise SeedError("entropy must be 30 bytes")
+        raise SeedError("entropy must be 32 bytes")
     if not isinstance(birthday, int) or not 0 <= birthday < 1 << BIRTHDAY_BITS:
         raise SeedError("birthday out of range")
     if not isinstance(features, int) or not 0 <= features < 1 << FEATURE_BITS:
@@ -36,7 +38,7 @@ def _check_fields(entropy, birthday, features):
 
 
 def payload_int(entropy, birthday, features):
-    """The 253-bit payload as an integer (MSB-first bit string)."""
+    """The 269-bit payload as an integer (MSB-first bit string)."""
     entropy = _check_fields(entropy, birthday, features)
     v = int.from_bytes(entropy, "big")
     v = (v << BIRTHDAY_BITS) | birthday
@@ -45,13 +47,14 @@ def payload_int(entropy, birthday, features):
 
 
 def payload_bytes(entropy, birthday, features):
-    """253 payload bits packed MSB-first into 32 bytes, last 3 bits zero."""
-    return (payload_int(entropy, birthday, features) << (256 - PAYLOAD_BITS)).to_bytes(32, "big")
+    """269 payload bits packed MSB-first into 34 bytes, last 3 bits zero."""
+    v = payload_int(entropy, birthday, features)
+    return (v << (8 * PAYLOAD_BYTES - PAYLOAD_BITS)).to_bytes(PAYLOAD_BYTES, "big")
 
 
 def checksum(entropy, birthday, features):
     h = sha3_labeled("seed-checksum", payload_bytes(entropy, birthday, features))
-    return int.from_bytes(h[:2], "big") >> (16 - CHECKSUM_BITS)
+    return int.from_bytes(h[:3], "big") >> (24 - CHECKSUM_BITS)
 
 
 def to_words(entropy, birthday, features=0):
@@ -66,7 +69,7 @@ def to_words(entropy, birthday, features=0):
 
 
 def from_words(words, allow_features=False):
-    """Decode 24 words -> (entropy, birthday, features).
+    """Decode 26 words -> (entropy, birthday, features).
 
     Words must match the list exactly (lower-case, no abbreviations).
     Non-zero features raise UnsupportedVersion unless allow_features is set
@@ -76,7 +79,7 @@ def from_words(words, allow_features=False):
         words = words.split(" ")
     words = list(words)
     if len(words) != N_WORDS:
-        raise SeedError("seed must have 24 words")
+        raise SeedError("seed must have 26 words")
     bits = 0
     for w in words:
         idx = wordlist.index_of(w) if isinstance(w, str) else None
@@ -99,7 +102,7 @@ def master(entropy, passphrase=""):
     """master = KDF("master", [entropy, NFKD(passphrase) as UTF-8], 64) (spec 02 §2.1)."""
     entropy = bytes(entropy)
     if len(entropy) != ENTROPY_BYTES:
-        raise SeedError("entropy must be 30 bytes")
+        raise SeedError("entropy must be 32 bytes")
     if isinstance(passphrase, str):
         import unicodedata
         passphrase = unicodedata.normalize("NFKD", passphrase).encode("utf-8")

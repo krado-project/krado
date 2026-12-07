@@ -29,7 +29,7 @@ use crate::inner;
 use crate::leaf::Template;
 use crate::node::{self, NodeProof};
 use crate::slot::Child;
-use crate::statement::DIG8;
+use crate::statement::PD;
 use crate::system::{MAX_DEPTH, ParamSet, Relation, RelationId};
 
 /// Root level `d` of the sample leaf: every level `k ≤ 24` admits it.
@@ -214,7 +214,7 @@ pub fn generate<P: LeafProvider>(
             statement: sample_st,
             source: 0,
         };
-        let pd = [F::ZERO; DIG8];
+        let pd = [F::ZERO; PD];
         let t = Instant::now();
         let traces = ip.circuit.run(child, child, true, &pd)?;
         let run = t.elapsed();
@@ -293,8 +293,8 @@ pub fn generate<P: LeafProvider>(
     Ok(out)
 }
 
-/// `VK_C` (48 bytes) of a generated set (`None` without `C`).
-pub fn vk_c(generated: &[Generated]) -> Option<[u8; 48]> {
+/// `VK_C` (52 bytes) of a generated set (`None` without `C`).
+pub fn vk_c(generated: &[Generated]) -> Option<[u8; kd_core::field::PROOF_DIGEST_BYTES]> {
     let c = generated.iter().find(|g| g.id == RelationId::Chain)?;
     chain::vk_bytes(&c.relation.verifier).ok()
 }

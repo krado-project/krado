@@ -28,8 +28,8 @@ use p3_commit::{
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::coset::TwoAdicMultiplicativeCoset;
 use p3_field::{
-    ExtensionField, PackedFieldExtension, PackedValue, PrimeCharacteristicRing, PrimeField64,
-    TwoAdicField, batch_multiplicative_inverse, dot_product,
+    BasedVectorSpace, ExtensionField, Field, PackedField, PackedFieldExtension, PackedValue,
+    PrimeCharacteristicRing, PrimeField64, TwoAdicField, batch_multiplicative_inverse, dot_product,
 };
 use p3_matrix::Matrix;
 use p3_matrix::bitrev::{BitReversedMatrixView, BitReversibleMatrix};
@@ -292,6 +292,59 @@ impl<F: TwoAdicField, InputProof: Sync, InputError: Debug + Sync, EF: ExtensionF
             data
         }
     }
+}
+
+/// Extension coefficients `PackedField::coeffwise_dot_product` accumulates at once.
+///
+/// It returns `[Self; 8]` (p3-field 0.9.0-rc.2), and `Matrix::rowwise_packed_dot_product`
+/// passes it the whole extension degree, so above 8 that path panics: "Extension degree > 8 not
+/// supported" in debug builds, an out-of-range slice in release builds.
+const COEFFWISE_DOT_PRODUCT_MAX: usize = 8;
+
+/// `Matrix::rowwise_packed_dot_product` for any extension degree: row `r` maps to
+/// `sum_j vec[j] * mat[r][j]`, with `vec` the packed weights (zero-padded to whole packed words
+/// like the rows).
+///
+/// The same kernel, `PackedField::coeffwise_dot_product` over the zero-padded packed row, run
+/// once per block of `block` extension coefficients (`1 <= block <= 8`). Each block fills its
+/// own coefficients of a packed extension element and the blocks are summed, so no coefficient
+/// is computed twice and the result equals the upstream one wherever that one is defined.
+fn rowwise_packed_dot_product_blocked<Val, Challenge, M>(
+    mat: &M,
+    vec: &[Challenge::ExtensionPacking],
+    block: usize,
+) -> Vec<Challenge>
+where
+    Val: Field,
+    Challenge: ExtensionField<Val>,
+    M: Matrix<Val>,
+{
+    assert!((1..=COEFFWISE_DOT_PRODUCT_MAX).contains(&block));
+    assert!(vec.len() >= mat.width().div_ceil(Val::Packing::WIDTH));
+    let d = <Challenge::ExtensionPacking as BasedVectorSpace<Val::Packing>>::DIMENSION;
+    (0..mat.height())
+        .into_par_iter()
+        .map(|r| {
+            let mut packed_result = Challenge::ExtensionPacking::ZERO;
+            for start in (0..d).step_by(block) {
+                let len = block.min(d - start);
+                let coeff_accs = Val::Packing::coeffwise_dot_product(
+                    len,
+                    vec.iter()
+                        .zip(mat.padded_horizontally_packed_row::<Val::Packing>(r))
+                        .map(|(v, x)| (&v.as_basis_coefficients_slice()[start..start + len], x)),
+                );
+                packed_result += Challenge::ExtensionPacking::from_basis_coefficients_fn(|i| {
+                    if (start..start + len).contains(&i) {
+                        coeff_accs[i - start]
+                    } else {
+                        Val::Packing::ZERO
+                    }
+                });
+            }
+            Challenge::ExtensionPacking::to_ext_iter([packed_result]).sum()
+        })
+        .collect()
 }
 
 /// Whether `fold_matrix` folds a matrix of `height` rows over a base field of `field_bits`
@@ -766,6 +819,14 @@ where
                 // Compute the evaluations of `first_alpha_pow_offset * Mred(x)` where
                 // `Mred(x) = f_0(x) + alpha*f_1(x) + ...`
                 let mat_compressed = debug_span!("compress mat").in_scope(|| {
+                    // Above degree 8 the upstream kernel cannot hold the coefficients.
+                    if <Challenge as BasedVectorSpace<Val>>::DIMENSION > COEFFWISE_DOT_PRODUCT_MAX {
+                        return rowwise_packed_dot_product_blocked::<Val, Challenge, _>(
+                            mat,
+                            &offset_alpha_powers,
+                            COEFFWISE_DOT_PRODUCT_MAX,
+                        );
+                    }
                     // This will be reused for all points z which M is opened at so we collect into a vector.
                     mat.rowwise_packed_dot_product::<Challenge>(&offset_alpha_powers)
                         .collect::<Vec<_>>()
@@ -1734,5 +1795,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(quotient_ldes, expected);
+    }
+
+    /// The blocked row compression equals the plain sum `sum_j alpha^j * row[j]` for every block
+    /// size, also blocks that do not divide the degree (5 in blocks of 2 is 2 + 2 + 1, 16 in
+    /// blocks of 3 is 5 * 3 + 1): for degrees 4, 5 and 8, where it also equals
+    /// `rowwise_packed_dot_product` (the path those degrees take), and for degree 16 (KoalaBear,
+    /// `X^16 - 3`, patch 0010), which only it serves. Widths 1, one packed word minus and plus one
+    /// lane, one word, several words and an odd width cover the zero-padded last packed word
+    /// (with a SIMD packing, e.g. `-C target-cpu=native`); heights 1, 4 and 9.
+    #[test]
+    fn blocked_rowwise_dot_product_matches_the_plain_sum() {
+        use p3_koala_bear::KoalaBear;
+
+        fn check<B: Field, EF: ExtensionField<B>>(rng: &mut SmallRng)
+        where
+            StandardUniform: Distribution<B> + Distribution<EF>,
+        {
+            let lanes = <B as Field>::Packing::WIDTH;
+            let degree = <EF as BasedVectorSpace<B>>::DIMENSION;
+            let mut widths = vec![1, lanes - 1, lanes, lanes + 1, 3 * lanes + 2, 37];
+            widths.retain(|&w| w > 0);
+            widths.sort_unstable();
+            widths.dedup();
+            for height in [1, 4, 9] {
+                for &width in &widths {
+                    let mat = RowMajorMatrix::<B>::rand(rng, height, width);
+                    let alpha: EF = rng.random();
+                    let packed =
+                        EF::ExtensionPacking::packed_ext_powers_capped(alpha, width).collect_vec();
+                    let plain: Vec<EF> = mat
+                        .rows()
+                        .map(|row| row.zip(alpha.powers()).map(|(x, a)| a * x).sum())
+                        .collect();
+                    if degree <= COEFFWISE_DOT_PRODUCT_MAX {
+                        let upstream: Vec<EF> =
+                            mat.rowwise_packed_dot_product::<EF>(&packed).collect();
+                        assert_eq!(upstream, plain, "degree {degree}, width {width}");
+                    }
+                    for block in 1..=COEFFWISE_DOT_PRODUCT_MAX {
+                        assert_eq!(
+                            rowwise_packed_dot_product_blocked::<B, EF, _>(&mat, &packed, block),
+                            plain,
+                            "degree {degree}, height {height}, width {width}, block {block}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut rng = SmallRng::seed_from_u64(11);
+        check::<F, BinomialExtensionField<F, 4>>(&mut rng);
+        check::<F, BinomialExtensionField<F, 5>>(&mut rng);
+        check::<F, BinomialExtensionField<F, 8>>(&mut rng);
+        check::<KoalaBear, BinomialExtensionField<KoalaBear, 16>>(&mut rng);
     }
 }

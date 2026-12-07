@@ -243,14 +243,14 @@ impl Buckets {
 #[derive(Debug)]
 struct TxRequest {
     /// Transaction ids at the requested indexes not yet received.
-    pending: HashMap<u32, [u8; 32]>,
+    pending: HashMap<u32, Id>,
     /// Transactions received so far.
     got: Vec<(kd_core::types::Tx, kd_core::types::Witness)>,
     since: Instant,
 }
 
 impl TxRequest {
-    fn take_matching(&mut self, index: u32, txid: &[u8; 32]) -> bool {
+    fn take_matching(&mut self, index: u32, txid: &Id) -> bool {
         self.pending.remove(&index).as_ref() == Some(txid)
     }
 }
@@ -265,7 +265,7 @@ pub fn share_txs_pages(
     let mut pages = Vec::new();
     let mut cur = Vec::new();
     // Type byte, share id, count varint.
-    let base = 1 + 32 + 9;
+    let base = 1 + kd_core::field::ID_BYTES + 9;
     let mut size = base;
     for (i, tx, w) in txs {
         let n = 5 + tx.encode().len() + w.encode().len();
@@ -310,7 +310,7 @@ fn reload_seeds(books: &mut Books, seeds: &[PeerAddr], ready: [bool; 2]) {
 }
 
 /// Sync state with one peer: the ancestry walk and the shares requested.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Sync {
     /// Ids walked so far, newest first.
     walked: Vec<Id>,
@@ -323,6 +323,19 @@ struct Sync {
     base: Option<Id>,
     /// The `from` of the outstanding `GetShareChain`.
     from: Id,
+}
+
+impl Default for Sync {
+    fn default() -> Self {
+        Self {
+            walked: Vec::new(),
+            needs_chain: false,
+            chain_sent: None,
+            to_fetch: VecDeque::new(),
+            base: None,
+            from: [0; kd_core::field::ID_BYTES],
+        }
+    }
 }
 
 struct PeerConn {
@@ -2105,9 +2118,9 @@ mod tests {
         let now = Instant::now();
         let (out, mut rx) = mpsc::channel(4);
         let mut p = test_peer(out, now);
-        let dependency = [1; 32];
-        let parent = [2; 32];
-        let child = [3; 32];
+        let dependency = [1; 48];
+        let parent = [2; 48];
+        let child = [3; 48];
         p.sync = Some(Sync {
             to_fetch: VecDeque::from([parent, child]),
             ..Sync::default()
@@ -2122,7 +2135,7 @@ mod tests {
             Ok(PoolMessage::GetShares(vec![dependency, parent, child]))
         );
         assert_eq!(p.next_fetch, now + 3 * FETCH_PER_ID);
-        let next = [4; 32];
+        let next = [4; 48];
         p.need_share(next);
         p.requested.clear();
         p.checking.insert(parent);
@@ -2145,8 +2158,8 @@ mod tests {
     async fn busy_writer_retries_only_the_current_visible_tip() {
         let (out, mut rx) = mpsc::channel(1);
         let mut p = test_peer(out, Instant::now());
-        let old = [2; 32];
-        let current = [3; 32];
+        let old = [2; 48];
+        let current = [3; 48];
         assert!(p.enqueue(PoolMessage::Ping(1).encode()));
         assert_eq!(p.announce_tip(old, 24, 10), Some(false));
         assert!(p.tip_pending);
@@ -2177,8 +2190,8 @@ mod tests {
         let (out, mut rx) = mpsc::channel(1);
         let mut p = test_peer(out, now);
         assert!(p.enqueue(PoolMessage::Ping(1).encode()));
-        let parent = [2; 32];
-        let child = [3; 32];
+        let parent = [2; 48];
+        let child = [3; 48];
         p.need_share(parent);
         p.sync = Some(Sync {
             to_fetch: VecDeque::from([child]),
@@ -2197,7 +2210,7 @@ mod tests {
     fn tx(k: u8, proof_len: usize) -> (kd_core::types::Tx, kd_core::types::Witness) {
         use kd_core::types::{Output, Proof, Shape, Tx, Witness};
         let out = Output {
-            cm: [k & 0x3f; 40],
+            cm: [k & 0x3f; 52],
             tag: [1; 8],
             enc_v: [2; 8],
             kem_ct: None,
@@ -2207,7 +2220,7 @@ mod tests {
                 shape: Shape::TwoToTwo,
                 fee_tier: 0,
                 anchor: 0,
-                nullifiers: vec![[k & 0x3f; 32], [(k & 0x3f) ^ 1; 32]],
+                nullifiers: vec![[k & 0x3f; 36], [(k & 0x3f) ^ 1; 36]],
                 outputs: [out.clone(), out],
             },
             Witness {
@@ -2222,14 +2235,14 @@ mod tests {
     #[test]
     fn saved_share_transaction_binding_does_not_need_the_live_share() {
         let mut req = TxRequest {
-            pending: HashMap::from([(1, [1; 32]), (7, [7; 32])]),
+            pending: HashMap::from([(1, [1; 48]), (7, [7; 48])]),
             got: Vec::new(),
             since: Instant::now(),
         };
-        assert!(!req.take_matching(2, &[1; 32]));
-        assert!(req.take_matching(1, &[1; 32]));
-        assert!(!req.take_matching(1, &[1; 32]));
-        assert!(req.take_matching(7, &[7; 32]));
+        assert!(!req.take_matching(2, &[1; 48]));
+        assert!(req.take_matching(1, &[1; 48]));
+        assert!(!req.take_matching(1, &[1; 48]));
+        assert!(req.take_matching(7, &[7; 48]));
         assert!(req.pending.is_empty());
     }
 
@@ -2243,7 +2256,7 @@ mod tests {
                 (i * 3, t, w)
             })
             .collect();
-        let pages = share_txs_pages([7; 32], txs.clone(), 100_000);
+        let pages = share_txs_pages([7; 48], txs.clone(), 100_000);
         assert!(pages.len() >= 4, "{}", pages.len());
         let mut seen = Vec::new();
         for p in &pages {
@@ -2253,7 +2266,7 @@ mod tests {
             let PoolMessage::ShareTxs { share, txs } = p else {
                 panic!("not ShareTxs");
             };
-            assert_eq!(*share, [7; 32]);
+            assert_eq!(*share, [7; 48]);
             seen.extend(txs.iter().cloned());
         }
         assert_eq!(seen, txs);
@@ -2262,9 +2275,37 @@ mod tests {
             (0, tx(1, 200_000).0, tx(1, 200_000).1),
             (1, tx(2, 10).0, tx(2, 10).1),
         ];
-        let pages = share_txs_pages([7; 32], big, 100_000);
+        let pages = share_txs_pages([7; 48], big, 100_000);
         assert_eq!(pages.len(), 2);
-        assert!(share_txs_pages([7; 32], Vec::new(), 100_000).is_empty());
+        assert!(share_txs_pages([7; 48], Vec::new(), 100_000).is_empty());
+    }
+
+    /// The page budget counts the 48-byte share id: a page of several transactions never
+    /// encodes to more than `max`, also when the estimate lands exactly on the limit.
+    #[test]
+    fn share_txs_pages_never_exceed_the_limit() {
+        let txs: Vec<_> = (0..2u32)
+            .map(|i| {
+                let (t, w) = tx(u8::try_from(i).expect("u8"), 5_000);
+                (200 + i, t, w)
+            })
+            .collect();
+        let body: usize = txs
+            .iter()
+            .map(|(_, t, w)| t.encode().len() + w.encode().len())
+            .sum();
+        // Every limit around the size of both transactions in one page.
+        for max in body..body + 120 {
+            for p in share_txs_pages([7; 48], txs.clone(), max) {
+                let PoolMessage::ShareTxs { txs: page, .. } = &p else {
+                    panic!("not ShareTxs");
+                };
+                let len = p.encode().len();
+                assert!(page.len() == 1 || len <= max, "max {max}: {len}");
+            }
+        }
+        // Both share a page once there is room for them.
+        assert_eq!(share_txs_pages([7; 48], txs, body + 120).len(), 1);
     }
 
     /// Seeds enter the address book of their zone once each, while it has room (06 §6.12.6,

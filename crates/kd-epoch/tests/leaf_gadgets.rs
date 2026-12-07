@@ -28,11 +28,11 @@ use leaf_kit::{
 };
 use p3_field::PrimeCharacteristicRing;
 
-fn wide_bytes(w: &Wide) -> [u8; 40] {
+fn wide_bytes(w: &Wide) -> [u8; kd_core::field::WIDE_BYTES] {
     bytes_of(w).try_into().expect("40 bytes")
 }
 
-fn dig8_bytes(w: &Dig8) -> [u8; 32] {
+fn dig8_bytes(w: &Dig8) -> [u8; 36] {
     bytes_of(w).try_into().expect("32 bytes")
 }
 
@@ -209,7 +209,7 @@ fn note_append_matches_frontier() {
 // ---------------------------------------------------------------------------- nullifier tree
 
 fn nf(x: u32, top: u32) -> Dig8 {
-    let mut v = [F::ZERO; 8];
+    let mut v = [F::ZERO; 9];
     v[0] = F::from_u32(x);
     v[3] = F::from_u32(x ^ 0x55);
     v[7] = F::from_u32(top);
@@ -296,7 +296,7 @@ fn nullifier_insertion_matches_nullifier_tree() {
     );
     // The zero nullifier is never accepted.
     assert!(
-        insert_case(&nfs, &[F::ZERO; 8], Some(0), nfs.count(), false).is_err(),
+        insert_case(&nfs, &[F::ZERO; 9], Some(0), nfs.count(), false).is_err(),
         "zero nullifier"
     );
 }
@@ -311,7 +311,7 @@ fn queue_and_record_trees_match_native() {
     q.write(0, queue_digest(0, &[]));
     for h in 1..=70u64 {
         let cms: Vec<Wide> = (0..h % 4).map(|k| fake_cm(h, k)).collect();
-        let bytes: Vec<[u8; 40]> = cms.iter().map(wide_bytes).collect();
+        let bytes: Vec<[u8; kd_core::field::WIDE_BYTES]> = cms.iter().map(wide_bytes).collect();
         let want: Digest = elements_n(&kd_consensus::cbq::queue_digest(&c, h, &bytes)).expect("q");
         assert_eq!(queue_digest(h, &cms), want, "queue digest {h}");
         cq.commit(&c, h, bytes);
@@ -334,8 +334,8 @@ fn queue_and_record_trees_match_native() {
     let params = Params::mainnet();
     let rec = |h: u64| Record {
         height: h,
-        block_id: [u8::try_from(h % 200).expect("byte"); 32],
-        state_root: [3; 48],
+        block_id: [u8::try_from(h % 200).expect("byte"); 48],
+        state_root: [3; kd_core::field::PROOF_DIGEST_BYTES],
         f_min: u128::from(h) * 7 + 1,
         w_prime: h * 1000,
         fees: u128::from(h) << 70,
@@ -383,13 +383,13 @@ fn coinbase_commitment_matches_kd_core() {
         let vi = hn.input(&limbs(u128::from(v), 4));
         let mut x = hn.input(&limbs(u128::from(h0), 4));
         x.extend(hn.input(&[F::from_u32(k)]));
-        let rho = h_circuit(&mut hn.cb, DS_CBRHO, &x, 8).expect("rho");
-        let rcm = h_circuit(&mut hn.cb, DS_CBRCM, &x, 8).expect("rcm");
+        let rho = h_circuit(&mut hn.cb, DS_CBRHO, &x, kd_epoch::statement::DIG8).expect("rho");
+        let rcm = h_circuit(&mut hn.cb, DS_CBRCM, &x, kd_epoch::statement::DIG8).expect("rcm");
         let mut y = pdi;
         y.extend(vi);
         y.extend(rho);
         y.extend(rcm);
-        let cm = h_circuit(&mut hn.cb, DS_CM, &y, 10).expect("cm");
+        let cm = h_circuit(&mut hn.cb, DS_CM, &y, kd_epoch::statement::WIDE).expect("cm");
         hn.expect(&cm, &want);
         ok(hn.run());
     }
@@ -399,7 +399,7 @@ fn coinbase_commitment_matches_kd_core() {
 
 fn tx_of(n_in: usize, fc: [bool; 2]) -> Tx {
     let out = |f: bool| Output {
-        cm: [0; 40],
+        cm: [0; kd_core::field::WIDE_BYTES],
         tag: [1; 8],
         enc_v: [2; 8],
         kem_ct: f.then(|| Box::new([4u8; kd_core::types::KEM_CT_BYTES])),
@@ -412,7 +412,7 @@ fn tx_of(n_in: usize, fc: [bool; 2]) -> Tx {
         },
         fee_tier: 0,
         anchor: 0,
-        nullifiers: vec![[1; 32]; n_in],
+        nullifiers: vec![[1; 36]; n_in],
         outputs: [out(fc[0]), out(fc[1])],
     }
 }
@@ -538,6 +538,7 @@ fn hard_coded_constants_agree_with_devnet() {
     assert_eq!(d.fee_tiers, m.fee_tiers);
     assert_eq!(d.witness_max, m.witness_max);
     Consts::v1().check().expect("constants fit");
-    assert_eq!(plain_tx_len(2), 179);
-    assert_eq!(plain_tx_len(8), 371);
+    // 3 + 36·n_in + 136 bytes (D337; two 52-byte `cm`, D369).
+    assert_eq!(plain_tx_len(2), 211);
+    assert_eq!(plain_tx_len(8), 427);
 }

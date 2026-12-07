@@ -217,9 +217,9 @@ impl St {
         s12_circuit(cb, DS_STATE, &x)
     }
 
-    /// The 53 elements of `acc`.
+    /// The 55 elements of `acc`.
     pub fn acc(&self, cb: &mut Cb) -> Vec<ExprId> {
-        let mut v = Vec::with_capacity(53);
+        let mut v = Vec::with_capacity(crate::native::rho::ACC_LEN);
         v.extend_from_slice(&self.fees);
         v.extend_from_slice(&self.weight);
         v.extend_from_slice(&self.cb);

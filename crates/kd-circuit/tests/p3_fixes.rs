@@ -1,7 +1,9 @@
 //! Upstream Plonky3 fixes made after 0.9.0-rc.2 (assessment `p3-fixes`, 2026-11-16; review note
 //! `docs/reviews/plonky3-post-rc2-review.md`). Each test builds the project's own types
-//! (KoalaBear, quintic challenges, width-24 Merkle trees on the permutation `π` (Poseidon1,
-//! D191), the transaction PCS) and failed on the unpatched 0.9.0-rc.2 crates. None of the fixes
+//! (KoalaBear, width-24 Merkle trees on the permutation `π` (Poseidon1, D191); the epoch side
+//! with the V1 geometry of `kd_circuit::config` (quintic challenges), the transaction PCS with
+//! the consensus Q128 geometry of `kd_circuit::q128` since D350) and failed on the unpatched
+//! 0.9.0-rc.2 crates. None of the fixes
 //! is reachable with the consensus parameters (cap height 0, the provers' own chunk split,
 //! grinding of at most 20 bits, every matrix opened at `ζ`); the backported ones are defence in
 //! depth and change no transcript, proof byte or verifier key.
@@ -12,7 +14,7 @@
 //! | #2580 hiding quotient chunk count | `hiding_quotient_ldes_check_the_chunk_count` | backported, `vendor/patches/plonky3/0007` |
 //! | #2579 / #2580 grinding difficulty the field cannot sample | `fri_verifier_rejects_unsamplable_grinding_without_panicking` | backported, `vendor/patches/plonky3/0006` (PCS / FRI) and `0007` (out-of-domain grind) |
 //! | #2574 matrix opened at no point | `hiding_open_refuses_a_matrix_without_points` | backported, `vendor/patches/plonky3/0008` |
-//! | #2438 hiding PCS requires hiding MMCSs | none | not backported; the transaction PCS is built only from the salted `ValMmcs` (`config.rs`) |
+//! | #2438 hiding PCS requires hiding MMCSs | none | not backported; the transaction PCS is built only from the salted `q128::ValMmcs` (`q128.rs`) |
 //!
 //! `transaction_commitments_have_cap_height_zero` is the guard for #2471 on the transaction side
 //! (the epoch side is `kd-epoch/tests/merkle_cap.rs`); the compile-time assertions below the
@@ -20,12 +22,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use kd_circuit::StarkProver;
-use kd_circuit::config::{
-    Challenge, ChallengeMmcs, Challenger, DIGEST, Dft, MerkleCompress, MerkleHash, Pcs,
-    ProofParams, RANDOM_CODEWORDS, SALT_ELEMS, ValMmcs,
-};
+use kd_circuit::config::{Challenge, Challenger, DIGEST, Dft, MerkleCompress, MerkleHash};
 use kd_circuit::poseidon::F;
+use kd_circuit::q128::{self, ChallengeMmcs, Pcs, Q128Proof, RANDOM_CODEWORDS, ValMmcs};
+use kd_circuit::{ProofParams, StarkProver};
 use kd_crypto::poseidon::new_permutation as default_perm;
 use p3_challenger::{CanObserve, FieldChallenger};
 use p3_commit::{ExtensionMmcs, Mmcs, Pcs as PcsApi, PolynomialSpace, UnivariateStarkPcs};
@@ -37,6 +37,10 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::{MerkleTreeHidingMmcs, MerkleTreeMmcs};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
+
+/// The consensus (Q128) challenge field and challenger of the transaction PCS.
+type TxChallenge = q128::Challenge;
+type TxChallenger = q128::Challenger;
 
 /// The epoch circuit's (unsalted) Merkle commitment, `kd_epoch::config::NodeMmcs`.
 type PlainMmcs = MerkleTreeMmcs<
@@ -77,21 +81,22 @@ fn plain_pcs(batch_pow_bits: usize) -> PlainPcs {
     )
 }
 
-/// The hiding PCS of the 2-input transaction shape with the consensus parameters.
+/// The hiding PCS of the 2-input transaction shape with the consensus parameters (Q128, as
+/// `q128::config` builds it).
 fn tx_pcs() -> Pcs {
-    let params = ProofParams::V1;
-    let perm = default_perm();
+    let params = q128::PARAMS;
+    let hash = q128::MerkleHash::new(default_perm());
     let mut rng = StdRng::seed_from_u64(7);
     let val_mmcs = ValMmcs::new(
-        MerkleHash::new(perm.clone()),
-        MerkleCompress::new(perm),
+        hash.clone(),
+        q128::MerkleCompress::new(hash),
         params.cap_height,
         StdRng::from_rng(&mut rng),
     );
     Pcs::new(
         Dft::default(),
         val_mmcs.clone(),
-        params.fri(2, ChallengeMmcs::new(val_mmcs)),
+        params.fri_for(2, ChallengeMmcs::new(val_mmcs)),
         RANDOM_CODEWORDS,
         StdRng::from_rng(&mut rng),
     )
@@ -140,20 +145,24 @@ fn capped_commitment_binds_a_short_matrix() {
 #[test]
 fn hiding_quotient_ldes_check_the_chunk_count() {
     let pcs = tx_pcs();
-    // Four chunks of 512 rows (the hiding budget of 132 queries needs at least 274), one
-    // flattened extension element per row.
+    // Four chunks of 1024 rows (the hiding budget of 133 queries needs at least 330), one
+    // flattened extension element of degree 16 per row.
+    let ext = q128::EXT_DEGREE;
     let chunks = || {
-        TwoAdicMultiplicativeCoset::new(F::GENERATOR, 11)
-            .expect("a two-adic coset of 2^11 points")
+        TwoAdicMultiplicativeCoset::new(F::GENERATOR, 12)
+            .expect("a two-adic coset of 2^12 points")
             .split_domains(4)
             .into_iter()
-            .map(|domain| (domain, RowMajorMatrix::new(vec![F::ONE; 512 * 5], 5)))
+            .map(move |domain| (domain, RowMajorMatrix::new(vec![F::ONE; 1024 * ext], ext)))
     };
 
     // Two chunks declared for four evaluations: chunk 1 balances chunk 0 alone and chunks 2
     // and 3 keep unbalanced masks.
-    let fewer =
-        <Pcs as UnivariateStarkPcs<Challenge, Challenger>>::get_quotient_ldes(&pcs, chunks(), 2);
+    let fewer = <Pcs as UnivariateStarkPcs<TxChallenge, TxChallenger>>::get_quotient_ldes(
+        &pcs,
+        chunks(),
+        2,
+    );
     assert!(
         fewer.is_err(),
         "a chunk count below the evaluation count must be an error"
@@ -161,7 +170,7 @@ fn hiding_quotient_ldes_check_the_chunk_count() {
 
     // Eight chunks declared for four evaluations: chunk 7 has no evaluation.
     let more = catch_unwind(AssertUnwindSafe(|| {
-        <Pcs as UnivariateStarkPcs<Challenge, Challenger>>::get_quotient_ldes(&pcs, chunks(), 8)
+        <Pcs as UnivariateStarkPcs<TxChallenge, TxChallenger>>::get_quotient_ldes(&pcs, chunks(), 8)
     }));
     assert!(
         matches!(more, Ok(Err(_))),
@@ -242,16 +251,16 @@ fn hiding_open_refuses_a_matrix_without_points() {
     let pcs = tx_pcs();
     // A trace of 2048 rows on its zero-knowledge extended domain of 4096 points, as the
     // uni-STARK prover commits it.
-    let domain = <Pcs as PcsApi<Challenge, Challenger>>::natural_domain_for_degree(&pcs, 4096);
+    let domain = <Pcs as PcsApi<TxChallenge, TxChallenger>>::natural_domain_for_degree(&pcs, 4096);
     let (_commit, data) =
-        <Pcs as PcsApi<Challenge, Challenger>>::commit(&pcs, [(domain, column(4096, 2))])
+        <Pcs as PcsApi<TxChallenge, TxChallenger>>::commit(&pcs, [(domain, column(4096, 2))])
             .expect("commit");
 
-    let mut challenger = Challenger::new(default_perm());
+    let mut challenger = TxChallenger::new(default_perm());
     let result = catch_unwind(AssertUnwindSafe(|| {
-        <Pcs as PcsApi<Challenge, Challenger>>::open(
+        <Pcs as PcsApi<TxChallenge, TxChallenger>>::open(
             &pcs,
-            vec![(&data, vec![Vec::<Challenge>::new()]).into()],
+            vec![(&data, vec![Vec::<TxChallenge>::new()]).into()],
             &mut challenger,
         )
     }));
@@ -261,8 +270,9 @@ fn hiding_open_refuses_a_matrix_without_points() {
     );
 }
 
-/// The consensus transaction parameters use single-root Merkle commitments (upstream #2471 is
-/// not backported; see `capped_commitment_binds_a_short_matrix`).
+/// The consensus transaction parameters (Q128, D350) and the V1 baseline use single-root Merkle
+/// commitments (upstream #2471 is not backported; see `capped_commitment_binds_a_short_matrix`).
+const _: () = assert!(q128::PARAMS.cap_height == 0);
 const _: () = assert!(ProofParams::V1.cap_height == 0);
 
 /// Guard for the unbackported upstream #2471: every Merkle commitment of a transaction proof
@@ -270,21 +280,22 @@ const _: () = assert!(ProofParams::V1.cap_height == 0);
 /// height 0. The epoch side is `kd-epoch/tests/merkle_cap.rs`.
 #[test]
 fn transaction_commitments_have_cap_height_zero() {
+    assert_eq!(q128::PARAMS.cap_height, 0);
     assert_eq!(ProofParams::V1.cap_height, 0);
 
-    // The salted input MMCS and the FRI-layer MMCS exactly as `ProofParams::config` builds them.
-    let perm = default_perm();
+    // The salted input MMCS and the FRI-layer MMCS exactly as `q128::config` builds them.
+    let hash = q128::MerkleHash::new(default_perm());
     let val_mmcs = ValMmcs::new(
-        MerkleHash::new(perm.clone()),
-        MerkleCompress::new(perm),
-        ProofParams::V1.cap_height,
+        hash.clone(),
+        q128::MerkleCompress::new(hash),
+        q128::PARAMS.cap_height,
         StdRng::seed_from_u64(1),
     );
     assert_eq!(val_mmcs.cap_height(), 0);
     let (commit, _) = val_mmcs.commit_matrix(column(64, 2));
     assert_eq!(commit.num_roots(), 1);
     let challenge_mmcs = ChallengeMmcs::new(val_mmcs);
-    let layer = RowMajorMatrix::new(vec![Challenge::ONE; 64], 2);
+    let layer = RowMajorMatrix::new(vec![TxChallenge::ONE; 64], 2);
     let (commit, _) = challenge_mmcs.commit_matrix(layer);
     assert_eq!(commit.num_roots(), 1);
 
@@ -295,7 +306,7 @@ fn transaction_commitments_have_cap_height_zero() {
             .insecure_seeded(5)
             .prove_bytes(&t.statement, &t.witness)
             .expect("transaction proof");
-        let proof = kd_circuit::codec::decode(&bytes).expect("decode");
+        let proof: Q128Proof = kd_circuit::codec::decode_as(&bytes).expect("decode");
         let c = &proof.commitments;
         assert_eq!(c.trace.num_roots(), 1, "{n_in}-input trace commitment");
         assert_eq!(c.quotient_chunks.num_roots(), 1, "{n_in}-input quotient");
@@ -317,13 +328,14 @@ fn transaction_commitments_have_cap_height_zero() {
 type SaltedMmcs = MerkleTreeHidingMmcs<
     <F as Field>::Packing,
     <F as Field>::Packing,
-    MerkleHash,
-    MerkleCompress,
+    q128::MerkleHash,
+    q128::MerkleCompress,
     StdRng,
     2,
-    DIGEST,
-    SALT_ELEMS,
+    { q128::DIGEST },
+    { q128::SALT_ELEMS },
 >;
-type SaltedPcs = HidingFriPcs<F, Dft, SaltedMmcs, ExtensionMmcs<F, Challenge, SaltedMmcs>, StdRng>;
+type SaltedPcs =
+    HidingFriPcs<F, Dft, SaltedMmcs, ExtensionMmcs<F, TxChallenge, SaltedMmcs>, StdRng>;
 const _: fn(Pcs) -> SaltedPcs = |pcs| pcs;
-const _: () = assert!(SALT_ELEMS > 0);
+const _: () = assert!(q128::SALT_ELEMS > 0);

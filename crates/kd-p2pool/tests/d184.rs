@@ -14,8 +14,8 @@ use kd_p2pool::codec::{PoolMessage, PoolSizePolicy};
 use ruint::aliases::U256;
 use serde_json::json;
 
-fn pd(b: u8) -> [u8; 32] {
-    [b & 0x3f; 32]
+fn pd(b: u8) -> [u8; 52] {
+    [b & 0x3f; 52]
 }
 
 /// A raw overlay peer of `pool` (TLS, `krado-pool/1`, its `Hello`).
@@ -121,12 +121,12 @@ async fn share_txs_are_served_and_live_bodies_checked() {
     assert_eq!(held[0].0, 0);
     assert_eq!(held[0].1.0, tx);
     assert_eq!(held[0].1.1, w);
-    assert!(a.pool.share_txs(&[0xee; 32], &[0]).is_none());
+    assert!(a.pool.share_txs(&[0xee; 48], &[0]).is_none());
 
     // A raw peer of A.
     let mut raw = raw_peer(a_addr, a.pool.consensus_id()).await;
     let get =
-        |share: [u8; 32], indexes: Vec<u32>| PoolMessage::GetShareTxs { share, indexes }.encode();
+        |share: [u8; 48], indexes: Vec<u32>| PoolMessage::GetShareTxs { share, indexes }.encode();
     raw.write_frame(&get(id, vec![0, 5])).await.expect("send");
     match next_of(&mut raw, |m| {
         matches!(m, PoolMessage::ShareTxs { .. } | PoolMessage::NotFound(_))
@@ -140,7 +140,7 @@ async fn share_txs_are_served_and_live_bodies_checked() {
         other => panic!("expected ShareTxs, got {other:?}"),
     }
     // Unknown share, and a known share without held transactions at those indexes: NotFound.
-    for (share, idx) in [([0xee; 32], vec![0]), (id, vec![3])] {
+    for (share, idx) in [([0xee; 48], vec![0]), (id, vec![3])] {
         raw.write_frame(&get(share, idx)).await.expect("send");
         match next_of(&mut raw, |m| {
             matches!(m, PoolMessage::ShareTxs { .. } | PoolMessage::NotFound(_))

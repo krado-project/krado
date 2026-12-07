@@ -172,7 +172,7 @@ impl<N: NetNode> Manager<N> {
         let mut peers: Vec<(bool, PeerId)> = self
             .peers
             .iter()
-            .filter(|(id, p)| p.ready && !f.peer_busy(**id))
+            .filter(|(id, p)| p.ready && p.zone == super::Zone::Clearnet && !f.peer_busy(**id))
             .map(|(id, p)| (!p.services.contains(Services::ARCHIVE), *id))
             .collect();
         peers.sort_unstable();
@@ -335,20 +335,20 @@ mod tests {
     #[test]
     fn removed_tail_request_still_owns_its_reply_route() {
         let mut fetch = TailProofFetch::default();
-        let wanted = HashSet::from([[2; 32], [3; 32], [4; 32]]);
+        let wanted = HashSet::from([[2; 48], [3; 48], [4; 48]]);
         let now = Instant::now();
         for i in 1u8..=4 {
-            fetch.inflight.insert([i; 32], (u64::from(i), now));
+            fetch.inflight.insert([i; 48], (u64::from(i), now));
         }
         assert!(!fetch.room());
         fetch.retain_wanted(&wanted);
         assert!(fetch.room());
         assert!(!fetch.peer_busy(1));
-        assert!(fetch.expects(1, &[1; 32]));
-        assert!(!fetch.expects(7, &[1; 32]));
-        assert!(fetch.expects(2, &[2; 32]));
-        assert!(!fetch.begin_check(1, [1; 32], false));
-        assert!(!fetch.expects(1, &[1; 32]));
+        assert!(fetch.expects(1, &[1; 48]));
+        assert!(!fetch.expects(7, &[1; 48]));
+        assert!(fetch.expects(2, &[2; 48]));
+        assert!(!fetch.begin_check(1, [1; 48], false));
+        assert!(!fetch.expects(1, &[1; 48]));
     }
 
     #[test]
@@ -356,14 +356,14 @@ mod tests {
         let mut fetch = TailProofFetch::default();
         let now = Instant::now();
         for i in 1u8..=3 {
-            fetch.inflight.insert([i; 32], (u64::from(i), now));
+            fetch.inflight.insert([i; 48], (u64::from(i), now));
         }
-        assert!(!fetch.begin_cached_check([1; 32]));
-        assert!(fetch.begin_cached_check([4; 32]));
+        assert!(!fetch.begin_cached_check([1; 48]));
+        assert!(fetch.begin_cached_check([4; 48]));
         assert!(!fetch.room());
-        assert!(!fetch.begin_cached_check([5; 32]));
+        assert!(!fetch.begin_cached_check([5; 48]));
         assert!(!fetch.peer_busy(4));
-        fetch.checking.remove(&[4; 32]);
+        fetch.checking.remove(&[4; 48]);
         assert!(fetch.room());
     }
 
@@ -372,26 +372,26 @@ mod tests {
         let mut fetch = TailProofFetch::default();
         let now = Instant::now();
         for i in 1u8..=4 {
-            fetch.inflight.insert([i; 32], (u64::from(i), now));
+            fetch.inflight.insert([i; 48], (u64::from(i), now));
         }
         assert!(!fetch.room());
-        assert!(fetch.begin_check(1, [1; 32], true));
+        assert!(fetch.begin_check(1, [1; 48], true));
         assert!(fetch.peer_busy(1));
         assert!(!fetch.room(), "the retained reply still owns its slot");
 
-        let late = [5; 32];
+        let late = [5; 48];
         fetch.late.insert((5, late));
         assert!(!fetch.begin_check(5, late, true));
         assert!(!fetch.peer_busy(5));
         assert!(!fetch.expects(5, &late));
 
         // An empty regular reply releases its slot; that does not free peer 1's slot.
-        assert!(!fetch.begin_check(2, [2; 32], false));
+        assert!(!fetch.begin_check(2, [2; 48], false));
         assert!(fetch.room());
         fetch.late.insert((1, late));
         assert!(!fetch.begin_check(1, late, true));
         assert!(fetch.room());
-        let _ = fetch.checking.remove(&[1; 32]);
+        let _ = fetch.checking.remove(&[1; 48]);
         assert!(!fetch.peer_busy(1));
         fetch.late.insert((5, late));
         assert!(fetch.begin_check(5, late, true));

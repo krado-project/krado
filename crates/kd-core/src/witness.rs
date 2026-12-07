@@ -12,8 +12,7 @@ use crate::types::{Digest, Proof, WideDigest};
 /// redacted, `==` constant-time.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SpendInput {
-    /// Spending key `sk` (8 elements, canonical bytes); for an authorized input the
-    /// proof-authorization secret `nsk` (spec 02 §2.8).
+    /// Spending key `sk` (9 elements, canonical bytes).
     pub sk: Digest,
     /// Diversifier `d` (4 elements, canonical bytes).
     pub d: [u8; 16],
@@ -29,9 +28,6 @@ pub struct SpendInput {
     pub position: u64,
     /// Dummy input (value 0, Merkle check not enforced).
     pub dummy: bool,
-    /// Owner type 1 (authorized, spec 02 §2.8, D151): `ok` commits to the auth root of the
-    /// transaction's signature ([`TxWitnessData::auth`]) instead of `ak`.
-    pub authorized: bool,
 }
 
 impl ConstantTimeEq for SpendInput {
@@ -50,7 +46,6 @@ impl ConstantTimeEq for SpendInput {
             & paths
             & self.position.ct_eq(&other.position)
             & u8::from(self.dummy).ct_eq(&u8::from(other.dummy))
-            & u8::from(self.authorized).ct_eq(&u8::from(other.authorized))
     }
 }
 
@@ -68,7 +63,6 @@ impl std::fmt::Debug for SpendInput {
             .field("value", &self.value)
             .field("position", &self.position)
             .field("dummy", &self.dummy)
-            .field("authorized", &self.authorized)
             .finish_non_exhaustive()
     }
 }
@@ -76,8 +70,8 @@ impl std::fmt::Debug for SpendInput {
 /// One output of the transaction circuit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputNote {
-    /// Payment destination.
-    pub pd: Digest,
+    /// Payment destination (a wide digest, D338).
+    pub pd: WideDigest,
     /// Value.
     pub value: u64,
     /// `rcm`.
@@ -91,36 +85,30 @@ pub struct TxWitnessData {
     pub inputs: Vec<SpendInput>,
     /// The two outputs.
     pub outputs: [OutputNote; 2],
-    /// The authorization signature on `txid` for the signature slot (spec 04 §4.2, D153);
-    /// required iff an input is authorized. Without one the prover fills the slot with a dummy
-    /// signature from its own randomness (spec 04 §4.3).
-    pub auth: Option<kd_crypto::authsig::Signature>,
 }
 
 impl TxWitnessData {
     /// Basic shape checks (the circuit checks everything else).
     pub fn well_formed(&self) -> bool {
-        matches!(self.inputs.len(), 2 | 8)
-            && self.inputs.iter().all(|i| i.path.len() == DEPTH)
-            && (self.auth.is_some() || !self.inputs.iter().any(|i| i.authorized))
+        matches!(self.inputs.len(), 2 | 8) && self.inputs.iter().all(|i| i.path.len() == DEPTH)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::{DIGEST_BYTES, WIDE_BYTES};
 
     fn input(tag: u8) -> SpendInput {
         SpendInput {
-            sk: [tag; 32],
+            sk: [tag; DIGEST_BYTES],
             d: [tag; 16],
             value: 5,
-            rho: [1; 32],
-            rcm: [2; 32],
-            path: vec![[3; 40]; DEPTH],
+            rho: [1; DIGEST_BYTES],
+            rcm: [2; DIGEST_BYTES],
+            path: vec![[3; WIDE_BYTES]; DEPTH],
             position: 9,
             dummy: false,
-            authorized: false,
         }
     }
 
@@ -135,8 +123,8 @@ mod tests {
         assert!(!format!("{a:?}").contains("7,"));
         let mut z = a.clone();
         z.zeroize();
-        assert_eq!(z.sk, [0u8; 32]);
-        assert_eq!(z.rcm, [0u8; 32]);
+        assert_eq!(z.sk, [0u8; DIGEST_BYTES]);
+        assert_eq!(z.rcm, [0u8; DIGEST_BYTES]);
         assert!(z.path.is_empty());
     }
 }

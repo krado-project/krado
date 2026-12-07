@@ -136,19 +136,16 @@ pub const fn poseidon_d1_compact_preprocessed_header_cols(rate_ext: usize) -> us
     rate_ext + 2 + rate_ext + rate_ext
 }
 
-/// Number of leading capacity lanes a compact D=1 sponge chain-start row may take from the
-/// witness bus (krado patch 0007).
+/// Number of capacity lanes a compact D=1 sponge chain-start row may take from the witness bus
+/// (krado patches 0007, 0018, 0019).
 ///
-/// Non-zero only for the width-24 / rate-12 shape: 8 lanes, so that one row can bind 20 witness
-/// lanes (`state[0..20]`), the input `a ‖ b ‖ 0^4` of the two-to-one compression `H2` of two
-/// 10-element digests. The other capacity lanes (`state[20..24]`) stay zero-pinned on every sponge
-/// chain start. The row layout is unchanged: the compact layout has `width_ext` input index
-/// columns of which upstream reads only the first `rate_ext`; a capacity-fed row puts the witness
-/// indices of its capacity lanes into the next `lanes` index columns and sets the index column of
-/// lane `rate_ext + lanes` ([`poseidon_d1_compact_capacity_fed_lane`]) to one as the
-/// `capacity_fed_sponge` flag. Rows that feed no capacity keep these columns zero, so existing
-/// relations have the same preprocessed trace. Every other compact shape (the upstream
-/// width-16 / rate-8 one) is unaffected.
+/// Non-zero only for the width-24 / rate-12 shape: all 12 capacity lanes (krado patch 0019,
+/// PQ128 BHT D371/D376), so that one row binds all 24 input lanes, the input of the truncated
+/// feed-forward compression `f(x) = first13(π(x) + x)` (MD2 tree nodes and the one-call
+/// nullifier leaf). A capacity-fed row puts the witness indices of its capacity lanes into the
+/// capacity index columns and sets the `capacity_fed_sponge` flag
+/// ([`poseidon_d1_compact_capacity_fed_col`]); rows that feed no capacity keep them zero.
+/// Every other compact shape (the upstream width-16 / rate-8 one) is unaffected.
 #[inline]
 pub const fn poseidon_d1_compact_capacity_input_lanes(
     poseidon_d: usize,
@@ -156,22 +153,52 @@ pub const fn poseidon_d1_compact_capacity_input_lanes(
     rate_ext: usize,
 ) -> usize {
     if poseidon_d == 1 && width_ext == 24 && rate_ext == 12 {
-        8
+        width_ext - rate_ext
     } else {
         0
     }
 }
 
-/// Input lane whose (otherwise unused) index column holds the `capacity_fed_sponge` flag of a
-/// compact D=1 row with capacity inputs (krado patch 0007); see
-/// [`poseidon_d1_compact_capacity_input_lanes`]. Only meaningful when that is non-zero.
+/// Number of output lanes a compact D=1 row can expose on the witness bus (krado patch 0019):
+/// `rate_ext + 1` on the width-24 / rate-12 shape (13 lanes, the 13-element output of `f`; lane
+/// 12 is a capacity lane of the table), `rate_ext` on every other shape.
 #[inline]
-pub const fn poseidon_d1_compact_capacity_fed_lane(
+pub const fn poseidon_d1_compact_output_lanes(
     poseidon_d: usize,
     width_ext: usize,
     rate_ext: usize,
 ) -> usize {
-    rate_ext + poseidon_d1_compact_capacity_input_lanes(poseidon_d, width_ext, rate_ext)
+    if poseidon_d == 1 && width_ext == 24 && rate_ext == 12 {
+        rate_ext + 1
+    } else {
+        rate_ext
+    }
+}
+
+/// First of the 4 tail columns (`mmcs_bit_idx`, Merkle `capacity_fed`, `new_start`,
+/// `merkle_path`) of a compact D=1 row: header, `width_ext` input index columns, then per output
+/// lane an index and a CTL column.
+#[inline]
+pub const fn poseidon_d1_compact_tail_col(
+    poseidon_d: usize,
+    width_ext: usize,
+    rate_ext: usize,
+) -> usize {
+    poseidon_d1_compact_preprocessed_header_cols(rate_ext)
+        + width_ext
+        + 2 * poseidon_d1_compact_output_lanes(poseidon_d, width_ext, rate_ext)
+}
+
+/// Column of the `capacity_fed_sponge` flag of a compact D=1 shape with capacity inputs (krado
+/// patch 0019: its own column after the tail; patch 0007 kept it in an unused index column).
+/// Only meaningful when [`poseidon_d1_compact_capacity_input_lanes`] is non-zero.
+#[inline]
+pub const fn poseidon_d1_compact_capacity_fed_col(
+    poseidon_d: usize,
+    width_ext: usize,
+    rate_ext: usize,
+) -> usize {
+    poseidon_d1_compact_tail_col(poseidon_d, width_ext, rate_ext) + 4
 }
 
 /// Preprocessed row width for a Poseidon circuit AIR with the given const parameters.
@@ -183,8 +210,14 @@ pub const fn poseidon_preprocessed_row_width_for_air(
 ) -> usize {
     if poseidon_uses_compact_d1_preprocessed(poseidon_d, width_ext, rate_ext) {
         // Compact D=1: per-rate-limb in_ctl + length tag + cap_chain + input idx + output idx +
-        // per-limb out_ctl (out_ctl stays per limb for prover multiplicity pass).
-        poseidon_d1_compact_preprocessed_header_cols(rate_ext) + width_ext + rate_ext + rate_ext + 4
+        // per-limb out_ctl (out_ctl stays per limb for prover multiplicity pass) + 4 tail
+        // columns (+ the capacity-fed flag on shapes with capacity inputs, patch 0019).
+        let flag = if poseidon_d1_compact_capacity_input_lanes(poseidon_d, width_ext, rate_ext) > 0 {
+            1
+        } else {
+            0
+        };
+        poseidon_d1_compact_tail_col(poseidon_d, width_ext, rate_ext) + 4 + flag
     } else {
         poseidon_preprocessed_row_width(width_ext, rate_ext)
     }
@@ -360,14 +393,17 @@ mod tests {
 
     #[test]
     fn capacity_inputs_only_on_the_width_24_shape() {
-        assert_eq!(poseidon_d1_compact_capacity_input_lanes(1, 24, 12), 8);
-        assert_eq!(poseidon_d1_compact_capacity_fed_lane(1, 24, 12), 20);
+        assert_eq!(poseidon_d1_compact_capacity_input_lanes(1, 24, 12), 12);
+        assert_eq!(poseidon_d1_compact_output_lanes(1, 24, 12), 13);
+        assert_eq!(poseidon_d1_compact_tail_col(1, 24, 12), 38 + 24 + 13 + 13);
+        assert_eq!(poseidon_d1_compact_capacity_fed_col(1, 24, 12), 38 + 24 + 26 + 4);
         assert_eq!(poseidon_d1_compact_capacity_input_lanes(1, 16, 8), 0);
+        assert_eq!(poseidon_d1_compact_output_lanes(1, 16, 8), 8);
         assert_eq!(poseidon_d1_compact_capacity_input_lanes(4, 24, 12), 0);
-        // The flag lane is a capacity lane without an input, inside the index block.
-        const { assert!(poseidon_d1_compact_capacity_fed_lane(1, 24, 12) < 24) };
-        // The layout itself is unchanged.
-        assert_eq!(poseidon_preprocessed_row_width_for_air(1, 24, 12), 38 + 24 + 12 + 12 + 4);
+        // Patch 0019: the width-24 row grows by 3 columns (13th output index and CTL, flag).
+        assert_eq!(poseidon_preprocessed_row_width_for_air(1, 24, 12), 93);
+        // The upstream width-16 row is unchanged.
+        assert_eq!(poseidon_preprocessed_row_width_for_air(1, 16, 8), 26 + 16 + 8 + 8 + 4);
     }
 
     #[test]

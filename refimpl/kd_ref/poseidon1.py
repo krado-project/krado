@@ -16,13 +16,15 @@ import os
 
 P = 2130706433  # KoalaBear, 2^31 - 2^24 + 1
 WIDTH = 24
-RATE = 12
-CAPACITY = 12
+RATE = 11  # D368
+CAPACITY = 13
 MAX_INPUT_LEN = 1 << 24  # len(x) < 2^24 (spec 01 §1.2)
-DIGEST = 8
-WIDE = 10
-PROOF_DIGEST = 12  # Sponge12 output (spec 01 §1.1 "proof digest")
-SPONGE12_RATE = 12
+DIGEST = 9  # D337
+WIDE = 13  # D337, D369; also ok and pd (D338)
+PROOF_DIGEST = 13  # D370
+SPONGE12_RATE = 12  # V1 benchmark hash only
+SPONGE12_OUT = 12
+NODE_SPLIT = WIDTH - WIDE  # 11
 FULL_ROUNDS = 8
 PARTIAL_ROUNDS = 23
 HALF_FULL = FULL_ROUNDS // 2
@@ -40,6 +42,8 @@ DS_CBRCM = 9
 DS_STMT = 16
 DS_STMTROOT = 17
 DS_STMTNODE = 18
+DS_NFLEAF = 20  # element of the f input of a nullifier-tree leaf (D69, D371)
+DS_NODE = 33  # element 15 of the second f block of the MD2 node (D371)
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CONSTANTS_PATH = os.path.join(
@@ -199,23 +203,51 @@ def self_test():
 # ---------------------------------------------------------------- hashes
 
 def sponge(ds, xs, out_len):
-    """H(ds, x[]) = first_w(Sponge12([ds, len(x)] || x)), w in {8, 10, 12} (spec 01 §1.2)."""
-    if out_len not in (DIGEST, WIDE, PROOF_DIGEST):
-        raise ValueError("out_len must be 8, 10 or 12")
+    """H(ds, x[]) = Sponge11_w([ds, len(x)] || x), w in {9, 13} (spec 01 §1.2, D368).
+
+    Rate 11, capacity 13, overwrite absorption, no padding, zero initial state; output
+    state[0..w] for w <= 11, for w = 13 state[0..11] then one more permutation and its
+    first two elements (the squeeze).
+    """
+    if out_len not in (DIGEST, WIDE):
+        raise ValueError("out_len must be 9 or 13")
     check_felt(ds)
     xs = [check_felt(v) for v in xs]
     if len(xs) >= MAX_INPUT_LEN:
         raise ValueError("input too long")
-    return sponge12([ds, len(xs)] + xs)[:out_len]
+    e = [ds, len(xs)] + xs
+    state = [0] * WIDTH
+    for k in range(0, len(e), RATE):
+        for i, v in enumerate(e[k:k + RATE]):
+            state[i] = v
+        state = permute(state)
+    if out_len <= RATE:
+        return state[:out_len]
+    return state[:RATE] + permute(state)[:out_len - RATE]
+
+
+def compress(x):
+    """f(x) = first13(pi(x) + x) on 24 elements (spec 01 §1.2, D371)."""
+    if len(x) != WIDTH:
+        raise ValueError("f input must be 24 elements")
+    x = [check_felt(v) for v in x]
+    out = permute(x)
+    return [(out[i] + x[i]) % P for i in range(WIDE)]
 
 
 def h2(a, b):
-    """H2(a, b) = first10(pi(a || b || 0^4) + (a || b || 0^4)) for wide digests a, b."""
+    """MD2 tree node (D371, [RISK]): f(f(a || b[0..11]) || b[11..13] || [DS_NODE] || 0^8)."""
     if len(a) != WIDE or len(b) != WIDE:
-        raise ValueError("H2 inputs must be wide digests")
-    inp = [check_felt(v) for v in a] + [check_felt(v) for v in b] + [0] * 4
-    out = permute(inp)
-    return [(out[i] + inp[i]) % P for i in range(WIDE)]
+        raise ValueError("node inputs must be wide digests")
+    h1 = compress(list(a) + list(b[:NODE_SPLIT]))
+    return compress(h1 + list(b[NODE_SPLIT:]) + [DS_NODE] + [0] * 8)
+
+
+def nf_leaf(v, u):
+    """Nullifier-tree leaf f(v || [DS_NFLEAF] || u || 0^5) (spec 05 §5.3, D371)."""
+    if len(v) != DIGEST or len(u) != DIGEST:
+        raise ValueError("nf_leaf inputs must be digests")
+    return compress(list(v) + [DS_NFLEAF] + list(u) + [0] * 5)
 
 
 def sponge12(xs):
@@ -232,7 +264,7 @@ def sponge12(xs):
         for i, v in enumerate(chunk):
             state[i] = v
         state = permute(state)
-    return state[:PROOF_DIGEST]
+    return state[:SPONGE12_OUT]
 
 
 # ---------------------------------------------------------------- byte forms

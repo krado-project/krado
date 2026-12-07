@@ -215,7 +215,7 @@ impl LiveChain {
         if !tip.main
             || !genesis.main
             || genesis.height != 0
-            || genesis.parent != [0; 32]
+            || genesis.parent != [0; kd_core::field::ID_BYTES]
             || genesis.sequence != 0
             || genesis.invalid
             || genesis.refused
@@ -802,7 +802,7 @@ impl LiveChain {
         while selected.len() < budget {
             let candidate = simulation
                 .leaves
-                .range(..(cutoff, [0; 32]))
+                .range(..(cutoff, [0; kd_core::field::ID_BYTES]))
                 .find_map(|(_, id)| {
                     let n = simulation.nodes.get(id)?;
                     (!n.main

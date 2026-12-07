@@ -33,7 +33,7 @@ pub mod proofs;
 pub mod prover;
 pub mod records;
 pub mod scan;
-pub mod signer;
+pub mod summary;
 pub mod userdata;
 pub mod wallet;
 
@@ -41,17 +41,17 @@ pub use error::{Result, WalletError};
 pub use node::{ChainBlock, NodeClient, NodeStatus, RpcNode};
 #[cfg(feature = "mock-prover")]
 pub use prover::{MockProver, MockVerifier};
-pub use wallet::{Balance, TIER_AUTO, Transfer, TransferRequest, Wallet, WalletConfig};
+pub use wallet::{
+    Balance, MAX_AUTO_SCAN_THREADS, TIER_AUTO, Transfer, TransferRequest, Wallet, WalletConfig,
+};
 
 /// Channel look-ahead window `W` (07 §7.1).
 pub const CHANNEL_WINDOW: u32 = 20;
 /// Payer gap limit: never use `n ≥ highest confirmed n + W/2` (07 §7.3).
 pub const COUNTER_GAP: u32 = CHANNEL_WINDOW / 2;
-/// Channel counter bound (07 §7.3, D190): a wallet never builds a payment output, nor an
-/// authorized account's change, with a channel counter `n ≥ 2^20`, and a signer refuses one
-/// (07 §7.14). A deep scan
-/// ([`deepscan`]) searches every counter below it, so no payment a signer approved can lie
-/// beyond the reach of a recipient's scan. Not consensus: a payer that ignores it only hides its
+/// Channel counter bound (07 §7.3, D190): a wallet never builds a payment output with a channel
+/// counter `n ≥ 2^20`. A deep scan ([`deepscan`]) searches every counter below it, so no payment
+/// can lie beyond the reach of a recipient's scan. Not consensus: a payer that ignores it only hides its
 /// own payment from the payee.
 pub const MAX_CHANNEL_COUNTER: u32 = 1 << 20;
 /// Look-ahead window of the self (change) channel, `W_self` (07 §7.1): the wallet is payer and

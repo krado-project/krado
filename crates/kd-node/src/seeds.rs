@@ -66,15 +66,14 @@ pub fn parse(s: &str) -> Result<PeerAddr, String> {
 pub struct Reach {
     /// A Tor proxy is configured (onion seeds usable).
     pub tor: bool,
-    /// `--tx-proxy-only`: no clearnet seeds at all.
-    pub tx_proxy_only: bool,
     /// Accept non-routable IP addresses (devnet).
     pub allow_private: bool,
 }
 
 /// The seeds of `list` the node may use: invalid entries, non-routable IP addresses (except
-/// with `allow_private`), onion seeds without a Tor proxy and, with `tx_proxy_only`, every
-/// clearnet seed are left out.
+/// with `allow_private`) and onion seeds without a Tor proxy are left out. Clearnet seeds stay
+/// with `--tx-proxy-only`: the clearnet zone alone carries blocks (D380), and such a node's
+/// own transactions never reach clearnet anyway (06 §6.3).
 pub fn select(list: &[&str], reach: Reach) -> Vec<PeerAddr> {
     list.iter()
         .filter_map(|s| match parse(s) {
@@ -86,9 +85,7 @@ pub fn select(list: &[&str], reach: Reach) -> Vec<PeerAddr> {
         })
         .filter(|a| match a {
             PeerAddr::Anon(_) => reach.tor,
-            ip => {
-                !reach.tx_proxy_only && (reach.allow_private || crate::net::addrbook::routable(ip))
-            }
+            ip => reach.allow_private || crate::net::addrbook::routable(ip),
         })
         .collect()
 }
@@ -139,7 +136,6 @@ mod tests {
     fn empty_list_selects_nothing() {
         let all = Reach {
             tor: true,
-            tx_proxy_only: false,
             allow_private: true,
         };
         assert!(select(&[], all).is_empty());
@@ -172,12 +168,5 @@ mod tests {
             ..Reach::default()
         };
         assert_eq!(names(r), ["8.8.8.8:28480", ONION]);
-        // --tx-proxy-only: never a clearnet seed (not even through a Tor exit).
-        let r = Reach {
-            tor: true,
-            tx_proxy_only: true,
-            allow_private: true,
-        };
-        assert_eq!(names(r), [ONION]);
     }
 }

@@ -90,17 +90,18 @@ impl PoolType {
 
     /// Largest payload of this type (type byte included).
     pub const fn max_len(self) -> u32 {
+        const ID: u64 = kd_core::field::ID_BYTES as u64;
         let body: u64 = match self {
             Self::Ping => return BaseType::Ping.max_len(),
             Self::Pong => return BaseType::Pong.max_len(),
             Self::GetPeers => return BaseType::GetPeers.max_len(),
             Self::Peers => return BaseType::Peers.max_len(),
-            Self::PoolTip => 32 + 10 + 19,
+            Self::PoolTip => ID + 10 + 19,
             Self::Share => 1 + MAX_SHARE_BYTES as u64,
-            Self::GetShares | Self::NotFound => 1 + MAX_GET_SHARES as u64 * 32,
-            Self::GetShareChain => 32 + 2,
-            Self::ShareChain => 2 + MAX_CHAIN_IDS as u64 * 32,
-            Self::GetShareTxs => 32 + 1 + MAX_SHARE_TXS as u64 * 2,
+            Self::GetShares | Self::NotFound => 1 + MAX_GET_SHARES as u64 * ID,
+            Self::GetShareChain => ID + 2,
+            Self::ShareChain => 2 + MAX_CHAIN_IDS as u64 * ID,
+            Self::GetShareTxs => ID + 1 + MAX_SHARE_TXS as u64 * 2,
             Self::ShareTxs => return MAX_FRAME_LEN,
         };
         let total = 1 + body;
@@ -231,7 +232,7 @@ fn read_ids(
     max: usize,
 ) -> wire::Result<Vec<Id>> {
     let n = read_count(r, what, min, max)?;
-    if r.remaining() < n * 32 {
+    if r.remaining() < n * kd_core::field::ID_BYTES {
         return Err(wire::DecodeError::Eof);
     }
     (0..n).map(|_| r.array()).collect()
@@ -428,24 +429,24 @@ mod tests {
                 port: 7,
             }]),
             PoolMessage::PoolTip {
-                tip: [1; 32],
+                tip: [1; 48],
                 side_height: 99,
                 cum_difficulty: u128::MAX,
             },
-            PoolMessage::GetShares(vec![[2; 32]; 16]),
-            PoolMessage::NotFound(vec![[3; 32]]),
+            PoolMessage::GetShares(vec![[2; 48]; 16]),
+            PoolMessage::NotFound(vec![[3; 48]]),
             PoolMessage::ShareChain(vec![]),
-            PoolMessage::ShareChain(vec![[4; 32]; 512]),
+            PoolMessage::ShareChain(vec![[4; 48]; 512]),
             PoolMessage::GetShareChain {
-                from: [5; 32],
+                from: [5; 48],
                 max: 512,
             },
             PoolMessage::GetShareTxs {
-                share: [6; 32],
+                share: [6; 48],
                 indexes: vec![0, 3, 6143],
             },
             PoolMessage::ShareTxs {
-                share: [6; 32],
+                share: [6; 48],
                 txs: vec![],
             },
         ];
@@ -466,27 +467,27 @@ mod tests {
     fn bounds_are_enforced() {
         let bad = [
             PoolMessage::GetShares(vec![]),
-            PoolMessage::GetShares(vec![[0; 32]; 17]),
+            PoolMessage::GetShares(vec![[0; 48]; 17]),
             PoolMessage::NotFound(vec![]),
-            PoolMessage::ShareChain(vec![[0; 32]; 513]),
+            PoolMessage::ShareChain(vec![[0; 48]; 513]),
             PoolMessage::GetShareChain {
-                from: [0; 32],
+                from: [0; 48],
                 max: 0,
             },
             PoolMessage::GetShareChain {
-                from: [0; 32],
+                from: [0; 48],
                 max: 513,
             },
             PoolMessage::GetShareTxs {
-                share: [0; 32],
+                share: [0; 48],
                 indexes: vec![],
             },
             PoolMessage::GetShareTxs {
-                share: [0; 32],
+                share: [0; 48],
                 indexes: vec![2, 1],
             },
             PoolMessage::GetShareTxs {
-                share: [0; 32],
+                share: [0; 48],
                 indexes: vec![6144],
             },
         ];

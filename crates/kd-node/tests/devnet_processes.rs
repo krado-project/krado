@@ -45,7 +45,9 @@ const PASSWORD: &str = "devnet test password";
 /// Height the chain must reach before the wallets spend (coinbase maturity 60 plus the
 /// anchor depth and a margin).
 const START_HEIGHT: u64 = 80;
-const BURN_PD: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// The all-zero wide digest (52 bytes, D369) as `--miner-pd`.
+const BURN_PD: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+const _: () = assert!(BURN_PD.len() == 2 * kd_core::field::WIDE_BYTES);
 
 fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name)
@@ -494,7 +496,7 @@ fn devnet_of_processes_with_wallets() {
         .as_str()
         .expect("pd")
         .to_owned();
-    assert_eq!(pd_a.len(), 64);
+    assert_eq!(pd_a.len(), 2 * kd_core::field::WIDE_BYTES);
 
     // Each node binds port 0; the next one is configured with the ports read back (T10).
     d.start_node(n1, Some(&pd_a), delay);

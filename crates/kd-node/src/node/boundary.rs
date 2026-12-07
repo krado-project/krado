@@ -99,23 +99,23 @@ impl Record {
         let n_f = r.varint_max("frontier", 32).ok()?;
         let mut frontier = Vec::new();
         for _ in 0..n_f {
-            frontier.push(r.canonical::<40>().ok()?);
+            frontier.push(r.canonical::<52>().ok()?);
         }
-        let mut stale = [[0u8; 48]; STALE];
+        let mut stale = [[0u8; 52]; STALE];
         for q in &mut stale {
-            *q = r.canonical::<48>().ok()?;
+            *q = r.canonical::<52>().ok()?;
         }
         let mut lists: [Vec<WideDigest>; LISTS] = core::array::from_fn(|_| Vec::new());
         for list in &mut lists {
             let n = r.varint_max("queue list", 1024).ok()?;
             for _ in 0..n {
-                list.push(r.canonical::<40>().ok()?);
+                list.push(r.canonical::<52>().ok()?);
             }
         }
         let n = r.varint_max("chunk roots", 1 << 24).ok()?;
         let mut chunk_roots = Vec::new();
         for _ in 0..n {
-            chunk_roots.push(r.canonical::<40>().ok()?);
+            chunk_roots.push(r.canonical::<52>().ok()?);
         }
         let n = r.varint_max("leaf counts", 1 << 40).ok()?;
         let mut leaf_counts = Vec::new();
@@ -383,7 +383,9 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         }
         let claim = *self.claim_heights.get(&epoch)?;
         let (block, bytes) = self.store.read().ok()?.epoch_proof(epoch).ok()??;
-        if self.main_id_at(claim).ok().flatten() != Some(block) && block != [0; 32] {
+        if self.main_id_at(claim).ok().flatten() != Some(block)
+            && block != [0; kd_core::field::ID_BYTES]
+        {
             return None;
         }
         let e = EpochProof::decode(&bytes).ok()?;

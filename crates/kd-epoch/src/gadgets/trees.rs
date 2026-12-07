@@ -1,9 +1,9 @@
 //! Merkle trees of the state (05 §5.3) and of the header records (04 §4.5.1) in-circuit:
 //!
-//! * the note tree (depth 32, `H2` nodes, empty leaf `0^10`): append at `note_count`;
-//! * the nullifier tree (depth 40, `H2` nodes, leaves `H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])`):
+//! * the note tree (depth 32, MD2 `node`s, empty leaf `0^13`): append at `note_count`;
+//! * the nullifier tree (depth 40, MD2 `node`s, leaves `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)`, D371):
 //!   insertion with the low-leaf non-membership proof;
-//! * the coinbase-queue tree (depth 6, nodes `S12(DS_CBQNODE, l ‖ r)`, empty slot `0^12`);
+//! * the coinbase-queue tree (depth 6, nodes `S12(DS_CBQNODE, l ‖ r)`, empty slot `0^13`);
 //! * the header-record tree `P_E` (depth 10, leaves `S12(DS_PREC, rec)`, nodes
 //!   `S12(DS_PRECNODE, l ‖ r)`).
 //!
@@ -11,7 +11,7 @@
 //! right child). Every check is conditional on an activity flag (`flag · (x − y) = 0`); the
 //! gadgets compute unconditionally.
 
-use kd_crypto::poseidon::{DS_CBQNODE, DS_NFLEAF, DS_PREC, DS_PRECNODE};
+use kd_crypto::poseidon::{DS_CBQNODE, DS_PREC, DS_PRECNODE};
 use p3_circuit::{CircuitBuilderError, ExprId};
 use p3_field::PrimeCharacteristicRing;
 
@@ -32,7 +32,7 @@ pub const CBQ_DEPTH: usize = 6;
 /// Depth of the header-record tree `P_E`.
 pub const PE_DEPTH: usize = 10;
 /// Elements of a header record.
-pub const REC_LEN: usize = 72;
+pub const REC_LEN: usize = crate::native::records::REC_LEN;
 const _: () = assert!(1 << CBQ_DEPTH == kd_consensus::cbq::CBQ_SLOTS);
 const _: () = assert!(1 << PE_DEPTH == kd_consensus::params::REC_SLOTS);
 
@@ -81,7 +81,7 @@ where
     Ok(cur)
 }
 
-/// `H2` node.
+/// MD2 tree node (`node(l, r)`, D371).
 pub fn h2_node(cb: &mut Cb, l: &[ExprId], r: &[ExprId]) -> Res<Vec<ExprId>> {
     h2_circuit(cb, l, r)
 }
@@ -102,15 +102,9 @@ pub fn note_root(
     path_root(cb, leaf, sib, bits, h2_node)
 }
 
-/// Nullifier-tree leaf `H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])`.
+/// Nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (one `f` row, D371).
 pub fn nf_leaf(cb: &mut Cb, v: &[ExprId], u: &[ExprId]) -> Res<Vec<ExprId>> {
-    let ds = cb.define_const(Challenge::from_u32(DS_NFLEAF));
-    let zero = cb.define_const(Challenge::ZERO);
-    let mut a = v.to_vec();
-    a.extend([ds, zero]);
-    let mut b = u.to_vec();
-    b.extend([zero, zero]);
-    h2_circuit(cb, &a, &b)
+    super::hash::nf_leaf_circuit(cb, v, u)
 }
 
 /// Append of `cm` to the note tree at slot `note_count` under `flag`: the slot is empty in

@@ -277,6 +277,12 @@ impl NpoPreprocessor<KoalaBear> for RecomposePreprocessor {
         {
             return recompose_preprocess_impl::<F, _, 5>(prep, split);
         }
+        // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
+        if let Some(prep) =
+            preprocessed.downcast_mut::<PreprocessedColumns<BinomialExtensionField<F, 16>, 16>>()
+        {
+            return recompose_preprocess_impl::<F, _, 16>(prep, split);
+        }
         if let Some(prep) = preprocessed.downcast_mut::<PreprocessedColumns<F, 1>>() {
             return recompose_preprocess_impl::<F, _, 1>(prep, split);
         }

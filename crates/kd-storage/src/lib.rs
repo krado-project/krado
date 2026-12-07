@@ -88,8 +88,18 @@ from_redb!(
 /// Result alias.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-/// 32-byte identifier (block id, txid, nullifier).
-pub type Id = [u8; 32];
+/// 48-byte chain identifier (block id, txid; SHA3-384, D340).
+pub type Id = [u8; ID_BYTES];
+/// Bytes of an [`Id`].
+pub const ID_BYTES: usize = 48;
+/// Bytes of a nullifier (a digest, 9 field elements, D337).
+pub const NF_BYTES: usize = 36;
+/// Bytes of an encoded nullifier-tree leaf `value ‖ next` (72 B).
+pub const NF_LEAF_BYTES: usize = 2 * NF_BYTES;
+/// Bytes of an encoded `σ_h` (47 field elements, 06 §6.7). Equals
+/// `kd_consensus::sigma::SIGMA_BYTES`: the node stores `StateVector::encode()`, an array of
+/// that length, so a mismatch does not compile.
+pub const SIGMA_BYTES: usize = 188;
 /// A kept own transaction: `(txid, tx, witness)` encodings ([`WriteBatch::put_own_tx`]).
 pub type OwnTx = (Id, Vec<u8>, Vec<u8>);
 
@@ -98,7 +108,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// `meta` key of the schema version (`u32` little-endian).
 const META_SCHEMA: &str = "schema_version";
 
-// Tables. Keys of byte tables are 32-byte ids; u64 keys are heights or epochs.
+// Tables. Keys of byte tables are 48-byte ids; u64 keys are heights or epochs.
 const HEADERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("headers"); // block_id -> header
 const BLOCK_META: TableDefinition<&[u8], &[u8]> = TableDefinition::new("block_meta"); // block_id -> meta
 const BLOCK_DATA: TableDefinition<&[u8], &[u8]> = TableDefinition::new("block_data"); // block_id -> permanent data
@@ -122,13 +132,13 @@ const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta"); // name
 // is mined: the stem pool and the mempool live in memory only (not consensus data).
 const OWN_TXS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("own_txs");
 // D65 proven state of the main chain's tip (05 §5.3), mirrored from the consensus state.
-const NF_LEAVES: TableDefinition<u64, &[u8]> = TableDefinition::new("nf_leaves"); // index -> value ‖ next (64 B)
-const CBQ: TableDefinition<u64, &[u8]> = TableDefinition::new("cbq"); // slot -> q_j (48 B)
-const SIGMAS: TableDefinition<u64, &[u8]> = TableDefinition::new("sigmas"); // height -> σ_h (160 B)
+const NF_LEAVES: TableDefinition<u64, &[u8]> = TableDefinition::new("nf_leaves"); // index -> value ‖ next (72 B)
+const CBQ: TableDefinition<u64, &[u8]> = TableDefinition::new("cbq"); // slot -> q_j (52 B)
+const SIGMAS: TableDefinition<u64, &[u8]> = TableDefinition::new("sigmas"); // height -> σ_h (SIGMA_BYTES)
 // Boundary snapshots (06 §6.9): height b = last(E) -> record; and per boundary the `next` field
 // of every leaf with index < nf_count(b) as it was at b, for the leaves changed since.
 const BOUNDARIES: TableDefinition<u64, &[u8]> = TableDefinition::new("boundaries"); // b -> record
-const NF_NEXT_LOG: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("nf_next_log"); // (b, index) -> next at b (32 B)
+const NF_NEXT_LOG: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("nf_next_log"); // (b, index) -> next at b (36 B)
 // Verified chunks of a snapshot being downloaded (06 §6.9, D117): (tree, index) -> chunk.
 const SNAP_CHUNKS: TableDefinition<(u8, u64), &[u8]> = TableDefinition::new("snap_chunks");
 
@@ -485,9 +495,9 @@ impl WriteBatch {
     /// kept: a reorganisation can return it to the mempool; the node forgets it once its block
     /// is deeper than a reorganisation can reach.
     pub fn index_tx(&self, txid: &Id, block: &Id, index: u32) -> Result<()> {
-        let mut v = [0u8; 36];
-        v[..32].copy_from_slice(block);
-        v[32..].copy_from_slice(&index.to_le_bytes());
+        let mut v = [0u8; ID_BYTES + 4];
+        v[..ID_BYTES].copy_from_slice(block);
+        v[ID_BYTES..].copy_from_slice(&index.to_le_bytes());
         self.put(TX_INDEX, txid, &v)
     }
 
@@ -522,11 +532,11 @@ impl WriteBatch {
         let mut malformed = false;
         let tx = self.transaction()?;
         tx.open_table(TX_INDEX)?.retain(|_, value| {
-            if value.len() != 36 {
+            if value.len() != ID_BYTES + 4 {
                 malformed = true;
                 return true;
             }
-            let Ok(owner) = Id::try_from(&value[..32]) else {
+            let Ok(owner) = Id::try_from(&value[..ID_BYTES]) else {
                 malformed = true;
                 return true;
             };
@@ -536,7 +546,10 @@ impl WriteBatch {
             return Err(StoreError::Corrupt { table: "tx_index" });
         }
         tx.open_table(EPOCH_PROOFS)?.retain(|_, value| {
-            let Some(owner) = value.get(..32).and_then(|bytes| Id::try_from(bytes).ok()) else {
+            let Some(owner) = value
+                .get(..ID_BYTES)
+                .and_then(|bytes| Id::try_from(bytes).ok())
+            else {
                 malformed = true;
                 return true;
             };
@@ -552,7 +565,7 @@ impl WriteBatch {
 
     /// Store an included epoch proof object.
     pub fn put_epoch_proof(&self, epoch: u64, block: &Id, object: &[u8]) -> Result<()> {
-        let mut v = Vec::with_capacity(32 + object.len());
+        let mut v = Vec::with_capacity(ID_BYTES + object.len());
         v.extend_from_slice(block);
         v.extend_from_slice(object);
         self.transaction()?
@@ -569,8 +582,8 @@ impl WriteBatch {
         Ok(())
     }
 
-    /// Store nullifier-tree leaf `index` (`value ‖ next`, 64 bytes; 05 §5.3).
-    pub fn put_nf_leaf(&self, index: u64, leaf: &[u8; 64]) -> Result<()> {
+    /// Store nullifier-tree leaf `index` (`value ‖ next`, [`NF_LEAF_BYTES`]; 05 §5.3).
+    pub fn put_nf_leaf(&self, index: u64, leaf: &[u8; NF_LEAF_BYTES]) -> Result<()> {
         self.transaction()?
             .open_table(NF_LEAVES)?
             .insert(index, leaf.as_slice())?;
@@ -583,19 +596,19 @@ impl WriteBatch {
         Ok(())
     }
 
-    /// Store coinbase-queue slot `slot` (`q_j`, 48 bytes).
-    pub fn put_cbq_slot(&self, slot: u64, q: &[u8; 48]) -> Result<()> {
+    /// Store coinbase-queue slot `slot` (`q_j`, 52 bytes).
+    pub fn put_cbq_slot(&self, slot: u64, q: &[u8; 52]) -> Result<()> {
         self.transaction()?
             .open_table(CBQ)?
             .insert(slot, q.as_slice())?;
         Ok(())
     }
 
-    /// Store `σ_h` (160 bytes, 06 §6.7) of the main-chain block at `height`.
-    pub fn put_sigma(&self, height: u64, sigma: &[u8]) -> Result<()> {
+    /// Store `σ_h` ([`SIGMA_BYTES`], 06 §6.7) of the main-chain block at `height`.
+    pub fn put_sigma(&self, height: u64, sigma: &[u8; SIGMA_BYTES]) -> Result<()> {
         self.transaction()?
             .open_table(SIGMAS)?
-            .insert(height, sigma)?;
+            .insert(height, sigma.as_slice())?;
         Ok(())
     }
 
@@ -628,7 +641,7 @@ impl WriteBatch {
 
     /// Record the `next` field that leaf `index` had at boundary `b`, unless one is already
     /// recorded (the first change after `b` is the one that counts).
-    pub fn log_next(&self, b: u64, index: u64, next: &[u8; 32]) -> Result<()> {
+    pub fn log_next(&self, b: u64, index: u64, next: &[u8; NF_BYTES]) -> Result<()> {
         let mut t = self.transaction()?.open_table(NF_NEXT_LOG)?;
         if t.get((b, index))?.is_none() {
             t.insert((b, index), next.as_slice())?;
@@ -666,7 +679,7 @@ impl WriteBatch {
     }
 
     /// Store nullifier leaf `index` of the `HISTORY` replay checkpoint.
-    pub fn put_history_leaf(&self, index: u64, leaf: &[u8; 64]) -> Result<()> {
+    pub fn put_history_leaf(&self, index: u64, leaf: &[u8; NF_LEAF_BYTES]) -> Result<()> {
         self.transaction()?
             .open_table(HISTORY_LEAVES)?
             .insert(index, leaf.as_slice())?;
@@ -863,11 +876,11 @@ impl Snapshot {
     pub fn tx_location(&self, txid: &Id) -> Result<Option<(Id, u32)>> {
         match self.get(TX_INDEX, txid)? {
             None => Ok(None),
-            Some(v) if v.len() == 36 => {
-                let mut b = [0u8; 32];
-                b.copy_from_slice(&v[..32]);
+            Some(v) if v.len() == ID_BYTES + 4 => {
+                let mut b = [0u8; ID_BYTES];
+                b.copy_from_slice(&v[..ID_BYTES]);
                 let mut i = [0u8; 4];
-                i.copy_from_slice(&v[32..]);
+                i.copy_from_slice(&v[ID_BYTES..]);
                 Ok(Some((b, u32::from_le_bytes(i))))
             }
             Some(_) => Err(StoreError::Corrupt { table: "tx_index" }),
@@ -881,24 +894,24 @@ impl Snapshot {
             None => Ok(None),
             Some(v) => {
                 let v = v.value();
-                if v.len() < 32 {
+                if v.len() < ID_BYTES {
                     return Err(StoreError::Corrupt {
                         table: "epoch_proofs",
                     });
                 }
-                let mut b = [0u8; 32];
-                b.copy_from_slice(&v[..32]);
-                Ok(Some((b, v[32..].to_vec())))
+                let mut b = [0u8; ID_BYTES];
+                b.copy_from_slice(&v[..ID_BYTES]);
+                Ok(Some((b, v[ID_BYTES..].to_vec())))
             }
         }
     }
 
     /// Nullifier-tree leaf `index` (`value ‖ next`).
-    pub fn nf_leaf(&self, index: u64) -> Result<Option<[u8; 64]>> {
+    pub fn nf_leaf(&self, index: u64) -> Result<Option<[u8; NF_LEAF_BYTES]>> {
         let t = self.tx.open_table(NF_LEAVES)?;
         match t.get(index)? {
             None => Ok(None),
-            Some(v) => <[u8; 64]>::try_from(v.value())
+            Some(v) => <[u8; NF_LEAF_BYTES]>::try_from(v.value())
                 .map(Some)
                 .map_err(|_| StoreError::Corrupt { table: "nf_leaves" }),
         }
@@ -910,13 +923,13 @@ impl Snapshot {
     }
 
     /// Nullifier-tree leaves `start .. start + n` in index order (stops at the first gap).
-    pub fn nf_leaves(&self, start: u64, n: u64) -> Result<Vec<[u8; 64]>> {
+    pub fn nf_leaves(&self, start: u64, n: u64) -> Result<Vec<[u8; NF_LEAF_BYTES]>> {
         let t = self.tx.open_table(NF_LEAVES)?;
         let mut out = Vec::new();
         for item in t.range(start..start.saturating_add(n))? {
             let (_, v) = item?;
             out.push(
-                <[u8; 64]>::try_from(v.value())
+                <[u8; NF_LEAF_BYTES]>::try_from(v.value())
                     .map_err(|_| StoreError::Corrupt { table: "nf_leaves" })?,
             );
         }
@@ -924,20 +937,26 @@ impl Snapshot {
     }
 
     /// Coinbase-queue slot `slot`.
-    pub fn cbq_slot(&self, slot: u64) -> Result<Option<[u8; 48]>> {
+    pub fn cbq_slot(&self, slot: u64) -> Result<Option<[u8; 52]>> {
         let t = self.tx.open_table(CBQ)?;
         match t.get(slot)? {
             None => Ok(None),
-            Some(v) => <[u8; 48]>::try_from(v.value())
+            Some(v) => <[u8; 52]>::try_from(v.value())
                 .map(Some)
                 .map_err(|_| StoreError::Corrupt { table: "cbq" }),
         }
     }
 
-    /// `σ_h` of the main-chain block at `height` (216 bytes).
-    pub fn sigma(&self, height: u64) -> Result<Option<Vec<u8>>> {
+    /// `σ_h` of the main-chain block at `height` ([`SIGMA_BYTES`]); a stored row of another
+    /// length is [`StoreError::Corrupt`].
+    pub fn sigma(&self, height: u64) -> Result<Option<[u8; SIGMA_BYTES]>> {
         let t = self.tx.open_table(SIGMAS)?;
-        Ok(t.get(height)?.map(|v| v.value().to_vec()))
+        match t.get(height)? {
+            None => Ok(None),
+            Some(v) => <[u8; SIGMA_BYTES]>::try_from(v.value())
+                .map(Some)
+                .map_err(|_| StoreError::Corrupt { table: "sigmas" }),
+        }
     }
 
     /// A boundary record (06 §6.9).
@@ -957,7 +976,7 @@ impl Snapshot {
     }
 
     /// The logged `next` fields of boundary `b` for leaf indices `lo .. hi`, ascending.
-    pub fn logged_next(&self, b: u64, lo: u64, hi: u64) -> Result<Vec<(u64, [u8; 32])>> {
+    pub fn logged_next(&self, b: u64, lo: u64, hi: u64) -> Result<Vec<(u64, [u8; NF_BYTES])>> {
         let t = self.tx.open_table(NF_NEXT_LOG)?;
         let mut out = Vec::new();
         if lo >= hi {
@@ -965,7 +984,7 @@ impl Snapshot {
         }
         for item in t.range((b, lo)..(b, hi))? {
             let (k, v) = item?;
-            let next = <[u8; 32]>::try_from(v.value()).map_err(|_| StoreError::Corrupt {
+            let next = <[u8; NF_BYTES]>::try_from(v.value()).map_err(|_| StoreError::Corrupt {
                 table: "nf_next_log",
             })?;
             out.push((k.value().1, next));
@@ -1010,7 +1029,7 @@ impl Snapshot {
     }
 
     /// The nullifier leaves `0 .. n` of the `HISTORY` replay checkpoint (fewer if missing).
-    pub fn history_leaves(&self, n: u64) -> Result<Vec<[u8; 64]>> {
+    pub fn history_leaves(&self, n: u64) -> Result<Vec<[u8; NF_LEAF_BYTES]>> {
         let t = self.tx.open_table(HISTORY_LEAVES)?;
         let mut out = Vec::new();
         for item in t.range(0..n)? {
@@ -1018,11 +1037,11 @@ impl Snapshot {
             if k.value() != out.len() as u64 {
                 break;
             }
-            out.push(
-                <[u8; 64]>::try_from(v.value()).map_err(|_| StoreError::Corrupt {
+            out.push(<[u8; NF_LEAF_BYTES]>::try_from(v.value()).map_err(|_| {
+                StoreError::Corrupt {
                     table: "history_leaves",
-                })?,
-            );
+                }
+            })?);
         }
         Ok(out)
     }
@@ -1033,7 +1052,7 @@ mod tests {
     use super::*;
 
     fn id(b: u8) -> Id {
-        [b; 32]
+        [b; 48]
     }
 
     #[test]
@@ -1353,17 +1372,17 @@ mod tests {
         let s = Store::in_memory()?;
         let b = s.batch()?;
         for i in 0..5u8 {
-            b.put_history_leaf(u64::from(i), &[i; 64])?;
+            b.put_history_leaf(u64::from(i), &[i; 72])?;
         }
         b.commit()?;
         assert_eq!(
             s.read()?.history_leaves(3)?,
-            vec![[0; 64], [1; 64], [2; 64]]
+            vec![[0; 72], [1; 72], [2; 72]]
         );
         let b = s.batch()?;
         b.clear_history_leaves(2)?;
         b.commit()?;
-        assert_eq!(s.read()?.history_leaves(5)?, vec![[0; 64], [1; 64]]);
+        assert_eq!(s.read()?.history_leaves(5)?, vec![[0; 72], [1; 72]]);
         let b = s.batch()?;
         b.clear_history_leaves(0)?;
         b.delete_meta_value("x")?;
@@ -1376,19 +1395,28 @@ mod tests {
     fn d65_state_tables() -> Result<()> {
         let s = Store::in_memory()?;
         let b = s.batch()?;
-        b.put_nf_leaf(0, &[0; 64])?;
-        b.put_nf_leaf(1, &[1; 64])?;
-        b.put_nf_leaf(2, &[2; 64])?;
-        b.put_cbq_slot(5, &[5; 48])?;
-        b.put_sigma(7, &[7; 160])?;
+        b.put_nf_leaf(0, &[0; 72])?;
+        b.put_nf_leaf(1, &[1; 72])?;
+        b.put_nf_leaf(2, &[2; 72])?;
+        b.put_cbq_slot(5, &[5; 52])?;
+        b.put_sigma(7, &[7; SIGMA_BYTES])?;
+        // A row of another length (as an old 168-byte σ was) must not read back as σ.
+        b.transaction()?
+            .open_table(SIGMAS)?
+            .insert(8, [8u8; SIGMA_BYTES - 1].as_slice())?;
         b.commit()?;
         let r = s.read()?;
         assert_eq!(r.nf_leaf_count()?, 3);
-        assert_eq!(r.nf_leaf(1)?, Some([1; 64]));
-        assert_eq!(r.nf_leaves(1, 5)?, vec![[1; 64], [2; 64]]);
-        assert_eq!(r.cbq_slot(5)?, Some([5; 48]));
+        assert_eq!(r.nf_leaf(1)?, Some([1; 72]));
+        assert_eq!(r.nf_leaves(1, 5)?, vec![[1; 72], [2; 72]]);
+        assert_eq!(r.cbq_slot(5)?, Some([5; 52]));
         assert_eq!(r.cbq_slot(6)?, None);
-        assert_eq!(r.sigma(7)?, Some(vec![7; 160]));
+        assert_eq!(SIGMA_BYTES, 4 * 47);
+        assert_eq!(r.sigma(7)?, Some([7; SIGMA_BYTES]));
+        assert!(matches!(
+            r.sigma(8),
+            Err(StoreError::Corrupt { table: "sigmas" })
+        ));
         drop(r);
         let b = s.batch()?;
         b.delete_nf_leaf(2)?;
@@ -1406,17 +1434,17 @@ mod tests {
         let b = s.batch()?;
         b.put_boundary(19, b"r19")?;
         b.put_boundary(39, b"r39")?;
-        b.log_next(19, 5, &[1; 32])?;
-        b.log_next(19, 5, &[2; 32])?; // the first value is kept
-        b.log_next(19, 7, &[3; 32])?;
-        b.log_next(39, 5, &[4; 32])?;
+        b.log_next(19, 5, &[1; 36])?;
+        b.log_next(19, 5, &[2; 36])?; // the first value is kept
+        b.log_next(19, 7, &[3; 36])?;
+        b.log_next(39, 5, &[4; 36])?;
         b.commit()?;
         let r = s.read()?;
         assert_eq!(r.boundary_heights()?, vec![19, 39]);
         assert_eq!(r.boundary(39)?, Some(b"r39".to_vec()));
-        assert_eq!(r.logged_next(19, 0, 10)?, vec![(5, [1; 32]), (7, [3; 32])]);
+        assert_eq!(r.logged_next(19, 0, 10)?, vec![(5, [1; 36]), (7, [3; 36])]);
         assert_eq!(r.logged_next(19, 6, 7)?, vec![]);
-        assert_eq!(r.logged_next(39, 0, u64::MAX)?, vec![(5, [4; 32])]);
+        assert_eq!(r.logged_next(39, 0, u64::MAX)?, vec![(5, [4; 36])]);
         drop(r);
         let b = s.batch()?;
         b.delete_boundary(19)?;
@@ -1424,7 +1452,7 @@ mod tests {
         let r = s.read()?;
         assert_eq!(r.boundary_heights()?, vec![39]);
         assert_eq!(r.logged_next(19, 0, u64::MAX)?, vec![]);
-        assert_eq!(r.logged_next(39, 0, u64::MAX)?, vec![(5, [4; 32])]);
+        assert_eq!(r.logged_next(39, 0, u64::MAX)?, vec![(5, [4; 36])]);
         Ok(())
     }
 

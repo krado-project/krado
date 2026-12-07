@@ -34,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
                         expected_chunk_len(nf_count, c.index) == Some(c.leaves.len())
                     );
                 }
-                let _ = c.verify(nf_count, &[0; 40]);
+                let _ = c.verify(nf_count, &[0; 52]);
             }
         }
         _ => {}

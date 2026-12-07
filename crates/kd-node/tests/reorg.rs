@@ -68,7 +68,7 @@ fn flaky_node() -> Flaky {
 /// Mine a block on `n` (miner tag `tag`) without submitting it.
 fn make<P: PowHasher>(n: &NodeCore<Mock, MockVerifier, P>, tag: u8) -> Block {
     let t = n.state().tip().timestamp + 120;
-    let (h, b, w) = n.block_template([1; 32], t, vec![tag]).expect("template");
+    let (h, b, w) = n.block_template([1; 52], t, vec![tag]).expect("template");
     (solve_with(n.next_seed_id(), n.next_target(), h), b, w)
 }
 
@@ -108,9 +108,9 @@ fn give<P: PowHasher>(
 /// A copy of `blk` that is invalid only through its state root (header rules, roots and proof
 /// of work hold: it is stored, and fails when connected), re-solved on `parent_seed` at
 /// `target`.
-fn bad_state_root(blk: &Block, seed: [u8; 32], target: U256) -> Block {
+fn bad_state_root(blk: &Block, seed: [u8; 48], target: U256) -> Block {
     let mut h = blk.0.clone();
-    h.state_root = [1; 48];
+    h.state_root = [1; 52];
     (solve_with(seed, target, h), blk.1.clone(), blk.2.clone())
 }
 
@@ -121,7 +121,7 @@ fn tx_on<P: PowHasher>(n: &NodeCore<Mock, MockVerifier, P>, nfs: [u8; 2]) -> (Tx
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor: u8::try_from(h % 256).expect("u8"),
-        nullifiers: vec![[nfs[0]; 32], [nfs[1]; 32]],
+        nullifiers: vec![[nfs[0]; 36], [nfs[1]; 36]],
         outputs: [
             Output {
                 cm: wide(&[&nfs]),

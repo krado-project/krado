@@ -46,7 +46,7 @@ use kd_core::witness::{OutputNote, SpendInput, TxWitnessData};
 use kd_crypto::poseidon::{self as native, DS_AK, DS_NK, DigestFe, Fe};
 use kd_epoch::ParamSet;
 use kd_epoch::native::model::{tx_implied_fee, tx_nominal_weight};
-use kd_epoch::native::synth::{EpochBuilder, SynthBlock, digest, genesis_start, synthetic_start};
+use kd_epoch::native::synth::{EpochBuilder, SynthBlock, genesis_start, synthetic_start, wide};
 use kd_epoch::native::{EpochData, TxData};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -65,6 +65,10 @@ fn fe(r: &mut StdRng) -> Fe {
 }
 
 fn dig(r: &mut StdRng) -> DigestFe {
+    core::array::from_fn(|_| fe(r))
+}
+
+fn wide_r(r: &mut StdRng) -> native::WideFe {
     core::array::from_fn(|_| fe(r))
 }
 
@@ -140,15 +144,15 @@ fn shared_tree_txs(seed: u64, m: usize) -> (WideDigest, Vec<(TxStatement, TxWitn
                 .collect();
             let rest = ins[0].v + ins[1].v - fee;
             let outs = [rest / 3, rest - rest / 3];
-            let mut cm_out = [[0u8; 40]; 2];
+            let mut cm_out = [[0u8; 52]; 2];
             let mut outputs = Vec::new();
             for (j, &v) in outs.iter().enumerate() {
-                let pd = dig(&mut r);
+                let pd = wide_r(&mut r);
                 let rcm = dig(&mut r);
                 let rho = output_rho(&nfs[0], u32::try_from(j).unwrap()).unwrap();
                 cm_out[j] = wide_bytes(&note_commitment(&pd, v, &rho, &rcm).unwrap());
                 outputs.push(OutputNote {
-                    pd: digest_bytes(&pd),
+                    pd: wide_bytes(&pd),
                     value: v,
                     rcm: digest_bytes(&rcm),
                 });
@@ -165,10 +169,9 @@ fn shared_tree_txs(seed: u64, m: usize) -> (WideDigest, Vec<(TxStatement, TxWitn
                     path: path(2 * t as u64 + k as u64),
                     position: 2 * t as u64 + k as u64,
                     dummy: false,
-                    authorized: false,
                 })
                 .collect();
-            let mut txid = [0u8; 32];
+            let mut txid = [0u8; 48];
             r.fill(&mut txid);
             (
                 TxStatement {
@@ -182,7 +185,6 @@ fn shared_tree_txs(seed: u64, m: usize) -> (WideDigest, Vec<(TxStatement, TxWitn
                 TxWitnessData {
                     inputs,
                     outputs: [outputs[0].clone(), outputs[1].clone()],
-                    auth: None,
                 },
             )
         })
@@ -260,7 +262,7 @@ fn p2pool_epoch(k: usize) -> EpochData {
         if pool.contains(&h) {
             SynthBlock {
                 coinbase: (0..P2POOL_OUTPUTS)
-                    .map(|i| (digest(h * 4096 + i), 1_000_000 + i))
+                    .map(|i| (wide(h * 4096 + i), 1_000_000 + i))
                     .collect(),
                 ..SynthBlock::default()
             }
@@ -336,7 +338,7 @@ fn epoch_aggregation_benchmark() {
         println!("BENCH_KEYS {:.0} s", t.elapsed().as_secs_f64());
         p
     });
-    let pd = Pd::new([5; 32]).unwrap();
+    let pd = Pd::new([5; 52]).unwrap();
     for (label, m, p2pool) in cases {
         let t = Instant::now();
         let data = match p2pool {

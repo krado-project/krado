@@ -32,12 +32,12 @@ pub fn small_params() -> ChainParams {
     }
 }
 
-pub fn pd(b: u8) -> [u8; 32] {
-    [b & 0x3f; 32]
+pub fn pd(b: u8) -> [u8; 52] {
+    [b & 0x3f; 52]
 }
 
-pub fn prev_id(main_height: u64) -> [u8; 32] {
-    let mut p = [0xaa; 32];
+pub fn prev_id(main_height: u64) -> [u8; 48] {
+    let mut p = [0xaa; 48];
     p[..8].copy_from_slice(&main_height.to_le_bytes());
     p
 }
@@ -87,9 +87,9 @@ impl Builder {
             timestamp: self.ts,
             prev_id: prev,
             tx_root: tx_root(&coinbase, &[]),
-            witness_root: [0; 32],
-            state_root: [0; 48],
-            epoch_root: [0; 32],
+            witness_root: [0; 48],
+            state_root: [0; 52],
+            epoch_root: [0; 48],
             weight: 1000,
             fees: 0,
             generated: 0,

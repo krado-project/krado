@@ -19,7 +19,7 @@ use crate::store::DiskStore;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PayoutSource {
     /// The same `pd` for every epoch (reused: payouts of different epochs are linkable).
-    Fixed([u8; 32]),
+    Fixed([u8; kd_core::field::WIDE_BYTES]),
     /// A fresh subaddress per epoch from a wallet RPC (`create_address`).
     Wallet {
         /// Wallet RPC URL (HTTP Basic credentials may be given in it, `--rpc-login`).
@@ -30,12 +30,14 @@ pub enum PayoutSource {
     },
 }
 
-/// Parses a payout destination: 64 hex characters (a canonical digest) or a full address.
-pub fn parse_payout(s: &str) -> Result<[u8; 32], String> {
+/// Parses a payout destination: 104 hex characters (a canonical wide digest) or a full address.
+pub fn parse_payout(s: &str) -> Result<[u8; kd_core::field::WIDE_BYTES], String> {
     let p = kd_crypto::poseidon::P;
     if let Ok(bytes) = hex::decode(s) {
-        let pd = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "pd must be 32 bytes")?;
-        kd_crypto::poseidon::digest_from_bytes(&pd).map_err(|_| "pd is not a canonical digest")?;
+        let pd = <[u8; kd_core::field::WIDE_BYTES]>::try_from(bytes.as_slice())
+            .map_err(|_| "pd must be 52 bytes")?;
+        kd_crypto::poseidon::wide_from_bytes(&pd)
+            .map_err(|_| "pd is not a canonical wide digest")?;
         return Ok(pd);
     }
     for net in kd_crypto::address::Network::ALL {
@@ -43,12 +45,16 @@ pub fn parse_payout(s: &str) -> Result<[u8; 32], String> {
             return Ok(a.pd);
         }
     }
-    Err("not a 32-byte hex pd or a full address".into())
+    Err("not a 52-byte hex pd or a full address".into())
 }
 
 impl PayoutSource {
     /// The `pd` of `epoch`: the recorded one, else a new one (recorded before it is returned).
-    pub async fn pd_for(&self, epoch: u64, store: &DiskStore) -> Result<[u8; 32], AggError> {
+    pub async fn pd_for(
+        &self,
+        epoch: u64,
+        store: &DiskStore,
+    ) -> Result<[u8; kd_core::field::WIDE_BYTES], AggError> {
         if let Some(pd) = store.pd(epoch) {
             return Ok(pd);
         }
@@ -63,7 +69,10 @@ impl PayoutSource {
 
 /// A new subaddress from the wallet RPC (`create_address` → `{index, address}`), with the
 /// bearer `token` if given.
-async fn fresh_subaddress(url: &str, token: Option<&str>) -> Result<[u8; 32], AggError> {
+async fn fresh_subaddress(
+    url: &str,
+    token: Option<&str>,
+) -> Result<[u8; kd_core::field::WIDE_BYTES], AggError> {
     let rpc = |reason: String| AggError::Rpc {
         method: "create_address",
         reason,
@@ -128,7 +137,7 @@ mod tests {
                 let resp = if text.contains("\r\nauthorization: bearer tok\r\n") {
                     let body = format!(
                         r#"{{"jsonrpc":"2.0","id":0,"result":{{"index":1,"address":"{}"}}}}"#,
-                        "00".repeat(32)
+                        "00".repeat(52)
                     );
                     format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
@@ -157,7 +166,7 @@ mod tests {
         );
         assert_eq!(
             fresh_subaddress(&url, Some("tok\n")).await.unwrap(),
-            [0; 32]
+            [0; 52]
         );
     }
 }

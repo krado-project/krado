@@ -96,6 +96,12 @@ Duplicate ids, reused Ed25519 keys and reused SLH-DSA keys are rejected. JSON du
 and unknown schema fields are rejected. The program does not download trust material and has
 no signing operation or private-key argument; supply public-key files only.
 
+Published keys in this repository: `keys/initial-developer.slh.pub` is the initial developer's
+release-signing public key, SLH-DSA-SHAKE-256s, SPKI PEM; SHA-256 of its SPKI DER (command above):
+`daabaf02e3cf534aa6a42b5de43032b61fa11e73e48a02a57b461a86166d57f1`. It is only the SLH-DSA half
+of a trust entry: the Ed25519 key, the signed `KEYS` and `MAINTAINERS` entries (roles) and the
+validity dates are not published, so no release can be verified with it yet.
+
 ## Builder records and verification
 
 `release.sh` publishes the outer `SHA256SUMS` only after its configured checks return

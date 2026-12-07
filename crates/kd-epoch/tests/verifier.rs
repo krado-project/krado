@@ -6,6 +6,7 @@
 mod common;
 
 use common::{System, bytes, pd, proof, u32s};
+use kd_core::statement::CHAIN_STATEMENT_LEN;
 use kd_core::types::{MAX_EPOCH_PROOF_BYTES, Proof};
 use kd_epoch::EpochVerifier;
 use kd_epoch::statement::{ChainStmt, ZERO};
@@ -54,9 +55,9 @@ fn chain_verifier_checks_every_statement_field_and_the_encoding() {
         ("A", ChainStmt { a: e0.a, ..e1 }),
         ("vk", ChainStmt { vk: ZERO, ..e1 }),
         (
-            "vk = commit(B)",
+            "vk = S12(DS_VK, commit(B))",
             ChainStmt {
-                vk: kd_epoch::chain::commitment_digest(&sys.b.relation.verifier).expect("b"),
+                vk: kd_epoch::chain::vk_digest(&sys.b.relation.verifier).expect("b"),
                 ..e1
             },
         ),
@@ -121,19 +122,29 @@ fn chain_verifier_checks_every_statement_field_and_the_encoding() {
     );
     assert!(v.verify_elements(&u32s(&e0), &pcf).is_err());
     assert!(v.verify_elements(&u32s(&e1), &pb).is_err());
-    // The tail and the length of the statement.
-    let mut tail = u32s(&e1);
-    tail[55] = 1;
-    assert!(v.verify_elements(&tail, &pcf).is_err());
-    assert!(v.verify_elements(&u32s(&e1)[..55], &pcf).is_err());
-    // Non-canonical statement elements (≥ p), even where p − x would be the right value.
-    for i in [0usize, 4, 30, 45, 52] {
+    // The length of the statement: one element short and one too many (D376 removed the zero
+    // tail, so the statement ends with N and D).
+    let n = CHAIN_STATEMENT_LEN;
+    let mut long = u32s(&e1);
+    assert_eq!(long.len(), n);
+    long.push(0);
+    for s in [&u32s(&e1)[..n - 1], &long[..]] {
+        let e = v.verify_elements(s, &pcf).expect_err("statement length");
+        assert!(
+            e.to_string().contains("statement length"),
+            "{}: {e}",
+            s.len()
+        );
+    }
+    // Non-canonical statement elements (≥ p), even where p − x would be the right value; the
+    // last two are N and D.
+    for i in [0usize, 4, 30, 45, 52, n - 2, n - 1] {
         let mut s = u32s(&e1);
         s[i] = s[i].wrapping_add(kd_crypto::poseidon::P);
-        assert!(
-            v.verify_elements(&s, &pcf).is_err(),
-            "non-canonical element {i} accepted"
-        );
+        let e = v
+            .verify_elements(&s, &pcf)
+            .expect_err("non-canonical element accepted");
+        assert!(e.to_string().contains("non-canonical"), "element {i}: {e}");
     }
     // System id, size, trailing bytes, truncation.
     assert!(

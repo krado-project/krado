@@ -94,5 +94,5 @@ def labels_prefix_free(labels):
 
 
 def sha3_labeled(label, data):
-    """SHA3-256("krado/v1/" || label || data) -- no separator, no length."""
-    return hashlib.sha3_256(DOMAIN_PREFIX + _label_bytes(label) + bytes(data)).digest()
+    """SHA3-384("krado/v1/" || label || data) -- no separator, no length; 48 bytes (D340)."""
+    return hashlib.sha3_384(DOMAIN_PREFIX + _label_bytes(label) + bytes(data)).digest()

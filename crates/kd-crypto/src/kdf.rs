@@ -1,16 +1,16 @@
-//! SHAKE256 key derivation and labelled SHA3-256 hashing (spec 01 §1.3, M1a brief).
+//! SHAKE256 key derivation and labelled SHA3-384 hashing (spec 01 §1.3, M1a brief, D340).
 //!
 //! ```text
 //! KDF(label, inputs, outlen) = SHAKE256("krado/v1/" ‖ label ‖ 0x00 ‖ enc(inputs))[0..outlen]
 //! enc(inputs)                = for each input: u32le(len(input)) ‖ input
 //! KDF_F(label, inputs, n, p) = [u64le(chunk_k) mod p for the 8-byte chunks of KDF(label, inputs, 8·n)]
-//! sha3_labeled(label, data)  = SHA3-256("krado/v1/" ‖ label ‖ data)
+//! sha3_labeled(label, data)  = SHA3-384("krado/v1/" ‖ label ‖ data)      48 bytes
 //! ```
 //!
 //! Integer inputs are encoded with [`u32_input`] (4-byte little-endian) unless the
 //! spec says otherwise.
 
-use sha3::{Digest, Sha3_256};
+use sha3::{Digest, Sha3_256, Sha3_384};
 use shake::{ExtendableOutput, Shake256, Update, XofReader};
 use thiserror::Error;
 
@@ -18,6 +18,12 @@ use crate::encoding::{self, EncodingError};
 
 /// Domain prefix shared by every KDF and labelled hash of the protocol.
 pub const DOMAIN_PREFIX: &[u8] = b"krado/v1/";
+
+/// Bytes of a labelled hash: chain ids, SHA3 Merkle roots and key fingerprints (SHA3-384, D340).
+pub const ID_BYTES: usize = 48;
+
+/// A labelled SHA3-384 hash (`txid`, `wtxid`, `block_id`, `epoch_proof_id`, SHA3 roots).
+pub type Id = [u8; ID_BYTES];
 
 /// Upper bound on the number of field elements a single [`kdf_field`] call may derive.
 pub const MAX_FIELD_ELEMENTS: usize = 1 << 16;
@@ -117,7 +123,7 @@ pub fn kdf_field(label: &str, inputs: &[&[u8]], n: usize, p: u32) -> Result<Vec<
     Ok(out)
 }
 
-/// Labels of the protocol's labelled SHA3-256 hashes.
+/// Labels of the protocol's labelled SHA3-384 hashes (D340).
 ///
 /// The set is closed so that no label can be a prefix of another (the hash has no
 /// separator between label and data).
@@ -186,10 +192,10 @@ impl Sha3Label {
     }
 }
 
-/// `SHA3-256("krado/v1/" ‖ label ‖ part_0 ‖ part_1 ‖ …)`.
+/// `SHA3-384("krado/v1/" ‖ label ‖ part_0 ‖ part_1 ‖ …)`.
 #[must_use]
-pub fn sha3_labeled_parts(label: Sha3Label, parts: &[&[u8]]) -> [u8; 32] {
-    let mut h = Sha3_256::new();
+pub fn sha3_labeled_parts(label: Sha3Label, parts: &[&[u8]]) -> Id {
+    let mut h = Sha3_384::new();
     Digest::update(&mut h, DOMAIN_PREFIX);
     Digest::update(&mut h, label.as_str().as_bytes());
     for part in parts {
@@ -198,9 +204,9 @@ pub fn sha3_labeled_parts(label: Sha3Label, parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// `SHA3-256("krado/v1/" ‖ label ‖ data)`.
+/// `SHA3-384("krado/v1/" ‖ label ‖ data)`.
 #[must_use]
-pub fn sha3_labeled(label: Sha3Label, data: &[u8]) -> [u8; 32] {
+pub fn sha3_labeled(label: Sha3Label, data: &[u8]) -> Id {
     sha3_labeled_parts(label, &[data])
 }
 
@@ -282,9 +288,9 @@ mod tests {
 
     #[test]
     fn labeled_hash() {
-        let mut h = Sha3_256::new();
+        let mut h = Sha3_384::new();
         Digest::update(&mut h, b"krado/v1/txidhello");
-        let expect: [u8; 32] = h.finalize().into();
+        let expect: Id = h.finalize().into();
         assert_eq!(sha3_labeled(Sha3Label::Txid, b"hello"), expect);
         assert_eq!(
             sha3_labeled_parts(Sha3Label::Txid, &[b"he", b"llo"]),

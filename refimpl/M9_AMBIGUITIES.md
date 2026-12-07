@@ -14,7 +14,7 @@ Python code does.
    `Witness` (`n_proofs`, `system_id`, `len` varint and the proof bytes) is compared with
    `WITNESS_MAX(shape)`, not only the proof bytes.
 3. **`n_proofs = 0`.** The decoding bound (06 §6.7) is only an upper bound (≤ 4 proofs of
-   ≤ 4 MiB), so a witness with 0 proofs decodes; the v1 rule (`n_proofs = 1`, `system_id = 1`)
+   ≤ 1 MiB since D385), so a witness with 0 proofs decodes; the v1 rule (`n_proofs = 1`, `system_id = 1`)
    rejects it.
 4. **Bare suffix as an anonymity host.** 06 §6.7: "`[a-z0-9.-]` host with that suffix". Read
    literally, the host `.onion` consists of allowed characters and ends in `.onion`, so it is

@@ -22,7 +22,7 @@ const COIN: u64 = 1_000_000_000_000;
 struct ReplayUnavailable(InProc, u64);
 
 impl NodeClient for ReplayUnavailable {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.0.tip()
     }
 
@@ -38,7 +38,11 @@ impl NodeClient for ReplayUnavailable {
         self.0.f_min(height)
     }
 
-    fn send_raw_transaction(&self, tx: &Tx, witness: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(
+        &self,
+        tx: &Tx,
+        witness: &Witness,
+    ) -> kd_wallet::Result<kd_core::ids::Id> {
         self.0.send_raw_transaction(tx, witness)
     }
 
@@ -57,7 +61,7 @@ fn req(dest: &str, amount: u64) -> TransferRequest {
 }
 
 /// The channel counter of the payment output of a sent transaction.
-fn payment_n(w: &Wallet, txid: &[u8; 32]) -> u32 {
+fn payment_n(w: &Wallet, txid: &kd_core::ids::Id) -> u32 {
     w.sent(txid)
         .unwrap()
         .unwrap()
@@ -68,7 +72,7 @@ fn payment_n(w: &Wallet, txid: &[u8; 32]) -> u32 {
         .n
 }
 
-/// D190: a deposit payment on counter `2^20 − 1` (the last one a signer accepts) is not found
+/// D190: a deposit payment on counter `2^20 − 1` (the last one a wallet builds) is not found
 /// by the payee's normal scan; a deep scan of the deposit address finds it, the rescan credits
 /// it as a spendable note, and it stays credited after a full rescan. The payer's next payment
 /// would need counter `2^20`: refused.

@@ -1,7 +1,6 @@
 //! Precise negative tests and constraint coverage.
 //!
-//! Every constraint of the AIR, signature slot included (D153, spec 08 §8.6 Q18), identified by
-//! its index in evaluation order (the index `p3_air::check_all_constraints` reports), is the
+//! Every constraint of the AIR, identified by its index in evaluation order (the index `p3_air::check_all_constraints` reports), is the
 //! **only** constraint violated by at least one tampered trace. Equivalently: removing any single
 //! constraint (`TxAir::without_constraint`) lets a forged trace through, so no constraint is
 //! redundant and every constraint is exercised by a test that fails if it is removed. This
@@ -27,7 +26,7 @@ use p3_matrix::stack::ViewPair;
 use super::{params, pv_from, rebuild_tree};
 use crate::air::{Group, TxAir};
 use crate::layout::{
-    self, ACC, AR, BIT, DM, MERKLE_DEPTH, N_OUT, R, RA, RB, ROWS_PER_INPUT, ROWS_PER_OUTPUT, S,
+    self, ACC, BIT, C2, DM, MERKLE_DEPTH, N_OUT, R, RA, RB, ROWS_PER_INPUT, ROWS_PER_OUTPUT, S,
     TRACE_WIDTH, V, pv,
 };
 use crate::poseidon::{F, ROWS_PER_PERM, WIDTH};
@@ -98,7 +97,7 @@ pub(super) fn eval_window(
 }
 
 /// Constraint groups in evaluation order (`TxAir::eval`).
-const GROUPS: [Group; 15] = [
+const GROUPS: [Group; 14] = [
     Group::Perm,
     Group::Sponge,
     Group::C1,
@@ -112,7 +111,6 @@ const GROUPS: [Group; 15] = [
     Group::C9,
     Group::C10,
     Group::C11,
-    Group::Slot,
     Group::Regs,
 ];
 
@@ -157,25 +155,23 @@ const IN0: u64 = 0x7123_4567_89ab_cdef;
 const OUT: [u64; 2] = [0x2111_1111_1111_1111, 0x3222_2222_2222_2222];
 
 /// Input perm indices (5 rows each) of an input segment.
-const NK: usize = 0;
-const AK: usize = 1;
-const OK1: usize = 2;
-const OK2: usize = 3;
-const PD1: usize = 4;
-const PD2: usize = 5;
-const NF1: usize = 6;
-const NF2: usize = 7;
-const CM1: usize = 8;
-const CM2: usize = 9;
-const CM3: usize = 10;
+use crate::layout::inp::{AK, CM1, CM2, CM3, CM4, CM5, NF1, NF2, NK, OK1, OK2, OK3, PD1, PD2, PD3};
+/// First MD2 block of Merkle level `l`.
 const fn merkle(l: usize) -> usize {
-    11 + l
+    crate::layout::inp::ma(l)
+}
+/// Second MD2 block of Merkle level `l`.
+const fn merkle_b(l: usize) -> usize {
+    crate::layout::inp::mb(l)
 }
 /// Output perm indices.
-const RHO: usize = 0;
-const OCM1: usize = 1;
-const OCM2: usize = 2;
-const OCM3: usize = 3;
+const RHO: usize = crate::layout::out::RHO1;
+const RHO2: usize = crate::layout::out::RHO2;
+const OCM1: usize = crate::layout::out::CM1;
+const OCM2: usize = crate::layout::out::CM2;
+const OCM3: usize = crate::layout::out::CM3;
+const OCM4: usize = crate::layout::out::CM4;
+const OCM5: usize = crate::layout::out::CM5;
 
 /// A rich honest transaction: input 0 real, inputs `1 .. n_in − 1` real (8→2), the last
 /// input a dummy; all limbs of all values and of the fee in `[1, 2^16 − 2]`.
@@ -184,23 +180,6 @@ pub(super) struct Base {
     pub air: TxAir,
     pub tx: Tx,
     pub wf: WitnessF,
-    /// The honest trace's signature-slot rows (the slot tampers pick rows and deltas by them).
-    pub slot: Vec<F>,
-}
-
-/// The checksum (number of zero message bits) of the signature in `wf`'s slot.
-pub(super) fn base_checksum(wf: &WitnessF) -> u32 {
-    let fe = |x: &F| kd_crypto::poseidon::Fe::new(x.as_canonical_u32()).expect("canonical");
-    let txid = wf.txid.each_ref().map(fe);
-    let bits = crate::hwsig::encode(&crate::hwsig::digest(
-        wf.slot.q.as_canonical_u32(),
-        &wf.slot.rho.each_ref().map(fe),
-        &txid,
-    ))
-    .expect("the base signature encodes");
-    (0..crate::hwsig::CSUM_BITS)
-        .map(|j| u32::from(bits[crate::hwsig::MSG_BITS + j]) << j)
-        .sum()
 }
 
 impl Base {
@@ -210,42 +189,8 @@ impl Base {
             ins.push((0x0101_0101_0101_0101 * (k as u64 + 1), false));
         }
         ins.push((0, true));
-        // Input 0 is an authorized note (owner type 1) of a height-3 key signing with leaf 5:
-        // the slot has real and pass-through path levels and both bit values.
-        let mut key = crate::hwsig::SigningKey::generate(
-            core::array::from_fn(|k| {
-                kd_crypto::poseidon::Fe::reduce_u32(31 + u32::try_from(k).expect("k"))
-            }),
-            3,
-        )
-        .expect("key");
-        for t in 0..5u8 {
-            key.sign(&[t; 32]).expect("leaf");
-        }
-        // The base signature's checksum must stay below 64 (bit 6 clear), so that the second
-        // base of `tests::selectors` can find a randomizer whose checksum shares no bit with it
-        // (every checksum bit 0 in one of the two signatures). The checksum depends on the hash,
-        // so the transaction seed is the first one from 500 + n_in on (steps of 1 000) that gives
-        // such a signature.
-        let (tx, wf) = (0u64..256)
-            .find_map(|k| {
-                let mut key = key.clone();
-                let tx = crate::testkit::build_tx_auth(
-                    500 + n_in as u64 + 1_000 * k,
-                    &ins,
-                    OUT,
-                    &[0],
-                    Some(&mut key),
-                );
-                let wf = witness::from_core(
-                    &tx.statement,
-                    &tx.witness,
-                    &crate::testkit::test_dummy_seed(2),
-                )
-                .expect("witness");
-                (base_checksum(&wf) < 64).then_some((tx, wf))
-            })
-            .expect("a base transaction with a checksum below 64");
+        let tx = crate::testkit::build_tx(500 + n_in as u64, &ins, OUT);
+        let wf = witness::from_core(&tx.statement, &tx.witness).expect("witness");
         let rich = |v: &[F; 4]| {
             v.iter()
                 .all(|x| (1..0xffff).contains(&x.as_canonical_u32()))
@@ -253,20 +198,7 @@ impl Base {
         assert!(wf.inputs[..n_in - 1].iter().all(|i| rich(&i.v)));
         assert!(wf.outputs.iter().all(|o| rich(&o.v)) && rich(&wf.fee));
         let air = TxAir::new(n_in, params().trace_height(n_in));
-        let (t, _) = generate(&wf, air.height(), Tamper::None);
-        let slot = t.values[..layout::SLOT_ROWS * TRACE_WIDTH].to_vec();
-        Self {
-            n_in,
-            air,
-            tx,
-            wf,
-            slot,
-        }
-    }
-
-    /// Cell `(row, col)` of the honest slot.
-    pub fn sv(&self, row: usize, col: usize) -> F {
-        self.slot[row * TRACE_WIDTH + col]
+        Self { n_in, air, tx, wf }
     }
 
     /// The dummy input.
@@ -439,11 +371,11 @@ fn none(_: &Base, _: &mut RowMajorMatrix<F>, _: &mut Vec<F>) {}
 /// Witness input cells of the phase-0 rows (absorbed values that are private and free).
 fn witness_cells(perm: &str) -> Vec<usize> {
     match perm {
-        "PD1" => vec![10, 11],              // d[0..2]
-        "PD2" => vec![0, 1],                // d[2..4]
-        "CM2" | "OCM2" => vec![10, 11],     // rcm[0..2]
-        "CM3" | "OCM3" => (0..6).collect(), // rcm[2..8]
-        "OCM1" => (2..10).collect(),        // pd_j
+        "PD2" => (4..8).collect(),           // d
+        "OCM1" => (2..11).collect(),         // pd_j[0..9]
+        "OCM2" => (0..4).collect(),          // pd_j[9..13]
+        "CM3" | "OCM3" => (6..11).collect(), // rcm[0..5]
+        "CM4" | "OCM4" => (0..4).collect(),  // rcm[5..9]
         _ => vec![],
     }
 }
@@ -473,102 +405,109 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
     // Phase-0 inputs of every permutation kind (the dummy input's segment and output 1):
     // sponge length, domain, zero capacity, zero padding, absorbed registers, chaining values
     // and public `nf[0]`; the private witness cells must be free.
-    let firsts: [(&str, usize); 15] = [
+    let firsts: [(&str, usize); 22] = [
         ("NK", in_row(d, NK, 0)),
         ("AK", in_row(d, AK, 0)),
         ("OK1", in_row(d, OK1, 0)),
         ("OK2", in_row(d, OK2, 0)),
+        ("OK3", in_row(d, OK3, 0)),
         ("PD1", in_row(d, PD1, 0)),
         ("PD2", in_row(d, PD2, 0)),
+        ("PD3", in_row(d, PD3, 0)),
         ("NF1", in_row(d, NF1, 0)),
         ("NF2", in_row(d, NF2, 0)),
         ("CM1", in_row(d, CM1, 0)),
         ("CM2", in_row(d, CM2, 0)),
         ("CM3", in_row(d, CM3, 0)),
+        ("CM4", in_row(d, CM4, 0)),
+        ("CM5", in_row(d, CM5, 0)),
         ("RHO", out_row(n_in, 1, RHO, 0)),
+        ("RHO2", out_row(n_in, 1, RHO2, 0)),
         ("OCM1", out_row(n_in, 1, OCM1, 0)),
         ("OCM2", out_row(n_in, 1, OCM2, 0)),
         ("OCM3", out_row(n_in, 1, OCM3, 0)),
+        ("OCM4", out_row(n_in, 1, OCM4, 0)),
+        ("OCM5", out_row(n_in, 1, OCM5, 0)),
     ];
     for (name, row) in firsts {
         let free = witness_cells(name);
         for col in 0..WIDTH {
-            if name == "OK1" && col == 2 {
-                continue;
-            }
             let mut c = tamper("hash input", format!("{name}.0 cell {col}"), pc(row, col));
             c.free = free.contains(&col);
             v.push(c);
         }
     }
 
-    // The owner-type flag of OK1 is 2 (X = ak + 2·(A − ak) is absorbed consistently): only its
-    // booleanity fails.
-    v.push(edited(
-        "hash input",
-        "type flag 2".into(),
-        Tamper::None,
-        |b, w| w.inputs[b.d()].ty = F::TWO,
-        none,
-    ));
+    // Input 0's hash blocks lie in the path region (`layout::regions`), apart from every other
+    // input's: the same phase-0 inputs on the real input 0 (its root check fails as well; the
+    // witness cells are skipped; the tree is rebuilt over the changed leaf). Its copy gaps are
+    // covered by the phase-0 cases after them.
+    let firsts0: [(&str, usize); 15] = [
+        ("NK", NK),
+        ("AK", AK),
+        ("OK1", OK1),
+        ("OK2", OK2),
+        ("OK3", OK3),
+        ("PD1", PD1),
+        ("PD2", PD2),
+        ("PD3", PD3),
+        ("NF1", NF1),
+        ("NF2", NF2),
+        ("CM1", CM1),
+        ("CM2", CM2),
+        ("CM3", CM3),
+        ("CM4", CM4),
+        ("CM5", CM5),
+    ];
+    for (name, p) in firsts0 {
+        let free = witness_cells(name);
+        for col in 0..WIDTH {
+            if free.contains(&col) {
+                continue;
+            }
+            v.push(tamper(
+                "hash input",
+                format!("input 0 {name}.0 cell {col}"),
+                pc(in_row(0, p, 0), col),
+            ));
+        }
+    }
+
     // Copy gaps: one `S` cell of the gap row of the dummy input's idle last block.
     for k in 0..WIDTH {
         v.push(post("gap", format!("copy gap cell {k}"), move |b, t, _| {
             *cell(t, in_end(b.d()), S + k) += F::ONE;
         }));
     }
-    // The bit of Merkle level 1 at its phase-0 row differs from the bit the gap before it
-    // carries (the placement uses the gap's copy).
+    // The bit of Merkle level 3 at its phase-0 row differs from the bit the gap before it
+    // carries (the placement uses the gap's copy; levels 0, 3, 6, … follow a gap).
     v.push(post(
         "gap",
         "bit carried across a gap".into(),
         move |b, t, _| {
-            let c = cell(t, in_row(b.d(), merkle(1), 0), BIT);
+            let c = cell(t, in_row(b.d(), merkle(3), 0), BIT);
             *c = F::ONE - *c;
         },
     ));
 
-    // Signature slot: every phase-0 cell of the slot's permutation kinds (message digest, chain
-    // steps of a message and of the checksum element, compressions, path levels with and
-    // without a gap before them, the auth root); the generator recomputes the permutation and
-    // everything downstream from the changed input. The witness cells are free: the randomizer
-    // ρ, the chain values (an end is the chain value or the step's output) and the siblings
-    // (leaf 5 of a height-3 key: bits 1, 0, 1, then pass-through levels with bit 0). The odd
-    // chain ends a compression absorbs are in `slot_cases` (at a β = 0 chain).
-    {
-        use layout::slot;
-        let sib = |l: usize| {
-            if l < 3 && (5 >> l) & 1 == 1 {
-                2..10
-            } else {
-                10..18
-            }
-        };
-        let mut perms: Vec<(String, usize, Range<usize>, Range<usize>)> =
-            vec![("MSG".into(), slot::MSG_ROW, 0..WIDTH, 2..6)];
-        for k in [0, 1, 24, 144, 145, 151] {
-            perms.push((format!("STEP{k}"), slot::step_row(k), 0..WIDTH, 2..10));
-        }
-        for t in [0, 37, 75] {
-            perms.push((format!("ABS{t}"), slot::absorb_row(t), 0..16, 0..0));
-        }
-        for l in [0, 1, 2, 3, 19] {
-            perms.push((format!("PATH{l}"), slot::path_row(l), 0..WIDTH, sib(l)));
-        }
-        perms.push(("AUTH".into(), slot::AUTH_ROW, 0..WIDTH, 0..0));
-        for (name, row, cols, free) in perms {
-            for col in cols {
-                let mut c = tamper("slot", format!("{name}.0 cell {col}"), pc(row, col));
-                c.free = free.contains(&col);
-                v.push(c);
-            }
+    // Registers: wrong initial value (`Set*`) and jumps inside a lifetime (carries).
+    for carry in [false, true] {
+        v.push(tamper(
+            "register",
+            format!("ok 12 carry={carry}"),
+            Tamper::OkReg { i: d, carry },
+        ));
+    }
+    for k in 9..13 {
+        for carry in [false, true] {
+            v.push(tamper(
+                "register",
+                format!("pd {k} carry={carry}"),
+                Tamper::PdReg { i: d, k, carry },
+            ));
         }
     }
-
-    slot_cases(&mut v);
-
-    // Registers: wrong initial value (`Set*`) and jumps inside a lifetime (carries).
-    for k in 0..8 {
+    for k in 0..9 {
         v.push(tamper(
             "register",
             format!("sk carry {k}"),
@@ -625,6 +564,75 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
             ));
         }
     }
+    // Squeeze digests, X[8], and input 0's registers (its rows are in the path region).
+    for i in [0, d] {
+        for carry in [false, true] {
+            v.push(tamper(
+                "register",
+                format!("input {i} X[8] carry={carry}"),
+                Tamper::XReg { i, carry },
+            ));
+        }
+        for k in [0, 11, 12] {
+            v.push(tamper(
+                "register",
+                format!("input {i} cm register {k}"),
+                Tamper::CmReg {
+                    out: false,
+                    idx: i,
+                    k,
+                },
+            ));
+        }
+    }
+    for k in [0, 11, 12] {
+        v.push(tamper(
+            "register",
+            format!("output 1 cm register {k}"),
+            Tamper::CmReg {
+                out: true,
+                idx: 1,
+                k,
+            },
+        ));
+    }
+    v.push(tamper(
+        "register",
+        "input 0 ok 12".into(),
+        Tamper::OkReg { i: 0, carry: false },
+    ));
+    v.push(tamper(
+        "register",
+        "input 0 pd 11".into(),
+        Tamper::PdReg {
+            i: 0,
+            k: 11,
+            carry: false,
+        },
+    ));
+    v.push(tamper(
+        "register",
+        "input 0 nk 0".into(),
+        Tamper::NkReg {
+            i: 0,
+            k: 0,
+            carry: false,
+        },
+    ));
+    v.push(tamper(
+        "merkle",
+        "input 0 leaf".into(),
+        Tamper::Node { i: 0, l: 0, k: 5 },
+    ));
+    for l in [0, 1, 2] {
+        for k in 0..2 {
+            v.push(tamper(
+                "merkle",
+                format!("MD2 carry {k} jumps at level {l}"),
+                Tamper::C2Jump { i: d, l, k },
+            ));
+        }
+    }
     v.push(post("register", "dummy flag carry".into(), |b, t, _| {
         for r in in_rc(b.d())..=in_end(b.d()) {
             *cell(t, r, DM) = F::ZERO;
@@ -637,9 +645,9 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
     // padding, position bit.
     for l in 0..MERKLE_DEPTH {
         let ks: Vec<usize> = if matches!(l, 0 | 3 | 4) {
-            (0..10).collect()
+            (0..13).collect()
         } else {
-            vec![l % 10]
+            vec![l % 13]
         };
         for &k in &ks {
             let phases: &[usize] = if l == 3 { &[0, 2] } else { &[0] };
@@ -648,6 +656,11 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
                     "merkle",
                     format!("feed-forward {k} at level {l} from phase {phase}"),
                     Tamper::FeedForward { i: d, l, k, phase },
+                ));
+                v.push(tamper(
+                    "merkle",
+                    format!("MB feed-forward {k} at level {l} from phase {phase}"),
+                    Tamper::FeedForwardB { i: d, l, k, phase },
                 ));
             }
             for bit in [0, 1] {
@@ -660,11 +673,18 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
                 ));
             }
         }
-        for col in 20..WIDTH {
+        for &k in &ks {
             v.push(tamper(
                 "merkle",
-                format!("M{l}.0 cell {col}"),
-                pc(in_row(d, merkle(l), 0), col),
+                format!("h1 {k} at level {l}"),
+                Tamper::H1 { i: d, l, k },
+            ));
+        }
+        for col in 13..WIDTH {
+            v.push(tamper(
+                "merkle",
+                format!("MB{l}.0 cell {col}"),
+                pc(in_row(d, merkle_b(l), 0), col),
             ));
         }
         v.push(tamper(
@@ -694,7 +714,7 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
     }
 
     // Public inputs.
-    for k in 0..10 {
+    for k in 0..13 {
         v.push(post("public", format!("root {k}"), move |_, _, p| {
             p[pv::ROOT + k] += F::ONE;
         }));
@@ -709,7 +729,7 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
         }
     }
     for i in 0..n_in {
-        for k in 0..8 {
+        for k in 0..9 {
             v.push(tamper(
                 "public",
                 format!("nf[{i}] {k}"),
@@ -821,252 +841,6 @@ pub(super) fn cases(n_in: usize) -> Vec<Case> {
         }
     }
     v
-}
-
-/// `+1` if `x` is even, else `−1`: `x ± 1` keeps the bit length of `x` (and the bits above).
-fn pm1(x: F) -> F {
-    if x.as_canonical_u32().is_multiple_of(2) {
-        F::ONE
-    } else {
-        F::NEG_ONE
-    }
-}
-
-/// `Tamper::SlotJumps` of up to four jumps `(row, col, delta)`.
-fn jumps(js: &[(usize, usize, F)]) -> Tamper {
-    let mut a = [(0, 0, F::ZERO); 4];
-    a[..js.len()].copy_from_slice(js);
-    Tamper::SlotJumps(a)
-}
-
-/// A slot tamper of register jumps computed from the base transaction.
-fn slot_jumps(
-    name: String,
-    js: impl Fn(&Base) -> Vec<(usize, usize, F)> + Send + Sync + 'static,
-) -> Case {
-    case("slot", name, move |b| {
-        b.trace_of(b.wf.clone(), jumps(&js(b)))
-    })
-}
-
-/// Precise tampers of the signature slot (Q18), in the constraint order of
-/// `TxAir::eval_slot`. The base signature (leaf q = 5 = 0b101 of a height-3 key) has real
-/// levels 0–2 with bits 1, 0, 1 and pass-through levels 3–19. A register jump keeps every
-/// value computed from the jumped register consistent (`Tamper::SlotJumps`); a value moved by
-/// `pm1` keeps its bit length, so every remainder is still peeled exactly.
-#[allow(clippy::too_many_lines)]
-fn slot_cases(v: &mut Vec<Case>) {
-    use layout::slot::{
-        self, ACCW, AUTH_ROW, BETA, BITP, BITS_PER_ELEM, CHAIN_ROW, CSUM, KC, LEFT, MSG_BITS,
-        MSG_ELEMS, MSG_ROW, MU, NPASS, PASS, PATH_ROW, PEND, Q, QACC, QB_ROW, REM, absorb_row,
-        path_row, step_row,
-    };
-    let ph4 = ROWS_PER_PERM - 1;
-    let r4 = move |k: usize| step_row(k) + ph4;
-    let one = F::ONE;
-    let pc = |row: usize, col: usize| Tamper::PermCell { row, col };
-    // A message step with β = 0 (an even one if `even`) whose element has bits left and whose
-    // loaded value is not 0 (so β = 2 can be peeled from it).
-    let zero_step = move |b: &Base, even: bool| -> usize {
-        (0..MSG_BITS)
-            .find(|&k| {
-                let j = k % BITS_PER_ELEM;
-                let loaded = if j == 0 { MU } else { REM };
-                b.sv(r4(k), BETA) == F::ZERO
-                    && (!even || k.is_multiple_of(2))
-                    && j != BITS_PER_ELEM - 1
-                    && b.sv(r4(k), loaded) != F::ZERO
-            })
-            .expect("a zero bit")
-    };
-
-    // MSG.4 → MU; the MU carry before the QB row (the QB row splits the jumped value).
-    let mu0 = MSG_ROW + ROWS_PER_PERM;
-    for e in 0..MSG_ELEMS {
-        for (what, row) in [("MSG.4 output", mu0), ("head carry", mu0 + 1)] {
-            v.push(slot_jumps(format!("MU {e} {what}"), move |b| {
-                vec![(row, MU + e, pm1(b.sv(mu0, MU + e)))]
-            }));
-        }
-    }
-    // QB row: a non-boolean quotient bit (another bit flipped, the quotient unchanged); the
-    // inverse cell; the remainder into the chains and its carry.
-    for e in 0..MSG_ELEMS {
-        for j in 0..7 {
-            v.push(post(
-                "slot",
-                format!("QB element {e} bit {j} not boolean"),
-                move |_, t, _| {
-                    let jj = (j + 1) % 7;
-                    let bj = *cell(t, QB_ROW, 8 * e + jj);
-                    let d = bj.double() - F::ONE;
-                    *cell(t, QB_ROW, 8 * e + jj) = F::ONE - bj;
-                    let scale = F::from_u32(1 << jj) * F::from_u32(1 << j).inverse();
-                    *cell(t, QB_ROW, 8 * e + j) += d * scale;
-                },
-            ));
-        }
-        v.push(post(
-            "slot",
-            format!("QB element {e} inverse"),
-            move |_, t, _| *cell(t, QB_ROW, 8 * e + 7) += F::ONE,
-        ));
-        for (what, row) in [("QB remainder", CHAIN_ROW), ("chain carry", CHAIN_ROW + 1)] {
-            v.push(slot_jumps(format!("MU {e} {what}"), move |b| {
-                vec![(row, MU + e, pm1(b.sv(CHAIN_ROW, MU + e)))]
-            }));
-        }
-    }
-    // Chain-region start values and carries.
-    for (what, row) in [("start", CHAIN_ROW), ("carry", CHAIN_ROW + 1)] {
-        for k in 0..8 {
-            v.push(slot_jumps(format!("ACCW {k} {what}"), move |_| {
-                vec![(row, ACCW + k, one)]
-            }));
-        }
-        v.push(slot_jumps(format!("CSUM {what}"), move |_| {
-            vec![(row, CSUM, one)]
-        }));
-        v.push(slot_jumps(format!("KC {what}"), move |_| {
-            vec![(row, KC, one)]
-        }));
-    }
-    // Step outputs: β = 2 on an even remainder (peeled consistently: REM' = rem/2 − 1,
-    // CSUM' = CSUM − 1, the end is the step output); KC, REM, CSUM and MU after step 0 (an
-    // element load), the REM carry.
-    v.push(slot_jumps("β = 2".into(), move |b| {
-        vec![(r4(zero_step(b, false)), BETA, F::TWO)]
-    }));
-    let s1 = r4(0) + 1;
-    v.push(slot_jumps("KC update".into(), move |_| vec![(s1, KC, one)]));
-    v.push(slot_jumps("REM peeling".into(), move |b| {
-        vec![(s1, REM, pm1(b.sv(s1, REM)))]
-    }));
-    v.push(slot_jumps("REM carry".into(), move |b| {
-        vec![(s1 + 1, REM, pm1(b.sv(s1, REM)))]
-    }));
-    v.push(slot_jumps("CSUM update".into(), move |_| {
-        vec![(s1, CSUM, one)]
-    }));
-    for e in 0..MSG_ELEMS - 1 {
-        v.push(slot_jumps(format!("MU {e} shift"), move |b| {
-            vec![(s1, MU + e, pm1(b.sv(s1, MU + e)))]
-        }));
-    }
-    // Chain ends of β = 0 steps (the even end in PEND, the odd end into the compression), the
-    // PEND carry, the compression output.
-    for k in 0..8 {
-        v.push(slot_jumps(format!("PEND {k} end"), move |b| {
-            vec![(r4(zero_step(b, true)), PEND + k, one)]
-        }));
-        v.push(slot_jumps(format!("PEND {k} carry"), move |_| {
-            vec![(s1, PEND + k, one)]
-        }));
-        v.push(case("slot", format!("odd end {k}"), move |b| {
-            let t = (0..slot::N_PAIRS)
-                .find(|&t| b.sv(r4(2 * t + 1), BETA) == F::ZERO)
-                .expect("a zero bit");
-            b.trace_of(b.wf.clone(), pc(absorb_row(t), 16 + k))
-        }));
-        v.push(slot_jumps(format!("ACCW {k} compression"), move |_| {
-            vec![(absorb_row(0) + ROWS_PER_PERM, ACCW + k, one)]
-        }));
-    }
-    // Path. The node entering a level is changed (its input; LEFT follows it): the leaf placed
-    // by bit 0 (q = 4) and by bit 1, a real level's output placed by bit 0 and by bit 1, a
-    // pass-through level's output. LEFT differs from the input, or jumps.
-    for k in 0..8 {
-        v.push(edited(
-            "slot",
-            format!("leaf {k} placed by bit 0"),
-            pc(path_row(0), 2 + k),
-            |_, w| w.slot.q = F::from_u32(4),
-            none,
-        ));
-        for (what, l, col) in [
-            ("leaf placed by bit 1", 0, 10),
-            ("node into level 1 (bit 0)", 1, 2),
-            ("node into level 2 (bit 1)", 2, 10),
-            ("pass-through node into level 4", 4, 2),
-        ] {
-            v.push(tamper(
-                "slot",
-                format!("{what} {k}"),
-                pc(path_row(l), col + k),
-            ));
-        }
-        v.push(slot_jumps(format!("LEFT {k} at level 1"), move |_| {
-            vec![(path_row(1), LEFT + k, one)]
-        }));
-        v.push(slot_jumps(format!("LEFT {k} carry"), move |_| {
-            vec![(path_row(1) + 1, LEFT + k, one)]
-        }));
-    }
-    // Level 1's bit is 2 (both children are the node; q counts 2·2^1).
-    v.push(slot_jumps("path bit 2".into(), move |_| {
-        vec![(path_row(1), BITP, F::TWO), (0, Q, F::from_u32(4))]
-    }));
-    // The last level of a height-19 tree has pass flag 2 (root = out + 2·(LEFT − out), h = 18).
-    v.push(edited(
-        "slot",
-        "pass flag 2".into(),
-        jumps(&[(path_row(19), PASS, one)]),
-        |_, w| w.slot.h = 19,
-        none,
-    ));
-    // Pass-through level 3 with bit 1 (it passes the sibling; q counts 2^3).
-    v.push(slot_jumps(
-        "pass-through level with bit 1".into(),
-        move |_| vec![(path_row(3) - 1, BITP, one), (0, Q, F::from_u32(8))],
-    ));
-    // QACC and NPASS: start values, updates, carries (q counts the extra 1).
-    for (what, row) in [
-        ("start", PATH_ROW),
-        ("update", path_row(1)),
-        ("carry", path_row(1) + 1),
-    ] {
-        v.push(slot_jumps(format!("QACC {what}"), move |_| {
-            vec![(row, QACC, one), (0, Q, one)]
-        }));
-        v.push(slot_jumps(format!("NPASS {what}"), move |_| {
-            vec![(row, NPASS, one)]
-        }));
-    }
-    // Level 2 is a pass-through level (bit 0, q = 1) followed by the real level 3.
-    v.push(slot_jumps(
-        "pass-through before a real level".into(),
-        move |_| {
-            vec![
-                (path_row(2), PASS, one),
-                (path_row(2), BITP, F::NEG_ONE),
-                (0, Q, -F::from_u32(4)),
-                (path_row(3) - 1, PASS, F::NEG_ONE),
-            ]
-        },
-    ));
-    // The leaf index differs from the path bits.
-    v.push(slot_jumps("leaf index".into(), move |_| vec![(0, Q, one)]));
-    // Q jumps after MSG.0 (to q = 7: level 1's bit is 1).
-    v.push(slot_jumps("Q carry".into(), move |_| {
-        vec![(1, Q, F::TWO), (path_row(1), BITP, one)]
-    }));
-    // Path flags inside a level: level 1's bit from phase 1 (q counts 2^1); level 2 a
-    // pass-through level from phase 1 (it outputs LEFT, NPASS counts it, h = 2).
-    v.push(slot_jumps("BITP carry".into(), move |_| {
-        vec![(path_row(1) + 1, BITP, one), (0, Q, F::TWO)]
-    }));
-    v.push(slot_jumps("PASS carry".into(), move |_| {
-        vec![(path_row(2) + 1, PASS, one)]
-    }));
-    // The AUTH output, and the AR carry into the inputs.
-    for k in 0..8 {
-        v.push(slot_jumps(format!("AR {k} auth output"), move |_| {
-            vec![(AUTH_ROW + ROWS_PER_PERM, AR + k, one)]
-        }));
-        v.push(slot_jumps(format!("AR {k} carry"), move |_| {
-            vec![(AUTH_ROW + ROWS_PER_PERM + 1, AR + k, one)]
-        }));
-    }
 }
 
 // ------------------------------------------------------------------ coverage
@@ -1208,12 +982,12 @@ fn coverage(n_in: usize, expected_total: usize) {
 
 #[test]
 fn coverage_2_to_2() {
-    coverage(2, 1022);
+    coverage(2, 885);
 }
 
 #[test]
 fn coverage_8_to_2() {
-    coverage(8, 1070);
+    coverage(8, 939);
 }
 
 #[test]
@@ -1226,15 +1000,15 @@ fn row_helpers_match_schedule() {
         };
         let d = n_in - 1;
         assert!(is(in_row(d, NK, 0), Seg::In(d), Perm::Nk, 0));
-        assert!(is(in_row(d, CM3, 4), Seg::In(d), Perm::Cm3, 4));
+        assert!(is(in_row(d, CM5, 4), Seg::In(d), Perm::Cm5, 4));
         assert!(is(
-            in_row(d, merkle(31), 4),
+            in_row(d, merkle_b(31), 4),
             Seg::In(d),
-            Perm::Merkle(31),
+            Perm::MerkleB(31),
             4
         ));
-        assert!(is(out_row(n_in, 1, RHO, 0), Seg::Out(1), Perm::Rho, 0));
-        assert!(is(out_row(n_in, 1, OCM3, 4), Seg::Out(1), Perm::Cm3, 4));
+        assert!(is(out_row(n_in, 1, RHO, 0), Seg::Out(1), Perm::Rho1, 0));
+        assert!(is(out_row(n_in, 1, OCM5, 4), Seg::Out(1), Perm::Cm5, 4));
         assert_eq!(rows[in_rc(d)].row, Row::RangeCheck);
         assert_eq!(rows[out_rc(n_in, 1)].row, Row::RangeCheck);
         assert_eq!(rows[fee_row(n_in)].row, Row::FeeCheck);
@@ -1257,96 +1031,61 @@ fn without_constraint_removes_one_index() {
 
 /// Register cells live on each row, written down from the documented lifetimes (`layout`
 /// module docs; independently of `layout::logical_columns`): `live[row]` holds the columns of
-/// `R ‖ V ‖ AR` that a constraint reads on that row or that a carry ties to a neighbour.
+/// `R ‖ V` that a constraint reads on that row or that a carry ties to a neighbour.
 pub(super) fn live_registers(n_in: usize, height: usize) -> Vec<BTreeSet<usize>> {
-    use layout::slot::{self, BETA, BITP, CSUM, KC, LEFT, MU, NPASS, PASS, PEND, Q, QACC, REM};
     let mut live = vec![BTreeSet::new(); height];
     let mut put = |rows: std::ops::RangeInclusive<usize>, cols: Range<usize>| {
         for r in rows {
             live[r].extend(cols.clone());
         }
     };
-    let blk = layout::BLOCK;
     // Inputs.
     for i in 0..n_in {
         let at = |p: usize, ph: usize| in_row(i, p, ph);
         let seg = layout::input_row(i)..=in_end(i);
-        put(at(NK, 0)..=at(AK, 0), RA..RA + 8);
-        put(at(NK, 4)..=at(PD2, 4), RB..RB + 8);
-        put(at(PD2, 4)..=at(CM1, 0), RA..RA + 8);
-        put(at(NF1, 0)..=at(CM1, 4), RB..RB + 8);
+        // CarryA ties all 13 cells of R_a, also where only some of them are read.
+        put(at(NK, 0)..=at(AK, 0), RA..RA + 13);
+        put(at(AK, 4)..=at(OK1, 4), RA..RA + 13);
+        put(at(OK2, 4)..=at(PD1, 4), RA..RA + 13);
+        put(at(PD2, 4)..=at(CM1, 4), RA..RA + 13);
+        put(at(CM4, 4)..=at(CM5, 4), RA..RA + 13);
+        put(at(NK, 4)..=at(NF1, 0), RB..RB + 9);
+        put(at(NF1, 1)..=at(CM2, 4), RB..RB + 9);
+        let mut place = at(CM5, 4);
         for l in 0..MERKLE_DEPTH {
-            put(at(merkle(l), 0)..=at(merkle(l), 4), R..R + 10);
-            put(at(merkle(l), 0)..=at(merkle(l), 0), BIT..BIT + 1);
-            if l > 0 && at(merkle(l), 0) % blk == 0 {
-                put(at(merkle(l), 0) - 1..=at(merkle(l), 0) - 1, BIT..BIT + 1);
-            }
+            put(at(merkle(l), 0)..=at(merkle(l), 4), R..R + 13);
+            put(at(merkle_b(l), 0)..=at(merkle_b(l), 4), R..R + 13);
+            put(place + 1..=at(merkle_b(l), 0), C2..C2 + 2);
+            put(place + 1..=at(merkle(l), 0), BIT..BIT + 1);
+            place = at(merkle_b(l), 4);
         }
-        put(seg.clone(), V..V + 4);
-        put(seg, AR..AR + 8);
+        put(seg, V..V + 4);
     }
-    // The last input's carry of AR ends on the first output row.
-    put(
-        layout::output_row(n_in, 0)..=layout::output_row(n_in, 0),
-        AR..AR + 8,
-    );
     // Outputs.
     for j in 0..N_OUT {
         let at = |p: usize, ph: usize| out_row(n_in, j, p, ph);
-        put(at(RHO, 4)..=at(OCM1, 4), RB..RB + 8);
+        put(at(RHO2, 4)..=at(OCM2, 4), RB..RB + 9);
+        put(at(OCM4, 4)..=at(OCM5, 4), RA..RA + 13);
         put(layout::output_row(n_in, j)..=out_rc(n_in, j), V..V + 4);
     }
-    // Slot: head and chains.
-    let chain = slot::CHAIN_ROW..=slot::PATH_ROW - 1;
-    let msg_end = slot::CHAIN_ROW + slot::MSG_BLOCKS * blk;
-    put(
-        slot::MSG_ROW..=slot::path_row(slot::H_MAX - 1) + 4,
-        Q..Q + 1,
-    );
-    put(slot::MSG_ROW + 5..=msg_end, MU..MU + 6);
-    put(chain.clone(), slot::ACCW..slot::ACCW + 8);
-    put(chain.clone(), REM..REM + 1);
-    put(chain.clone(), KC..KC + 1);
-    put(
-        slot::CHAIN_ROW..=slot::step_row(slot::MSG_BITS) + 4,
-        CSUM..CSUM + 1,
-    );
-    for t in 0..slot::N_PAIRS {
-        let b0 = slot::CHAIN_ROW + t * blk;
-        put(b0 + 4..=b0 + 10, PEND..PEND + 8);
-        put(b0 + 4..=b0 + 4, BETA..BETA + 1);
-        put(b0 + 9..=b0 + 9, BETA..BETA + 1);
-    }
-    // Path: a level's registers from the gap before it (if any) to its phase 4.
-    for l in 0..slot::H_MAX {
-        let r0 = slot::path_row(l);
-        let from = if l > 0 && r0.is_multiple_of(blk) {
-            r0 - 1
-        } else {
-            r0
-        };
-        put(from..=r0 + 4, LEFT..LEFT + 8);
-        for c in [NPASS, BITP, PASS, QACC] {
-            put(from..=r0 + 4, c..c + 1);
-        }
-    }
-    // AR from the row after AUTH.4.
-    put(slot::AUTH_ROW + 5..=slot::AUTH_ROW + 5, AR..AR + 8);
     live
 }
 
 /// The documented free cells (`layout` module docs): cells no constraint reads.
-pub(super) fn documented_free(kind: layout::RowKind, live: &BTreeSet<usize>, col: usize) -> bool {
+pub(super) fn documented_free(
+    _row: usize,
+    kind: layout::RowKind,
+    live: &BTreeSet<usize>,
+    col: usize,
+) -> bool {
     use layout::{A, Row, Seg};
-    let reg =
-        (R..R + 16).contains(&col) || (V..V + 4).contains(&col) || (AR..AR + 8).contains(&col);
+    let reg = (R..R + 22).contains(&col) || (V..V + 4).contains(&col);
     if col == DM || (ACC..ACC + 4).contains(&col) {
         return false;
     }
     match kind.row {
         Row::RangeCheck | Row::FeeCheck => col >= R + 16 && reg && !live.contains(&col),
         Row::Balance => (S + 15..R + 16).contains(&col) || (reg && !live.contains(&col)),
-        Row::SlotBits => col >= A + WIDTH && reg && !live.contains(&col),
         Row::Gap => {
             let copy = kind.seg != Seg::Pad;
             (A..A + WIDTH).contains(&col)
@@ -1451,7 +1190,7 @@ fn single_cell_census() {
         let live = live_registers(n_in, height);
         let bad: Vec<String> = census_records(n_in)
             .iter()
-            .filter(|c| c.free() != documented_free(rows[c.row], &live[c.row], c.col))
+            .filter(|c| c.free() != documented_free(c.row, rows[c.row], &live[c.row], c.col))
             .map(|c| format!("row {} {:?} col {}", c.row, rows[c.row], c.col))
             .collect();
         assert!(
@@ -1459,27 +1198,40 @@ fn single_cell_census() {
             "{n_in}->2 census differs:\n{}",
             bad.join("\n")
         );
-        // The window evaluation agrees with the full check.
+        // The window evaluation agrees with the full check. The last row is the balance row
+        // (2→2 fills its height exactly), so both windows touching it see the change.
         let mut t = h.clone();
         *cell(&mut t, height - 1, ACC) += F::ONE;
-        let full: Vec<_> = violated(&base.air, &t, &pv).into_iter().collect();
-        assert_eq!(full, violated_at(&base.air, &t, &pv, height - 2));
+        let full: BTreeSet<usize> = violated(&base.air, &t, &pv).into_iter().collect();
+        let mut win: BTreeSet<usize> = violated_at(&base.air, &t, &pv, height - 2)
+            .into_iter()
+            .collect();
+        win.extend(violated_at(&base.air, &t, &pv, height - 1));
+        assert_eq!(full, win);
     }
 }
 
 // ------------------------------------------------------------------ register lifetimes
 
 /// Register carries in evaluation order (`TxAir::eval`, group `Regs`): first column, width.
-pub(super) const CARRIES: [(usize, usize); 6] =
-    [(RA, 8), (RB, 8), (R, 10), (V, 4), (DM, 1), (BIT, 1)];
+pub(super) const CARRIES: [(usize, usize); 7] = [
+    (RA, 13),
+    (RB, 9),
+    (R, 13),
+    (C2, 2),
+    (V, 4),
+    (DM, 1),
+    (BIT, 1),
+];
 /// Constraints of group `Regs` after the carries: the copy gaps (24).
 const GAP_COPY: usize = WIDTH;
 const CARRY_A: usize = 0;
 const CARRY_B: usize = 1;
 const CARRY_FF: usize = 2;
-const CARRY_V: usize = 3;
-const CARRY_DM: usize = 4;
-const CARRY_BIT: usize = 5;
+const CARRY_C2: usize = 3;
+const CARRY_V: usize = 4;
+const CARRY_DM: usize = 5;
+const CARRY_BIT: usize = 6;
 
 /// One register lifetime: the register `CARRIES[carry]` holds one value on rows
 /// `first..=last`.
@@ -1506,16 +1258,24 @@ pub(super) fn lifetimes(n_in: usize) -> Vec<Lifetime> {
     for i in 0..n_in {
         let at = |p: usize, ph: usize| in_row(i, p, ph);
         add(format!("input {i} sk"), CARRY_A, at(NK, 0), at(AK, 0));
-        add(format!("input {i} nk"), CARRY_B, at(NK, 4), at(PD2, 4));
-        add(format!("input {i} pd"), CARRY_A, at(PD2, 4), at(CM1, 0));
-        add(format!("input {i} rho"), CARRY_B, at(NF1, 0), at(CM1, 4));
+        add(format!("input {i} X[8]"), CARRY_A, at(AK, 4), at(OK1, 4));
+        add(format!("input {i} nk"), CARRY_B, at(NK, 4), at(NF1, 0));
+        add(format!("input {i} ok"), CARRY_A, at(OK2, 4), at(PD1, 4));
+        add(format!("input {i} pd"), CARRY_A, at(PD2, 4), at(CM1, 4));
+        add(format!("input {i} cm"), CARRY_A, at(CM4, 4), at(CM5, 4));
+        add(format!("input {i} rho"), CARRY_B, at(NF1, 1), at(CM2, 4));
+        let mut place = at(CM5, 4);
         for l in 0..MERKLE_DEPTH {
-            let (m0, m4) = (at(merkle(l), 0), at(merkle(l), 4));
-            add(format!("input {i} M{l} feed-forward"), CARRY_FF, m0, m4);
-            // A level that starts a block gets its position bit from the gap before it.
-            if l > 0 && m0.is_multiple_of(layout::BLOCK) {
-                add(format!("input {i} M{l} bit"), CARRY_BIT, m0 - 1, m0);
+            let (a0, a4) = (at(merkle(l), 0), at(merkle(l), 4));
+            let (b0, b4) = (at(merkle_b(l), 0), at(merkle_b(l), 4));
+            add(format!("input {i} MA{l} feed-forward"), CARRY_FF, a0, a4);
+            add(format!("input {i} MB{l} feed-forward"), CARRY_FF, b0, b4);
+            add(format!("input {i} M{l} carry"), CARRY_C2, place + 1, b0);
+            // A level after a gap gets its position bit from the gap.
+            if place + 1 != a0 {
+                add(format!("input {i} M{l} bit"), CARRY_BIT, place + 1, a0);
             }
+            place = b4;
         }
         add(format!("input {i} V"), CARRY_V, at(NK, 0), in_end(i));
         add(
@@ -1530,9 +1290,10 @@ pub(super) fn lifetimes(n_in: usize) -> Vec<Lifetime> {
         add(
             format!("output {j} rho_out"),
             CARRY_B,
-            at(RHO, 4),
-            at(OCM1, 4),
+            at(RHO2, 4),
+            at(OCM2, 4),
         );
+        add(format!("output {j} cm"), CARRY_A, at(OCM4, 4), at(OCM5, 4));
         add(
             format!("output {j} V"),
             CARRY_V,
@@ -1553,8 +1314,7 @@ pub(super) fn lifetimes(n_in: usize) -> Vec<Lifetime> {
 /// the last row, so that carry is the only constraint linking the two halves. The test checks
 /// that the window `(r − 1, r)` violates exactly that constraint (removing the carry selector
 /// on any single transition fails it); `single_cell_census` cannot see such a gap, since a
-/// single changed cell is still read by its other neighbour. The slot registers and `AR` have
-/// their own census, `tests::selectors::slot_lifetime_suffix_census`.
+/// single changed cell is still read by its other neighbour.
 #[test]
 fn lifetime_suffix_census() {
     for n_in in [2, 8] {
@@ -1636,10 +1396,10 @@ fn segment_uniformity() {
     for n_in in [2, 8] {
         let (base, ranges) = shape(n_in);
         let end = |g: Group| ranges.iter().find(|(x, _)| *x == g).expect("group").1.end;
-        // The nullifier bindings (8 per input) end group C5, the commitment bindings (10 per
+        // The nullifier bindings (9 per input) end group C5, the commitment bindings (11 per
         // output) end group C9.
-        let nf = end(Group::C5) - 8 * n_in;
-        let cm = end(Group::C9) - 10 * N_OUT;
+        let nf = end(Group::C5) - 9 * n_in;
+        let cm = end(Group::C9) - 13 * N_OUT;
         let h = base.air.height();
         let w = TRACE_WIDTH;
         let mut rng = StdRng::seed_from_u64(77);
@@ -1675,9 +1435,9 @@ fn segment_uniformity() {
         };
         let mut bad = Vec::new();
         for off in 0..ROWS_PER_INPUT {
-            let reference = norm(layout::input_row(0) + off, 0, nf, n_in, 8);
+            let reference = norm(layout::input_row(0) + off, 0, nf, n_in, 9);
             for i in 1..n_in {
-                let got = norm(layout::input_row(i) + off, i, nf, n_in, 8);
+                let got = norm(layout::input_row(i) + off, i, nf, n_in, 9);
                 if got != reference {
                     let diff: Vec<_> = got.symmetric_difference(&reference).collect();
                     bad.push(format!("input {i} row {off}: {diff:?}"));
@@ -1685,8 +1445,8 @@ fn segment_uniformity() {
             }
         }
         for off in 0..ROWS_PER_OUTPUT {
-            let reference = norm(out_row(n_in, 0, 0, 0) + off, 0, cm, N_OUT, 10);
-            let got = norm(out_row(n_in, 1, 0, 0) + off, 1, cm, N_OUT, 10);
+            let reference = norm(out_row(n_in, 0, 0, 0) + off, 0, cm, N_OUT, 13);
+            let got = norm(out_row(n_in, 1, 0, 0) + off, 1, cm, N_OUT, 13);
             if got != reference {
                 let diff: Vec<_> = got.symmetric_difference(&reference).collect();
                 bad.push(format!("output 1 row {off}: {diff:?}"));
@@ -1700,13 +1460,13 @@ fn segment_uniformity() {
         // The blocks are the bindings: input 0 binds nf[0] on its NF2.4 row and output 0 binds
         // cm_out[0] on its CM3.4 row, and no other row does.
         let own_nf: Vec<usize> = (0..h)
-            .filter(|&r| norm(r, 0, nf, n_in, 8).contains(&(1, 0)))
+            .filter(|&r| norm(r, 0, nf, n_in, 9).contains(&(1, 0)))
             .collect();
         assert_eq!(own_nf, [in_row(0, NF2, 4)]);
         let own_cm: Vec<usize> = (0..h)
-            .filter(|&r| norm(r, 0, cm, N_OUT, 10).contains(&(1, 0)))
+            .filter(|&r| norm(r, 0, cm, N_OUT, 13).contains(&(1, 0)))
             .collect();
-        assert_eq!(own_cm, [out_row(n_in, 0, OCM3, 4)]);
+        assert_eq!(own_cm, [out_row(n_in, 0, OCM5, 4)]);
     }
 }
 
@@ -1867,10 +1627,10 @@ precise_tests! {
     c1_wrong_nk: by_name("nk 0 carry=false"), Expect::One(Group::C1);
     c1_ak_from_other_sk: by_name("AK.0 cell 2"), Expect::One(Group::C1);
     c2_wrong_ok: by_name("PD1.0 cell 2"), Expect::One(Group::C2);
-    c2_owner_type: by_name("type flag 2"), Expect::One(Group::C2);
-    c3_wrong_pd: by_name("pd 0 carry=false"), Expect::One(Group::C3);
+    c2_owner_type: by_name("OK1.0 cell 2"), Expect::One(Group::C2);
+    c3_wrong_pd: by_name("CM1.0 cell 3"), Expect::One(Group::C3);
     c4_wrong_leaf: wrong_real_leaf, Expect::One(Group::C4);
-    c4_value_not_absorbed: by_name("CM1.0 cell 10"), Expect::One(Group::C4);
+    c4_value_not_absorbed: by_name("CM2.0 cell 5"), Expect::One(Group::C4);
     c5_nf_other_key: by_name("NF1.0 cell 2"), Expect::One(Group::C5);
     c5_wrong_public_nullifier: by_name("nf[1] 3"), Expect::One(Group::C5);
     c6_path_to_another_root: by_name("root 9"), Expect::One(Group::C6);
@@ -1880,8 +1640,8 @@ precise_tests! {
     c7_position_bit_two: real_bit_two, Expect::One(Group::C7);
     c7_dummy_not_boolean: by_name("dummy flag 2 on a real zero-value input"), Expect::One(Group::C7);
     c8_wrong_rho_out: by_name("rho_out 0"), Expect::One(Group::C8);
-    c8_rho_wrong_index: by_name("RHO.0 cell 10"), Expect::One(Group::C8);
-    c9_value_not_absorbed: by_name("OCM1.0 cell 10"), Expect::One(Group::C9);
+    c8_rho_wrong_index: by_name("RHO2.0 cell 0"), Expect::One(Group::C8);
+    c9_value_not_absorbed: by_name("OCM2.0 cell 5"), Expect::One(Group::C9);
     c9_wrong_output_commitment: by_name("cm_out[1] 4"), Expect::One(Group::C9);
     c10_value_overflow_mod_p: value_overflow_mod_p, Expect::One(Group::C10);
     c10_limb_is_two_pow_16: limb_is_two_pow_16, Expect::One(Group::C10);
@@ -1896,5 +1656,7 @@ precise_tests! {
     sponge_wrong_domain: by_name("NK.0 cell 0"), Expect::One(Group::Sponge);
     sponge_wrong_length: by_name("CM1.0 cell 1"), Expect::One(Group::Sponge);
     sponge_nonzero_capacity: by_name("RHO.0 cell 12"), Expect::One(Group::Sponge);
-    c3_pd_second_chunk: by_name("PD2.0 cell 5"), Expect::One(Group::C3);
+    c3_pd_second_chunk: by_name("PD2.0 cell 2"), Expect::One(Group::C3);
+    sponge_squeeze_digest: by_name("pd 0 carry=false"), Expect::One(Group::Sponge);
+    c6_md2_intermediate: by_name("h1 3 at level 3"), Expect::One(Group::C6);
 }

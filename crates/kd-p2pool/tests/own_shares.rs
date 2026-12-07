@@ -10,7 +10,7 @@ use common::{Builder, pd, small_params};
 use kd_p2pool::zone::OwnShares;
 
 /// pd 2 is the node's own destination in these tests.
-fn is_own(p: &[u8; 32]) -> bool {
+fn is_own(p: &[u8; 52]) -> bool {
     *p == pd(2)
 }
 
@@ -120,7 +120,7 @@ fn the_record_survives_a_restart_and_a_missing_one_is_guessed() {
     own.insert(o[1].id());
     let text = own.encode();
     let back = OwnShares::decode(
-        &format!("{text}garbage\n{}\n", hex::encode([7u8; 32])),
+        &format!("{text}garbage\n{}\n", hex::encode([7u8; 48])),
         &b.chain,
     );
     assert_eq!(back, own, "unknown ids and bad lines are skipped");

@@ -33,7 +33,7 @@ enum Keys {
     Given {
         base: Box<Relation>,
         step: Box<Relation>,
-        vk_c: [u8; 48],
+        vk_c: [u8; kd_core::field::PROOF_DIGEST_BYTES],
     },
 }
 
@@ -103,7 +103,7 @@ impl EpochVerifier {
     }
 
     /// `VK_C` this verifier pins.
-    pub fn vk_c(&self) -> Result<[u8; 48], EpochError> {
+    pub fn vk_c(&self) -> Result<[u8; kd_core::field::PROOF_DIGEST_BYTES], EpochError> {
         match &self.keys {
             Keys::Given { vk_c, .. } => Ok(*vk_c),
             Keys::Pinned { .. } => crate::keys::vk_c(&self.set)

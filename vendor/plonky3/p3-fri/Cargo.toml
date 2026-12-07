@@ -136,6 +136,9 @@ version = "=0.9.0-rc.2"
 [dev-dependencies.p3-keccak]
 version = "=0.9.0-rc.2"
 
+[dev-dependencies.p3-koala-bear]
+version = "=0.9.0-rc.2"
+
 [dev-dependencies.p3-merkle-tree]
 version = "=0.9.0-rc.2"
 

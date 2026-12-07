@@ -19,7 +19,7 @@ fn boundary_opening_is_the_record_of_last_e_minus_1() {
     use std::collections::BTreeMap;
     let rec = |h: u64| Record {
         height: h,
-        block_id: [u8::try_from(h % 251).expect("byte"); 32],
+        block_id: [u8::try_from(h % 251).expect("byte"); 48],
         state_root: kd_epoch::statement::digest_bytes(&dig(h)),
         f_min: u128::from(h),
         w_prime: h,

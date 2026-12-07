@@ -55,7 +55,7 @@ struct Args {
     /// Run on a devnet: the same as `--network devnet`.
     #[arg(long, conflicts_with = "network")]
     devnet: bool,
-    /// Payout destination for every epoch: a 32-byte hex `pd` or a full address (reused: the
+    /// Payout destination for every epoch: a 52-byte hex `pd` or a full address (reused: the
     /// payouts of different epochs are linkable; prefer --payout-wallet-rpc).
     #[arg(long, conflicts_with = "payout_wallet_rpc")]
     payout: Option<String>,
@@ -356,6 +356,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help of `--payout` names the `pd` length `parse_payout` requires.
+    #[test]
+    fn payout_help_names_the_pd_length() {
+        use clap::CommandFactory as _;
+        let cmd = Args::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "payout")
+            .expect("--payout");
+        let help = arg.get_help().expect("help").to_string();
+        let want = format!("{}-byte hex `pd`", kd_core::field::WIDE_BYTES);
+        assert!(help.contains(&want), "{help}");
+    }
 
     /// D189: the mainnet by default (refused before the launch, in `main`), `--testnet` and
     /// `--devnet` for the others, exclusive; the node RPC follows the network.

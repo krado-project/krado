@@ -416,7 +416,7 @@ mod tests {
     fn work() -> Arc<EpochWork> {
         let mut e = EpochBuilder::new(0, 720, 100, genesis_start());
         e.fill(|h| SynthBlock::miner(h, 2_000_000));
-        Arc::new(EpochWork::new(e.build().unwrap(), Pd::new([5; 32]).unwrap()).unwrap())
+        Arc::new(EpochWork::new(e.build().unwrap(), Pd::new([5; 52]).unwrap()).unwrap())
     }
 
     fn drain(s: &mut SoloEpoch) -> Vec<Job> {
@@ -503,7 +503,7 @@ mod tests {
         let positions = kd_agg_net::payee::payee_positions(tree, w.k_task, Pos::Chain);
         let pds: Vec<Pd> = (0..positions.len())
             .map(|i| {
-                let mut b = [0u8; 32];
+                let mut b = [0u8; 52];
                 b[0] = u8::try_from(i % 200).unwrap();
                 b[4] = 1;
                 Pd::new(b).unwrap()
@@ -514,7 +514,7 @@ mod tests {
         let dig: Vec<_> = pds.iter().map(crate::backend::dig8).collect();
         assert_eq!(Some(ours), kd_epoch::statement::positional_y(w.n, &dig));
         // And the consensus' digest of the same list.
-        let bytes: Vec<[u8; 32]> = pds.iter().map(|p| *p.bytes()).collect();
+        let bytes: Vec<[u8; 52]> = pds.iter().map(|p| *p.bytes()).collect();
         assert_eq!(
             kd_consensus::payee::payee_digest(&kd_consensus::crypto::PoseidonCrypto, w.n, &bytes),
             Some(kd_epoch::statement::digest_bytes(&ours))

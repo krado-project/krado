@@ -31,7 +31,7 @@ fn plain_fee(node: &Shared) -> u64 {
     let a = n.state().tip().height - 9;
     let f = n.state().f_min_at(a).unwrap();
     let p = params();
-    let w = nominal_weight(&p, 179, p.witness_max[0]);
+    let w = nominal_weight(&p, 211, p.witness_max[0]);
     u64::try_from(implied_fee(&p, 0, f, w).unwrap()).unwrap()
 }
 
@@ -75,7 +75,7 @@ fn every_payment_kind_with_balances() {
     assert_eq!(p.tx.shape, Shape::TwoToTwo);
     let s = a.sent(&p.txid).unwrap().unwrap();
     assert_eq!(s.inputs.len(), 1, "one real input plus a dummy");
-    assert_eq!(p.tx.encode().len(), 1_299);
+    assert_eq!(p.tx.encode().len(), 1_331);
     mine(&node, BURN, 1);
     b.sync().unwrap();
     let notes = b.notes().unwrap();
@@ -148,7 +148,7 @@ fn every_payment_kind_with_balances() {
     assert_eq!(p.tx.shape, Shape::EightToTwo);
     assert_eq!(p.tx.nullifiers.len(), 8);
     assert_eq!(a.sent(&p.txid).unwrap().unwrap().inputs.len(), 3);
-    assert_eq!(p.tx.encode().len(), 371);
+    assert_eq!(p.tx.encode().len(), 427);
     mine(&node, BURN, 1);
 
     // 7. Zero-value change: spend one note exactly (value = amount + fee).

@@ -10,10 +10,10 @@ from the normative constants file). Stdlib only; run with `python3 -I`.
 Checks:
   permutation constants-file test vectors and m1b `permutation`
   sponge12    m1b `sponge12`
-  sponge      m1b `sponge`: H(ds, x) = first_w(Sponge12([ds, len(x)] ‖ x)), w ∈ {8, 10, 12}
+  sponge      m1b `sponge`: H(ds, x) = Sponge11_w([ds, len(x)] ‖ x), w ∈ {9, 13} (D368)
   statements  m1b `statements.statements` (field elements and hash s_i)
   roots       m1b `statements.roots` (S_E and S_E' for the first m statements)
-  epoch_stmt  44-element epoch statement S_E ‖ limbs16(E) ‖ S_E' ‖ limbs16(pd_agg)
+  epoch_stmt  46-element epoch statement S_E ‖ limbs16(E) ‖ S_E' ‖ limbs16(pd_agg)
               (structural self-checks)
   epoch_vectors  kd-epoch `epoch_statement.json`: Z_0..Z_24, d(m), and the 44-element
               statement over the first m statement hashes, recomputed from the spec
@@ -40,12 +40,14 @@ EPOCH_VECTORS = os.path.join(ROOT, "crates/kd-epoch/tests/vectors/epoch_statemen
 
 P = 2**31 - 2**24 + 1  # KoalaBear (01 §1.1)
 WIDTH = 24
-RATE = 12  # Sponge12 rate / output length (01 §1.2)
+RATE = 12  # Sponge12 rate / output length (01 §1.2; V1 benchmark hash only since D368)
+H_RATE = 11  # rate of H (D368)
+PD = 13  # proof digest (D370)
 DS_STMT = 16
 DS_STMTROOT = 17
 DS_STMTNODE = 18  # 01 §1.2 table (D64)
 MAX_H_INPUT = 2**24  # len(x) MUST be < 2^24 (01 §1.2)
-MAX_EPOCH_PROOF_BYTES = 2_000_000  # 05 §5.1 (D71, D126)
+MAX_EPOCH_PROOF_BYTES = 3_955_917  # 05 §5.1 (D71, D126, D363, D395)
 MAX_DEPTH = 24  # 04 §4.5
 PAYEE_DEPTH = 6  # 05 §5.1 (D83)
 MAX_LEAF_COUNT = 2 ** (MAX_DEPTH - 1)  # 1 <= n_leaves <= 2^23 (05 §5.10)
@@ -156,43 +158,52 @@ def limbs16_bytes(b):
 def tx_statement(pool_id, root, nfs, cm_out, fee, txid):
     """04 §4.2 public-input order: pool_id ‖ root ‖ nf[..] ‖ cm_out[0] ‖ cm_out[1]
     ‖ limbs(fee) ‖ pack_fixed(txid)."""
-    if len(nfs) not in (2, 8) or len(cm_out) != 2 or len(txid) != 32:
+    if len(nfs) not in (2, 8) or len(cm_out) != 2 or len(txid) != 48:
         raise ValueError("bad statement shape")
     if not 0 <= pool_id < P:
         raise ValueError("pool_id")
     el = [pool_id]
-    el += felts_from_bytes(root, 10)
+    el += felts_from_bytes(root, 13)  # wide digest (D337, D369)
     for nf in nfs:
-        el += felts_from_bytes(nf, 8)
+        el += felts_from_bytes(nf, 9)
     for cm in cm_out:
-        el += felts_from_bytes(cm, 10)
+        el += felts_from_bytes(cm, 13)
     el += limbs_u64(fee)
     t = pack_fixed(txid)
-    assert len(t) == 11
+    assert len(t) == 16  # 48-byte SHA3-384 txid (D340)
     el += t
     return el
 
 
 def H(ds, x, w):
-    """01 §1.2: H(ds, x) = first_w(Sponge12([ds, len(x)] ‖ x)); w is the output width of ds."""
-    if w not in (8, 10, 12):
+    """01 §1.2 (D368): H(ds, x) = Sponge11_w([ds, len(x)] ‖ x): rate 11, overwrite, the squeeze
+    (one more permutation, 2 elements) for w = 13; w is the output width of ds."""
+    if w not in (9, 13):  # digest; wide and proof digest (D369, D370)
         raise ValueError("w")
     if not 0 <= ds < P or len(x) >= MAX_H_INPUT or any(not 0 <= v < P for v in x):
         raise ValueError("H input")
-    return sponge12([ds, len(x)] + list(x))[:w]
+    e = [ds, len(x)] + list(x)
+    state = [0] * WIDTH
+    for start in range(0, len(e), H_RATE):
+        for i, v in enumerate(e[start:start + H_RATE]):
+            state[i] = v
+        state = PERMUTE(state)
+    if w <= H_RATE:
+        return state[:w]
+    return state[:H_RATE] + PERMUTE(state)[:w - H_RATE]
 
 
 def stmt_hash(elements):
-    """s_i = H(DS_STMT, statement(t_i)), 12-element output (04 §4.5)."""
-    return H(DS_STMT, elements, 12)
+    """s_i = H(DS_STMT, statement(t_i)), 13-element output (04 §4.5, D370)."""
+    return H(DS_STMT, elements, PD)
 
 
-ZERO12 = [0] * RATE
+ZERO12 = [0] * PD
 
 
 def node(left, right):
     """node(l, r) = H(DS_STMTNODE, l ‖ r) (04 §4.5)."""
-    return H(DS_STMTNODE, list(left) + list(right), 12)
+    return H(DS_STMTNODE, list(left) + list(right), PD)
 
 
 def empty_subtrees(n):
@@ -243,14 +254,14 @@ def statement_root(se, m):
     """S_E' = H(DS_STMTROOT, S_E ‖ [m]) (04 §4.5)."""
     if not 0 <= m < P:
         raise ValueError("m")
-    return H(DS_STMTROOT, list(se) + [m], 12)
+    return H(DS_STMTROOT, list(se) + [m], PD)
 
 
 def epoch_statement(se, epoch, se_prime, pd_agg):
-    """D57: S_E ‖ limbs16(E) ‖ S_E' ‖ limbs16(pd_agg), 44 elements."""
+    """D57: S_E ‖ limbs16(E) ‖ S_E' ‖ limbs16(pd_agg), 46 elements (13-element digests, D370)."""
     felts_from_bytes(pd_agg, 8)  # pd_agg must be a canonical digest
     st = list(se) + limbs_u64(epoch) + list(se_prime) + limbs16_bytes(pd_agg)
-    assert len(st) == 44
+    assert len(st) == 46
     return st
 
 
@@ -317,11 +328,11 @@ def decode_epoch_proof(b):
         raise ValueError("n_leaves out of bounds")
     payees = []
     for _ in range(payee_count(n)):
-        if pos + 32 > len(b):
+        if pos + 52 > len(b):
             raise ValueError("truncated pd")
-        pd = b[pos:pos + 32]
-        felts_from_bytes(pd, 8)
-        pos += 32
+        pd = b[pos:pos + 52]
+        felts_from_bytes(pd, 13)  # pd is a wide digest, 52 B (D338, D344, D369)
+        pos += 52
         payees.append(pd)
     if pos >= len(b):
         raise ValueError("truncated system_id")
@@ -372,9 +383,14 @@ def check_sponge(m1b):
         got = H(tv["ds"], tv["input"], tv["out_len"])
         cases.append(("ds=%d len=%d w=%d" % (tv["ds"], len(tv["input"]), tv["out_len"]),
                       got == tv["output"], "got %s" % got if got != tv["output"] else ""))
-    # Permutation counts of 01 §1.2: ceil((2 + len) / 12), at least one.
-    perms = [-(-(2 + n) // 12) for n in (8, 17, 12, 28, 16, 9, 5, 62, 110, 24, 13)]
-    cases.append(("permutation table", perms == [1, 2, 2, 3, 2, 1, 1, 6, 10, 3, 2], ""))
+    # Permutation counts of 01 §1.2 (D368): ceil((2 + len) / 11), plus one squeeze for w = 13.
+    # (len, w): ak/nk, ok, pd, cm, nf, rho, coinbase rho/rcm, s_i 2->2 / 8->2, statement-tree
+    # node, S_E', R_h, rec_h, payee task / padded / unpadded, queue step.
+    tab = ((9, 9), (19, 13), (17, 13), (35, 13), (18, 9), (10, 9), (5, 9), (78, 13), (132, 13),
+           (26, 13), (14, 13), (51, 13), (78, 13), (13, 13), (26, 13), (39, 13), (26, 13))
+    perms = [-(-(2 + n) // 11) + (w > 11) for n, w in tab]
+    cases.append(("permutation table", perms == [1, 3, 3, 5, 2, 2, 1, 9, 14, 4, 3, 6, 9,
+                                                 3, 4, 5, 4], "got %s" % perms))
     report("sponge", cases)
 
 
@@ -407,8 +423,14 @@ def check_statements(m1b):
 def check_roots(m1b, hashes):
     cases = []
     z = empty_subtrees(3)
-    cases.append(("Z_1 = Sponge12([DS_STMTNODE, 24] ‖ 0^24)",
-                  z[1] == sponge12([DS_STMTNODE, 24] + [0] * 24), ""))
+    # Z_1 = H(DS_STMTNODE, 0^26), written out: chunks [ds, 26, 0^9], 0^11, 0^6 at rate 11, then
+    # the squeeze (D368).
+    st = [0] * WIDTH
+    for chunk in ([DS_STMTNODE, 26] + [0] * 9, [0] * 11, [0] * 6):
+        st[:len(chunk)] = chunk
+        st = PERMUTE(st)
+    z1 = st[:11] + PERMUTE(st)[:2]
+    cases.append(("Z_1 = H(DS_STMTNODE, 0^26) written out", z[1] == z1, ""))
     for rv in m1b["statements"]["roots"]:
         m = rv["m"]
         if m > len(hashes):
@@ -432,9 +454,9 @@ def check_epoch_statement(m1b, hashes):
         se = statement_tree_root(hashes[:m])
         sep = statement_root(se, m)
         st = epoch_statement(se, 7, sep, pd)
-        ok = (len(st) == 44 and st[:12] == se and st[12:16] == [7, 0, 0, 0]
-              and st[16:28] == sep and all(0 <= v < 2**16 for v in st[28:])
-              and b"".join(v.to_bytes(2, "little") for v in st[28:]) == pd)
+        ok = (len(st) == 46 and st[:13] == se and st[13:17] == [7, 0, 0, 0]
+              and st[17:30] == sep and all(0 <= v < 2**16 for v in st[30:])
+              and b"".join(v.to_bytes(2, "little") for v in st[30:]) == pd)
         cases.append(("m=%d layout" % m, ok, ""))
     cases.append(("d(m)", [depth(m) for m in (1, 2, 3, 4, 5, 2**24)] == [1, 1, 2, 2, 3, 24], ""))
     cases.append(("limbs16(2^64-1)", limbs_u64(2**64 - 1) == [0xFFFF] * 4, ""))
@@ -462,7 +484,7 @@ def check_epoch_vectors(ev):
     for dv in ev["depth"]:
         m = dv["m"]
         cases.append(("d(%d)" % m, depth_or_none(m) == dv["d"], "got %s" % depth_or_none(m)))
-    hashes = [felts_from_bytes(bytes.fromhex(h), RATE) for h in ev["statement_hashes"]]
+    hashes = [felts_from_bytes(bytes.fromhex(h), PD) for h in ev["statement_hashes"]]
     for cv in ev["cases"]:
         m = cv["m"]
         name = "m=%d E=%s" % (m, cv["epoch"])
@@ -488,7 +510,7 @@ def check_epoch_vectors(ev):
 def check_epoch_proofs(m9):
     cases = []
     # Structural self-checks of the positional layout (spec-derived).
-    pd = bytes(range(32))
+    pd = bytes(range(52))
     for n in (1, 2, 3, 64, 65, 2**23):
         b = encode_epoch_proof(9, n, [pd] * payee_count(n), 2, b"\x01\x02")
         cases.append(("layout n=%d round trip" % n, decode_epoch_proof(b) == (9, n, [pd] * payee_count(n), 2, b"\x01\x02"), ""))
@@ -519,7 +541,7 @@ def check_epoch_proofs(m9):
               and sid == int(ev["system_id"]) and proof.hex() == ev["proof"]
               and encode_epoch_proof(epoch, n, payees, sid, proof) == b)
         cases.append((ev["name"] + " fields", ok, ""))
-        eid = hashlib.sha3_256(b"krado/v1/epoch" + b).hexdigest()
+        eid = hashlib.sha3_384(b"krado/v1/epoch" + b).hexdigest()  # D340
         cases.append((ev["name"] + " id", eid == ev["id"], "got %s" % eid))
     for ev in m9.get("epoch_proof_invalid", []):
         try:

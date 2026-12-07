@@ -1,4 +1,4 @@
-//! Seed phrases (24 BIP-39 English words, checksum, version): no panics; a parsed phrase
+//! Seed phrases (26 BIP-39 English words, checksum, version): no panics; a parsed phrase
 //! re-encodes to its words; the master secret is derivable with any passphrase (the input
 //! after the first newline).
 #![no_main]

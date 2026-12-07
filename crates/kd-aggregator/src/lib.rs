@@ -248,7 +248,7 @@ pub struct Submitted {
     /// Proof bytes.
     pub proof_bytes: usize,
     /// The positional payee list.
-    pub payees: Vec<[u8; 32]>,
+    pub payees: Vec<[u8; kd_core::field::WIDE_BYTES]>,
     /// The node's answer.
     pub outcome: Submission,
 }
@@ -285,7 +285,7 @@ impl std::fmt::Debug for Aggregator {
     }
 }
 
-fn pd_of(b: [u8; 32]) -> Result<Pd, AggError> {
+fn pd_of(b: [u8; kd_core::field::WIDE_BYTES]) -> Result<Pd, AggError> {
     Pd::new(b).ok_or_else(|| AggError::Response("payout pd is not canonical".into()))
 }
 
@@ -865,7 +865,11 @@ impl MockAggregator {
     }
 
     /// The mock proof of `epoch` for `info` with `pd` at every position.
-    pub fn mock_proof(epoch: u64, info: &EpochInfo, pd: [u8; 32]) -> Option<EpochProof> {
+    pub fn mock_proof(
+        epoch: u64,
+        info: &EpochInfo,
+        pd: [u8; kd_core::field::WIDE_BYTES],
+    ) -> Option<EpochProof> {
         let (state_root, accumulator) = info.commitment?;
         let n = info.n_leaves?;
         let payees = vec![pd; kd_consensus::payee::payee_count(n)];

@@ -6,7 +6,9 @@
 //! 3. per transaction: own spends by nullifier, then for each output: tag lookup with `cm`
 //!    verification for **every** matching `(channel, n)`, first-contact trial decapsulation over
 //!    all watched subaddress keys (requires `tag_0` and `cm`), and own outgoing outputs (to
-//!    learn the highest confirmed counter of outgoing channels);
+//!    learn the highest confirmed counter of outgoing channels). With several scan threads
+//!    ([`crate::WalletConfig::scan_threads`]) the trials of the block's outputs run ahead in
+//!    parallel and this sequential pass consumes them: the result is the one-thread result;
 //! 4. if the node serves `σ_h` (which must hash to the header's `state_root`), the note-tree
 //!    root and size after the block must equal its `note_root` and `note_count` (07 §7.1).
 //!
@@ -29,18 +31,21 @@
 
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::params::COINBASE_MATURITY;
-use kd_core::channel::{self, open_channel_output, scan_first_contact_expanded};
+use kd_core::channel::{self, ChannelKey, open_channel_output, scan_first_contact_expanded};
 use kd_core::crypto::{digest_bytes, digest_fe, wide_bytes, wide_fe};
-use kd_core::note::{coinbase_note, output_rho};
-use kd_core::types::{Digest, Tx};
+use kd_core::ids::Id;
+use kd_core::note::{Note, coinbase_note, output_rho};
+use kd_core::types::{Digest, Output, Tx};
 use kd_crypto::kem::XWingCiphertext;
+use kd_crypto::poseidon::{DigestFe, WideFe};
+use rayon::prelude::*;
 use ruint::aliases::U256;
 
 use crate::db::{CHAIN_TABLES, Get, T, WTx};
 use crate::deepscan::apply_deep_counters;
 use crate::error::{Result, WalletError};
 use crate::headers::{Branch, HeaderState, Stored};
-use crate::keystore::KeyMaterial;
+use crate::keystore::SubKey;
 use crate::node::ChainBlock;
 use crate::notetree::{advance_base, base_next, empty, tip_frontier};
 use crate::pow::PowHasher;
@@ -68,16 +73,6 @@ pub struct SyncReport {
     pub unverified_at: Option<u64>,
 }
 
-/// Evidence that a scan reached its exact captured tip, not merely a verified prefix.
-/// It is local to this operation; it cannot authorize a different stored branch.
-pub(crate) struct VerifiedScan((u64, [u8; 32]));
-
-impl VerifiedScan {
-    pub(crate) fn matches(&self, rows: &impl Get) -> Result<bool> {
-        Ok(chain_tip(rows)? == Some(self.0))
-    }
-}
-
 enum Step {
     Done,
     Fork,
@@ -88,7 +83,7 @@ enum Step {
 #[derive(Clone, Copy)]
 enum ScanGoal {
     MoreWork { through: u64, old_work: U256 },
-    SameTip(u64, [u8; 32]),
+    SameTip(u64, Id),
 }
 
 /// Seconds of slack before the birthday month in which blocks are still scanned.
@@ -103,10 +98,6 @@ pub(crate) fn batch_len(from: u64, to: u64) -> u64 {
 impl Wallet {
     /// Synchronise with the node: rewind reorganised blocks, then scan up to the node's tip.
     pub fn sync(&mut self) -> Result<SyncReport> {
-        self.sync_with_completion().map(|(report, _)| report)
-    }
-
-    pub(crate) fn sync_with_completion(&mut self) -> Result<(SyncReport, Option<VerifiedScan>)> {
         self.sync_observing(&mut None)
     }
 
@@ -114,8 +105,8 @@ impl Wallet {
     /// A failed tip request clears previous observations rather than reusing them.
     pub(crate) fn sync_observing(
         &mut self,
-        observed: &mut Option<(u64, [u8; 32])>,
-    ) -> Result<(SyncReport, Option<VerifiedScan>)> {
+        observed: &mut Option<(u64, Id)>,
+    ) -> Result<SyncReport> {
         let mut report = SyncReport::default();
         for _ in 0..64 {
             *observed = None;
@@ -128,9 +119,7 @@ impl Wallet {
                 Step::Done => {
                     let scanned = chain_tip(&self.db.read()?)?;
                     report.height = scanned.map_or(0, |(height, _)| height);
-                    let complete = (report.unverified_at.is_none() && scanned == Some(target))
-                        .then_some(VerifiedScan(target));
-                    return Ok((report, complete));
+                    return Ok(report);
                 }
                 Step::Fork => continue,
             }
@@ -223,7 +212,7 @@ impl Wallet {
     pub(crate) fn rescan_verified_tip(
         &mut self,
         fork: u64,
-        tip: (u64, [u8; 32]),
+        tip: (u64, Id),
         record: impl FnOnce(&mut WTx) -> Result<()>,
     ) -> Result<SyncReport> {
         let (headers, report) = self.with_watch_rollback(|wallet| {
@@ -350,7 +339,7 @@ impl Wallet {
         let mut st = HeaderState::load(&self.cfg.params, &r, fork)?;
         let now = (self.clock)();
         let pow = self.pow.as_ref().map(|p| p.as_ref() as &dyn PowHasher);
-        let mut branch: Vec<[u8; 32]> = Vec::new();
+        let mut branch: Vec<Id> = Vec::new();
         while st.height() < node_tip {
             let next = st.height() + 1;
             let blocks = self.node.blocks(next, batch_len(next, node_tip))?;
@@ -570,7 +559,7 @@ impl Wallet {
             let mut own = Vec::new();
             for (k, o) in cbo.iter().enumerate() {
                 let k = u32::try_from(k).map_err(|_| WalletError::InconsistentChain("coinbase"))?;
-                let pd = digest_fe(&o.pd).map_err(|_| WalletError::InconsistentChain("pd"))?;
+                let pd = wide_fe(&o.pd).map_err(|_| WalletError::InconsistentChain("pd"))?;
                 let note = coinbase_note(&pd, o.value, h, k)?;
                 cms.push(wide_bytes(&note.commitment()?));
                 let dest = match (
@@ -609,32 +598,7 @@ impl Wallet {
         }
 
         // 3. Transactions.
-        for tx in &b.body.txs {
-            let txid = kd_core::ids::txid(tx);
-            let mut relevant = false;
-            for nf in &tx.nullifiers {
-                if let Some(rho) = w.get(T::NfIndex, nf)? {
-                    if let Some(nb) = w.get(T::Notes, &rho)? {
-                        let mut n = NoteRec::decode(&nb)?;
-                        n.spent = Some((h, txid));
-                        w.put(T::Notes, &rho, &n.encode())?;
-                    }
-                    relevant = true;
-                }
-            }
-            let nf0 = digest_fe(&tx.nullifiers[0])
-                .map_err(|_| WalletError::InconsistentChain("nullifier"))?;
-            for j in 0..2u8 {
-                let pos = start + log.len() as u64;
-                log.push(tx.outputs[usize::from(j)].cm);
-                if detect {
-                    relevant |= self.detect_output(w, tx, &txid, &nf0, j, pos, h)?;
-                }
-            }
-            if relevant {
-                w.put(T::TxHeights, &txid, &h.to_le_bytes())?;
-            }
-        }
+        self.scan_txs(w, &b.body.txs, h, detect, start, &mut log)?;
 
         // 4. Note tree.
         for cm in &log {
@@ -674,6 +638,57 @@ impl Wallet {
         } else if let Some(s) = hs.as_mut() {
             s.advance(b.id, b.header.timestamp, &facts);
         }
+        Ok(())
+    }
+
+    /// Step 3 of a block (module docs): the transactions `txs` of block `h`, whose outputs get
+    /// the leaf positions `start + log.len()` on (their `cm` are appended to `log`).
+    fn scan_txs(
+        &mut self,
+        w: &mut WTx,
+        txs: &[Tx],
+        h: u64,
+        detect: bool,
+        start: u64,
+        log: &mut Vec<kd_core::types::WideDigest>,
+    ) -> Result<()> {
+        // With a scan thread pool, the first-contact trials of the block run ahead in
+        // parallel; `detect_output` consumes them in order (see `prefetch_first_contacts`).
+        let mut prefetched = if detect {
+            self.prefetch_first_contacts(w, txs)
+        } else {
+            Vec::new()
+        };
+        for (t, tx) in txs.iter().enumerate() {
+            let txid = kd_core::ids::txid(tx);
+            let mut relevant = false;
+            for nf in &tx.nullifiers {
+                if let Some(rho) = w.get(T::NfIndex, nf)? {
+                    if let Some(nb) = w.get(T::Notes, &rho)? {
+                        let mut n = NoteRec::decode(&nb)?;
+                        n.spent = Some((h, txid));
+                        w.put(T::Notes, &rho, &n.encode())?;
+                    }
+                    relevant = true;
+                }
+            }
+            let nf0 = digest_fe(&tx.nullifiers[0])
+                .map_err(|_| WalletError::InconsistentChain("nullifier"))?;
+            for j in 0..2u8 {
+                let pos = start + log.len() as u64;
+                log.push(tx.outputs[usize::from(j)].cm);
+                if detect {
+                    let pre = prefetched
+                        .get_mut(2 * t + usize::from(j))
+                        .and_then(Option::take);
+                    relevant |= self.detect_output(w, tx, &txid, &nf0, j, pos, h, pre)?;
+                }
+            }
+            if relevant {
+                w.put(T::TxHeights, &txid, &h.to_le_bytes())?;
+            }
+        }
+
         Ok(())
     }
 
@@ -744,11 +759,12 @@ impl Wallet {
         &mut self,
         w: &mut WTx,
         tx: &Tx,
-        txid: &[u8; 32],
+        txid: &Id,
         nf0: &kd_crypto::poseidon::DigestFe,
         j: u8,
         pos: u64,
         h: u64,
+        pre: Option<Prefetched>,
     ) -> Result<bool> {
         let o = &tx.outputs[usize::from(j)];
         let rho = output_rho(nf0, u32::from(j))?;
@@ -763,7 +779,7 @@ impl Wallet {
                     continue;
                 };
                 let ch = ChannelRec::decode(&cb)?;
-                let pd = digest_fe(&ch.pd)?;
+                let pd = wide_fe(&ch.pd)?;
                 if let Some(note) = open_channel_output(&ch.key, n, &pd, &rho, &o.enc_v, &cm)? {
                     let rec = NoteRec {
                         value: note.v,
@@ -793,21 +809,26 @@ impl Wallet {
         }
 
         // First contact: trial decapsulation with every watched subaddress key (expanded once
-        // per subaddress, never per trial).
-        if !credited
-            && let Some(ct) = &o.kem_ct
-            && let Ok(ct) = XWingCiphertext::from_bytes(&ct[..])
-        {
-            let mut found = None;
-            for (i, sub) in self.keys.subs.iter().enumerate() {
-                if let Some((k, note)) = scan_first_contact_expanded(
-                    &sub.dk, &ct, &o.tag, &sub.pd_fe, &rho, &o.enc_v, &cm,
-                )? {
-                    found = Some((u32::try_from(i).unwrap_or(u32::MAX), sub.pd, k, note));
-                    break;
-                }
-            }
-            if let Some((i, pd, k, note)) = found {
+        // per subaddress, never per trial); the lowest-index hit, or the first error, in key
+        // order. A prefetched result covers the keys `0..upto`; keys watched since (this
+        // block's earlier outputs extended the set) are tried here.
+        if !credited && let Some(fc) = FcInput::new(o, rho, cm) {
+            let (from, early) = match pre {
+                Some(p) => (p.upto, p.hit?),
+                None => (0, None),
+            };
+            let found = match early {
+                Some(hit) => Some(hit),
+                None => trial(self.scan_pool(), &self.keys.subs, from, &fc)?,
+            };
+            if let Some((i, k, note)) = found {
+                let pd = self
+                    .keys
+                    .subs
+                    .get(i)
+                    .ok_or(WalletError::Corrupt("subaddress index"))?
+                    .pd;
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
                 let cid = chan_id(0, &k);
                 let ch = match w.get(T::Channels, &cid)? {
                     Some(b) => ChannelRec::decode(&b)?,
@@ -858,12 +879,11 @@ impl Wallet {
                     continue;
                 };
                 let mut oc = OutChannelRec::decode(&ob)?;
-                let pd = digest_fe(&oc.pd)?;
+                let pd = wide_fe(&oc.pd)?;
                 if open_channel_output(&oc.key, n, &pd, &rho, &o.enc_v, &cm)?.is_some() {
                     if oc.kind == OutKind::Contact
                         && n == 0
                         && o.kem_ct.is_some()
-                        && !matches!(&self.keys.material, KeyMaterial::Authorized { .. })
                         && let Some(fc) = &oc.fc
                         && fc.txid == *txid
                         && fc.index == j
@@ -885,6 +905,163 @@ impl Wallet {
     }
 }
 
+/// A first-contact hit: subaddress index, channel key, note.
+type Hit = (usize, ChannelKey, Note);
+
+/// A first-contact trial computed ahead (in parallel) over the subaddress keys `0..upto`: the
+/// result the sequential loop has after those keys.
+pub(crate) struct Prefetched {
+    upto: usize,
+    hit: kd_core::crypto::Result<Option<Hit>>,
+}
+
+/// The inputs of a first-contact trial of one output (independent of the wallet state).
+struct FcInput<'a> {
+    ct: XWingCiphertext,
+    tag: &'a [u8; 8],
+    enc: &'a [u8; 8],
+    rho: DigestFe,
+    cm: WideFe,
+}
+
+impl<'a> FcInput<'a> {
+    /// `None` without a (well-formed) ciphertext: no trial.
+    fn new(o: &'a Output, rho: DigestFe, cm: WideFe) -> Option<Self> {
+        let ct = XWingCiphertext::from_bytes(&o.kem_ct.as_ref()?[..]).ok()?;
+        Some(Self {
+            ct,
+            tag: &o.tag,
+            enc: &o.enc_v,
+            rho,
+            cm,
+        })
+    }
+
+    fn try_key(&self, sub: &SubKey) -> kd_core::crypto::Result<Option<(ChannelKey, Note)>> {
+        scan_first_contact_expanded(
+            &sub.dk, &self.ct, self.tag, &sub.pd_fe, &self.rho, self.enc, &self.cm,
+        )
+    }
+}
+
+/// Trial decapsulation of `fc` with the keys `subs[from..]`: the lowest-index hit, or the
+/// error of the lowest-index key that fails before any hit, exactly as the sequential loop.
+/// Without a pool (one scan thread) it is that loop.
+fn trial(
+    pool: Option<&rayon::ThreadPool>,
+    subs: &[SubKey],
+    from: usize,
+    fc: &FcInput<'_>,
+) -> kd_core::crypto::Result<Option<Hit>> {
+    let subs = subs.get(from..).unwrap_or_default();
+    match pool {
+        None => {
+            for (i, sub) in subs.iter().enumerate() {
+                if let Some((k, note)) = fc.try_key(sub)? {
+                    return Ok(Some((from + i, k, note)));
+                }
+            }
+            Ok(None)
+        }
+        Some(pool) => pool.install(|| trial_par(subs, from, fc)),
+    }
+}
+
+/// [`trial`] on the current rayon pool: `find_map_first` returns the lowest-index `Some`.
+fn trial_par(
+    subs: &[SubKey],
+    from: usize,
+    fc: &FcInput<'_>,
+) -> kd_core::crypto::Result<Option<Hit>> {
+    subs.par_iter()
+        .enumerate()
+        .find_map_first(|(i, sub)| match fc.try_key(sub) {
+            Ok(None) => None,
+            Ok(Some((k, note))) => Some(Ok((from + i, k, note))),
+            Err(e) => Some(Err(e)),
+        })
+        .transpose()
+}
+
+impl Wallet {
+    /// The scan thread pool, built on first use; `None` for one scan thread (or if the pool
+    /// cannot be built: the scan then runs on the calling thread).
+    pub(crate) fn scan_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.scan_pool
+            .get_or_init(|| {
+                let n = self.cfg.effective_scan_threads();
+                (n > 1)
+                    .then(|| {
+                        rayon::ThreadPoolBuilder::new()
+                            .num_threads(n)
+                            .thread_name(|i| format!("kd-wallet-scan-{i}"))
+                            .build()
+                            .ok()
+                    })
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    /// Change the scan thread count ([`crate::WalletConfig::scan_threads`]; `1`: one thread).
+    pub fn set_scan_threads(&mut self, threads: usize) {
+        self.cfg.scan_threads = threads;
+        self.scan_pool = std::sync::OnceLock::new();
+    }
+
+    /// First-contact trials of the outputs of `txs` (slot `2·tx + j`) over all keys watched
+    /// now, in parallel on the scan pool (empty without one). A pure precomputation: the
+    /// sequential pass decides per output whether it needs the trial at all (an output
+    /// credited through a tag does not) and continues it over keys watched later in the
+    /// block, so the result is the sequential one. Outputs whose tag is indexed now are
+    /// skipped (almost always tag hits; tried in `detect_output` if not credited), as are
+    /// outputs whose `rho` or `cm` does not decode (the sequential pass reports those).
+    /// Unused results drop (channel keys zeroise on drop). Memory: one entry per output of
+    /// one block.
+    fn prefetch_first_contacts(&self, w: &WTx, txs: &[Tx]) -> Vec<Option<Prefetched>> {
+        let Some(pool) = self.scan_pool() else {
+            return Vec::new();
+        };
+        let mut cands = Vec::new();
+        for (t, tx) in txs.iter().enumerate() {
+            let Some(Ok(nf0)) = tx.nullifiers.first().map(digest_fe) else {
+                continue;
+            };
+            for j in 0..2u8 {
+                let Some(o) = tx.outputs.get(usize::from(j)) else {
+                    continue;
+                };
+                if matches!(w.get(T::Tags, &o.tag), Ok(Some(_))) {
+                    continue;
+                }
+                let (Ok(rho), Ok(cm)) = (output_rho(&nf0, u32::from(j)), wide_fe(&o.cm)) else {
+                    continue;
+                };
+                if let Some(fc) = FcInput::new(o, rho, cm) {
+                    cands.push((2 * t + usize::from(j), fc));
+                }
+            }
+        }
+        let subs = &self.keys.subs[..];
+        let hits: Vec<_> = pool.install(|| {
+            cands
+                .par_iter()
+                .map(|(slot, fc)| (*slot, trial_par(subs, 0, fc)))
+                .collect()
+        });
+        let mut out: Vec<Option<Prefetched>> = (0..2 * txs.len()).map(|_| None).collect();
+        for (slot, hit) in hits {
+            if let Some(e) = out.get_mut(slot) {
+                *e = Some(Prefetched {
+                    upto: subs.len(),
+                    hit,
+                });
+            }
+        }
+        out
+    }
+}
+
 /// Index out-tags of an outgoing channel for all `n < to` (local, unjournaled).
 pub(crate) fn extend_out_tags(
     w: &mut WTx,
@@ -901,3 +1078,6 @@ pub(crate) fn extend_out_tags(
     oc.tags_end = to;
     w.put_raw(T::OutChannels, cid, &oc.encode())
 }
+
+#[cfg(test)]
+mod bench;

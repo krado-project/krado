@@ -27,7 +27,7 @@ FILES = [
 DE = ch.DecodeError
 
 
-def rnd_digest(rng, n_elems=8):
+def rnd_digest(rng, n_elems=9):  # digest 9 elements, wide 13 (D337, D369)
     return b"".join(rng.randrange(P).to_bytes(4, "little") for _ in range(n_elems))
 
 
@@ -40,12 +40,12 @@ def good_record(rng):
         a, b = coeffs[k], coeffs[k + 1]
         t += bytes([a & 0xFF, (a >> 8) | ((b & 0x0F) << 4), b >> 4])
     ek = bytes(t) + bytes(rng.randrange(256) for _ in range(32))  # rho
-    return rnd_digest(rng) + ek + bytes(rng.randrange(256) for _ in range(32))
+    return rnd_digest(rng, 13) + ek + bytes(rng.randrange(256) for _ in range(32))
 
 
 def make_tx(rng, shape=0, fc=(False, False), tier=0, anchor=0, nfs=None):
     kind = ch.make_kind(shape, list(fc), tier)
-    outs = [ch.Output(rnd_digest(rng, 10), os.urandom(8), os.urandom(8),
+    outs = [ch.Output(rnd_digest(rng, 13), os.urandom(8), os.urandom(8),
                       os.urandom(1120) if fc[j] else None) for j in range(2)]
     nfs = nfs or [rnd_digest(rng) for _ in range(ch.N_IN[shape])]
     return ch.Tx(kind=kind, anchor=anchor, nullifiers=nfs, outputs=outs)
@@ -56,7 +56,7 @@ def make_tx(rng, shape=0, fc=(False, False), tier=0, anchor=0, nfs=None):
 def test_fast_poseidon1_matches_reference():
     assert pf.self_check() >= 3
     rng = random.Random(3)
-    pd = [rng.randrange(P) for _ in range(8)]
+    pd = [rng.randrange(P) for _ in range(13)]
     assert ch.coinbase_cm(ch.felts_bytes(pd), 10 ** 6, 61, 2) == pr.coinbase_cm(pd, 10 ** 6, 61, 2)
 
 
@@ -76,7 +76,7 @@ def test_mlkem_ek_check():
     assert ch.mlkem768_ek_check(bytes(bad))
     rng = random.Random(1)
     rec = good_record(rng)
-    assert ch.xwing_pk_check(rec[32:]) and not ch.xwing_pk_check(rec[32:-1])
+    assert ch.xwing_pk_check(rec[52:]) and not ch.xwing_pk_check(rec[52:-1])
     assert not hasattr(ch, "registry_record_valid") and not hasattr(ch, "registry_key")  # D132
 
 
@@ -84,10 +84,11 @@ def test_mlkem_ek_check():
 
 def test_tx_size_table_and_round_trip():
     rng = random.Random(5)
-    cases = [((0, (False, False)), 179), ((0, (True, False)), 1299),
-             ((0, (False, True)), 1299), ((1, (False, False)), 371),
-             ((0, (True, True)), 2419), ((1, (True, True)), 2611)]
-    assert ch.MAX_TX_LEN == 2611
+    # 03 §3.5 (D344, D372): 36-byte nullifiers, 52-byte cm
+    cases = [((0, (False, False)), 211), ((0, (True, False)), 1331),
+             ((0, (False, True)), 1331), ((1, (False, False)), 427),
+             ((0, (True, True)), 2451), ((1, (True, True)), 2667)]
+    assert ch.MAX_TX_LEN == 2667
     for (shape, fc), size in cases:
         for tier in range(4):
             tx = make_tx(rng, shape, fc, tier, anchor=rng.randrange(256))
@@ -119,7 +120,7 @@ def test_tx_decoder_rejections():
     # non-canonical nullifier element (= p) and cm element (= 2^31)
     nf_bad = b[:3] + P.to_bytes(4, "little") + b[7:]
     raises(DE, ch.decode_tx, nf_bad)
-    cm_off = 3 + 64 + 36
+    cm_off = 3 + 72 + 40   # element 10 of the first cm
     raises(DE, ch.decode_tx, b[:cm_off] + (1 << 31).to_bytes(4, "little") + b[cm_off + 4:])
 
 
@@ -133,18 +134,18 @@ def test_witness():
     assert not ch.witness_v1_format(ch.decode_witness(bytes([1, 2, 0])))
     raises(DE, ch.decode_witness, bytes([5]) + bytes([1, 0]) * 5)        # > 4 proofs
     raises(DE, ch.decode_witness, bytes([1, 1, 0x80, 0x00]))             # overlong varint
-    raises(DE, ch.decode_witness, bytes([1, 1]) + varint_encode(4 * 1024 * 1024 + 1))
+    raises(DE, ch.decode_witness, bytes([1, 1]) + varint_encode(1024 * 1024 + 1))
     raises(DE, ch.decode_witness, b + b"\x00")
     raises(DE, ch.decode_witness, b[:-1])
-    big = ch.Witness([(1, bytes(4 * 1024 * 1024))])
+    big = ch.Witness([(1, bytes(1024 * 1024))])
     assert ch.decode_witness(ch.encode_witness(big)) == big
-    raises(ch.ValidityError, ch.check_witness_v1, w, 315_393, 0)
-    ch.check_witness_v1(w, 315_392, 0)
+    raises(ch.ValidityError, ch.check_witness_v1, w, 540_673, 0)
+    ch.check_witness_v1(w, 540_672, 0)
 
 
 def test_coinbase():
     rng = random.Random(7)
-    cb = ch.Coinbase(height=300, outputs=[(rnd_digest(rng), 10 ** 6), (rnd_digest(rng), 0)],
+    cb = ch.Coinbase(height=300, outputs=[(rnd_digest(rng, 13), 10 ** 6), (rnd_digest(rng, 13), 0)],
                      extra_nonce=b"abc")
     b = ch.encode_coinbase(cb)
     assert b[:3] == bytes([1]) + varint_encode(300) and ch.decode_coinbase(b) == cb
@@ -154,17 +155,17 @@ def test_coinbase():
     raises(DE, ch.decode_coinbase, bytes([1, 0]) + varint_encode(1025))
     raises(DE, ch.decode_coinbase, bytes([1, 0, 0, 0, 65]) + bytes(65))
     assert ch.decode_coinbase(bytes([1, 0, 0, 0, 64]) + bytes(64)).extra_nonce == bytes(64)
-    raises(DE, ch.decode_coinbase, bytes([1, 0, 1]) + b"\xff" * 32 + bytes([1, 0, 0]))
+    raises(DE, ch.decode_coinbase, bytes([1, 0, 1]) + b"\xff" * 52 + bytes([1, 0, 0]))
     # 1024 outputs and no claims
-    big = ch.Coinbase(height=ch.U64_MAX, outputs=[(bytes(32), ch.U64_MAX)] * 1024, extra_nonce=bytes(64))
-    assert len(ch.encode_coinbase(big)) == 43_087
+    big = ch.Coinbase(height=ch.U64_MAX, outputs=[(bytes(52), ch.U64_MAX)] * 1024, extra_nonce=bytes(64))
+    assert len(ch.encode_coinbase(big)) == 63_567
     # the claims section (03 §3.6, D83): one n_leaves varint per claim, 1 <= n <= 2^23
-    outs = [(rnd_digest(rng), 0)] * 2 + [(rnd_digest(rng), 2 ** 20)] * 70 + [(rnd_digest(rng), 7)]
+    outs = [(rnd_digest(rng, 13), 0)] * 2 + [(rnd_digest(rng, 13), 2 ** 20)] * 70 + [(rnd_digest(rng, 13), 7)]
     cc = ch.Coinbase(height=9, outputs=outs, extra_nonce=b"", claims=[1, 65])
     cb_b = ch.encode_coinbase(cc)
     assert ch.decode_coinbase(cb_b) == cc and ch.n_payee_outputs(cc) == 2 + 70     # D145
-    assert ch.payee_section_size(cc) == 1 + 1 + 1 + 2 * 33 + 70 * 35
-    assert ch.payee_section_size(ch.Coinbase(height=1, outputs=[(bytes(32), 10 ** 6)])) == 1
+    assert ch.payee_section_size(cc) == 1 + 1 + 1 + 2 * 53 + 70 * 55
+    assert ch.payee_section_size(ch.Coinbase(height=1, outputs=[(bytes(52), 10 ** 6)])) == 1
     for claims in ([0], [2 ** 23 + 1], [1] * 5, [2 ** 64 - 1]):
         raises(DE, ch.decode_coinbase, ch.encode_coinbase(ch.Coinbase(height=1, outputs=[], claims=claims)))
     ok = ch.encode_coinbase(ch.Coinbase(height=1, outputs=[], claims=[2 ** 23]))
@@ -172,59 +173,70 @@ def test_coinbase():
     raises(DE, ch.decode_coinbase, bytes([1, 1, 0, 1, 0x81, 0x00, 0]))     # overlong n_leaves
     raises(DE, ch.decode_coinbase, bytes([1, 1, 0, 2, 1]))                 # claim list truncated
     assert ch.decode_coinbase(bytes([1, 1, 0, 1, 1, 0])).claims == [1]
-    # the largest coinbase of 03 §3.6: 43 103 B (1 024 outputs, 4 claims), within the bounds
-    big2 = ch.Coinbase(height=ch.U64_MAX, outputs=[(bytes(32), ch.U64_MAX)] * 1024, extra_nonce=bytes(64),
+    # the largest coinbase of 03 §3.6: 63 583 B (1 024 outputs, 4 claims; D344, D372), within the bounds
+    big2 = ch.Coinbase(height=ch.U64_MAX, outputs=[(bytes(52), ch.U64_MAX)] * 1024, extra_nonce=bytes(64),
                        claims=[2 ** 23] * 4)
-    assert len(ch.encode_coinbase(big2)) == 43_103 and ch.decode_coinbase(ch.encode_coinbase(big2)) == big2
-    # the payee section of one claim is at most 4 + 127 * 42 = 5 338 B (05 §5.8, D145)
-    one = ch.Coinbase(height=1, outputs=[(bytes(32), ch.U64_MAX)] * 127, claims=[2 ** 23])
-    assert ch.payee_section_size(one) == 1 + 5_338
+    assert len(ch.encode_coinbase(big2)) == 63_583 and ch.decode_coinbase(ch.encode_coinbase(big2)) == big2
+    # the payee section of one claim is at most 4 + 127 * 62 = 7 878 B (05 §5.8, D145, D344, D372)
+    one = ch.Coinbase(height=1, outputs=[(bytes(52), ch.U64_MAX)] * 127, claims=[2 ** 23])
+    assert ch.payee_section_size(one) == 1 + 7_878
 
 
 def test_header_and_epoch_proof():
     rng = random.Random(8)
     m64, m128 = 2 ** 64 - 1, 2 ** 128 - 1
-    h = ch.Header(height=m64, timestamp=m64, prev_id=os.urandom(32), tx_root=os.urandom(32),
-                  witness_root=os.urandom(32), state_root=rnd_digest(rng, 12), epoch_root=os.urandom(32),
+    h = ch.Header(height=m64, timestamp=m64, prev_id=os.urandom(48), tx_root=os.urandom(48),
+                  witness_root=os.urandom(48), state_root=rnd_digest(rng, 13), epoch_root=os.urandom(48),
                   weight=m64, fees=m128, generated=m128, epochs_proven=m64, nonce=m64)
     b = ch.encode_header(h)
-    assert len(b) == 263 and ch.decode_header(b) == h       # 05 §5.2 (D67): at most 263 B
+    assert len(b) == 331 and ch.decode_header(b) == h       # 05 §5.2 (D67, D344, D372): at most 331 B
     raises(DE, ch.decode_header, b"\x00" + b[1:])
     raises(DE, ch.decode_header, b[:-1])
     raises(DE, ch.decode_header, b + b"\x00")
-    off = 1 + 10 + 10 + 96
+    off = 1 + 10 + 10 + 144
     raises(DE, ch.decode_header, b[:off] + b"\xff\xff\xff\xff" + b[off + 4:])
-    fees_at = off + 48 + 32 + 10
+    fees_at = off + 52 + 48 + 10
     raises(DE, ch.decode_header, b[:fees_at] + b"\xff" * 18 + b"\x04" + b[fees_at + 19:])  # fees > u128
     raises(DE, ch.decode_header, b[:fees_at] + b"\x80\x00" + b[fees_at + 19:])            # overlong
     # EpochProof (05 §5.10, D83): epoch, n_leaves, P(n_leaves) x pd, system_id, len, bytes
     for n in (1, 2, 3, 64, 65, 1000, 2 ** 23):
-        pds = [rnd_digest(rng) for _ in range(ch.epo.payee_count(n))]
+        pds = [rnd_digest(rng, 13) for _ in range(ch.epo.payee_count(n))]
         ep = ch.EpochProof(epoch=3, n_leaves=n, payees=pds, system_id=2, proof=b"xyz")
         eb = ch.encode_epoch_proof(ep)
         assert ch.decode_epoch_proof(eb) == ep
-        assert len(eb) == 1 + len(varint_encode(n)) + 32 * len(pds) + 1 + 1 + 3
+        assert len(eb) == 1 + len(varint_encode(n)) + 52 * len(pds) + 1 + 1 + 3
         raises(DE, ch.decode_epoch_proof, eb + b"\x00")                      # trailing byte
         head = varint_encode(3) + varint_encode(n)
         tail = b"\x02\x03xyz"
         raises(DE, ch.decode_epoch_proof, head + b"".join(pds[:-1]) + tail)   # one entry short
-        raises(DE, ch.decode_epoch_proof, head + b"".join(pds) + pds[0] + tail)  # one entry too many
-        bad = head + b"".join(pds[:-1]) + b"\x01\x00\x00\x7f" + bytes(28) + tail   # element 0 = p
+        # one entry too many: an extra 0xff entry, so that its bytes cannot be read as a valid
+        # system_id ‖ len prefix by chance (a random extra pd decodes when its byte 1 equals the
+        # remaining length, e.g. n = 2 with 44-byte entries)
+        raises(DE, ch.decode_epoch_proof, head + b"".join(pds) + b"\xff" * 52 + tail)
+        # a well-formed extra pd (canonical elements) whose bytes read as system_id = 2,
+        # len = 5: the list is read to its end and the rest of the input must be refused as
+        # trailing data, not by the element or varint checks that stop the 0xff entry
+        try:
+            ch.decode_epoch_proof(head + b"".join(pds) + b"\x02\x05" + bytes(50) + tail)
+            raise AssertionError("one well-formed entry too many decoded")
+        except DE as e:
+            assert "trailing" in str(e), e
+        bad = head + b"".join(pds[:-1]) + b"\x01\x00\x00\x7f" + bytes(48) + tail   # element 0 = p
         raises(DE, ch.decode_epoch_proof, bad)
     for n in (0, 2 ** 23 + 1, 2 ** 64 - 1):
-        raises(DE, ch.decode_epoch_proof, varint_encode(1) + varint_encode(n) + bytes(32 * 128) + b"\x02\x00")
-    raises(DE, ch.decode_epoch_proof, varint_encode(1) + b"\x81\x00" + bytes(96) + b"\x02\x00")  # overlong n
-    raises(ValueError, ch.encode_epoch_proof, ch.EpochProof(1, 1, [bytes(32)] * 1, 2, b""))
+        raises(DE, ch.decode_epoch_proof, varint_encode(1) + varint_encode(n) + bytes(52 * 128) + b"\x02\x00")
+    raises(DE, ch.decode_epoch_proof, varint_encode(1) + b"\x81\x00" + bytes(132) + b"\x02\x00")  # overlong n
+    raises(ValueError, ch.encode_epoch_proof, ch.EpochProof(1, 1, [bytes(52)] * 1, 2, b""))
     # the former chain position (D145): P(1) = 2, a third entry is not a list of n = 1
-    raises(ValueError, ch.encode_epoch_proof, ch.EpochProof(1, 1, [bytes(32)] * 3, 2, b""))
-    one = varint_encode(1) + varint_encode(1) + bytes(64)
-    assert ch.decode_epoch_proof(one + b"\x02\x00").payees == [bytes(32)] * 2
+    raises(ValueError, ch.encode_epoch_proof, ch.EpochProof(1, 1, [bytes(52)] * 3, 2, b""))
+    one = varint_encode(1) + varint_encode(1) + bytes(104)
+    assert ch.decode_epoch_proof(one + b"\x02\x00").payees == [bytes(52)] * 2
     raises(DE, ch.decode_epoch_proof, one + b"\x02" + varint_encode(2_000_001))
-    # the largest EpochProof object: 2 004 082 B (06 §6.7, D126; P(2^23) = 127, D145)
-    big = ch.EpochProof(2 ** 64 - 1, 2 ** 23, [bytes(32)] * 127, 2, bytes(2_000_000))
-    assert len(ch.encode_epoch_proof(big)) == ch.MAX_EPOCH_PROOF_OBJECT == 2_004_082
-    # the digest order is by field elements, element 7 first (not byte order, D82)
-    lo, hi = bytes(28) + (255).to_bytes(4, "little"), bytes(28) + (256).to_bytes(4, "little")
+    # the largest EpochProof object: 3 962 540 B (06 §6.7, D126; P(2^23) = 127, D145; 52-byte pd, D372)
+    big = ch.EpochProof(2 ** 64 - 1, 2 ** 23, [bytes(52)] * 127, 2, bytes(3_955_917))
+    assert len(ch.encode_epoch_proof(big)) == ch.MAX_EPOCH_PROOF_OBJECT == 3_962_540
+    # the digest order is by field elements, the last element first (not byte order, D82)
+    lo, hi = bytes(48) + (255).to_bytes(4, "little"), bytes(48) + (256).to_bytes(4, "little")
     assert lo > hi and ch.digest_order_key(lo) < ch.digest_order_key(hi)
 
 
@@ -232,7 +244,7 @@ def test_body_and_witness_body():
     rng = random.Random(9)
     cb = ch.encode_coinbase(ch.Coinbase(height=5, outputs=[]))
     txs = [ch.encode_tx(make_tx(rng)) for _ in range(3)]
-    eps = [ch.encode_epoch_proof(ch.EpochProof(i, 1, [bytes(32)] * 2, 1, b"p")) for i in range(5)]
+    eps = [ch.encode_epoch_proof(ch.EpochProof(i, 1, [bytes(52)] * 2, 1, b"p")) for i in range(5)]
     body = ch.encode_body(cb, txs, eps)
     d = ch.decode_body(body)
     assert d.tx_bytes == txs and d.epoch_proof_bytes == eps and d.coinbase_bytes == cb
@@ -252,18 +264,18 @@ def test_body_and_witness_body():
 
 
 def test_roots_and_genesis():
-    assert merkle_root([]) == ch.sha3_labeled("root", bytes(8) + bytes(32))
+    assert merkle_root([]) == ch.sha3_labeled("root", bytes(8) + bytes(48))
     g = ch.build_genesis(1_800_000_000, bytes(range(32)))
     hdr = ch.decode_header(g["header"])
     body = ch.decode_body(g["body"])
-    assert hdr.height == 0 and hdr.timestamp == 1_800_000_000 and hdr.prev_id == bytes(32) and hdr.nonce == 0
+    assert hdr.height == 0 and hdr.timestamp == 1_800_000_000 and hdr.prev_id == bytes(48) and hdr.nonce == 0
     assert body.coinbase.extra_nonce == bytes(range(32)) and body.coinbase.outputs == [] and body.txs == []
     assert hdr.tx_root == merkle_root([leaf(ch.coinbase_hash(body.coinbase_bytes))])
     assert hdr.witness_root == merkle_root([]) == hdr.epoch_root
     assert hdr.state_root == ch.felts_bytes(ch.d65().genesis_constants()["R_0"])
     assert hdr.fees == hdr.generated == hdr.epochs_proven == 0
     assert g["block_id"] == ch.sha3_labeled("block", g["header"])
-    assert len(g["header"]) == 1 + 1 + 5 + 32 * 4 + 48 + 2 + 1 + 1 + 1 + 8
+    assert len(g["header"]) == 1 + 1 + 5 + 48 * 4 + 52 + 2 + 1 + 1 + 1 + 8
     # weight is the smallest fixed point of block_weight (05 §5.11)
     assert hdr.weight == 16 * (len(g["header"]) + len(g["coinbase"]) - 1)
 
@@ -315,15 +327,15 @@ def test_pow_and_seed_height():
 
 def test_weights_fees_reward_supply():
     k = ch.make_kind(0, [False, False], 0)
-    assert ch.nominal_weight(k) == 16 * 179 + -(-315_392 // 4)
+    assert ch.nominal_weight(k) == 16 * 211 + -(-540_672 // 4)
     k8 = ch.make_kind(1, [False, False], 3)
-    assert ch.nominal_weight(k8) == 16 * 371 + -(-342_426 // 4)
+    assert ch.nominal_weight(k8) == 16 * 427 + -(-653_312 // 4)
     assert ch.implied_fee(k8, 7) == 1000 * 7 * ch.nominal_weight(k8)
     rs = ch.reward_split(5, 0, 1000, 3, 4_000_001, 4_000_000, slow_start=10)
     b = cmath_.base(5, 0, slow_start=10)
     bp = cmath_.penalty(b, 4_000_001, 4_000_000)
     assert rs["base"] == b and rs["base_after_penalty"] == bp < b
-    assert rs["agg"] == bp // 100 + 250 and rs["miner"] == bp + 1000 - rs["agg"] + 3
+    assert rs["agg"] == 3 * bp // 100 + 500 and rs["miner"] == bp + 1000 - rs["agg"] + 3
     raises(ch.ValidityError, ch.reward_split, 5, 0, 0, 0, 8_000_001, 4_000_000)
     assert ch.supply_next(10, 5, 20, 2, 0) is None and ch.supply_next(10, 5, 3, 2, 1) == 13
     rng = random.Random(4)
@@ -336,7 +348,7 @@ def test_weights_fees_reward_supply():
 # ---------------------------------------------------------------- note tree
 
 def _naive_root(leaves, depth):
-    level = [list(x) for x in leaves] + [[0] * 10] * ((1 << depth) - len(leaves))
+    level = [list(x) for x in leaves] + [[0] * 13] * ((1 << depth) - len(leaves))
     for _ in range(depth):
         level = [p2.h2(level[i], level[i + 1]) for i in range(0, len(level), 2)]
     return level[0]
@@ -345,7 +357,7 @@ def _naive_root(leaves, depth):
 def test_note_tree_small_against_naive():
     rng = random.Random(11)
     depth = 4
-    leaves = [[rng.randrange(P) for _ in range(10)] for _ in range(11)]
+    leaves = [[rng.randrange(P) for _ in range(13)] for _ in range(11)]
     t = ch.NoteTree(depth)
     assert t.root() == _naive_root([], depth) == ch.empty_roots(depth)[depth]
     for n in range(1, 12):
@@ -369,7 +381,7 @@ def test_note_tree_depth32():
     t = ch.NoteTree()
     assert t.root() == E[32]
     rng = random.Random(12)
-    leaves = [[rng.randrange(P) for _ in range(10)] for _ in range(5)]
+    leaves = [[rng.randrange(P) for _ in range(13)] for _ in range(5)]
     for x in leaves:
         t.append(x)
     expect = p2.h2(p2.h2(p2.h2(leaves[0], leaves[1]), p2.h2(leaves[2], leaves[3])),
@@ -384,7 +396,7 @@ def test_note_tree_depth32():
 DEV = dict(ch.MAINNET_PARAMS, slow_start=10, epoch_len=5, coinbase_maturity=3, epoch_min_depth=2)
 DEV_D65 = {"slow_start": 10, "epoch_len": 5, "coinbase_maturity": 3, "epoch_min_depth": 2}
 GT = 1_800_000_000
-BH = bytes(range(32, 64))
+BH = bytes(range(32, 64))  # a Bitcoin block hash: 32 B (not a krado id)
 
 
 def mock_verifier(ep, statement):
@@ -415,7 +427,7 @@ class Builder:
                    for t, nw in zip(txs, nominals))
         G = st.eco.headers[-1]["generated"]
         ep_prev = st.eco.headers[-1]["epochs_proven"]
-        pd = rnd_digest(rng)
+        pd = rnd_digest(rng, 13)
         tids = [ch.txid(t) for t in tbs]
         wids = [ch.wtxid(t, w) for t, w in zip(tbs, wbs)]
         # epoch proofs: n = n(E), a random positional list, the mock proof = the chain statement
@@ -423,11 +435,11 @@ class Builder:
         for i in range(claim):
             E = ep_prev + i
             n = st.leaf_counts[E]
-            ep = ch.EpochProof(E, n, [rnd_digest(rng) for _ in range(epo.payee_count(n))], 2, b"")
+            ep = ch.EpochProof(E, n, [rnd_digest(rng, 13) for _ in range(epo.payee_count(n))], 2, b"")
             ep.proof = epo.statement_bytes(st.chain_statement(ep))
             eps.append(ep)
         hdr = ch.Header(height=h, timestamp=ts if ts is not None else GT + 120 * h, prev_id=st.ids[-1],
-                        tx_root=b"", witness_root=ch.witness_root(wids), state_root=bytes(48),
+                        tx_root=b"", witness_root=ch.witness_root(wids), state_root=bytes(52),
                         epoch_root=b"", weight=0, fees=fees, generated=G,
                         epochs_proven=ep_prev + claim, nonce=h)
         for _ in range(16):
@@ -470,9 +482,9 @@ class Builder:
 
 
 def dict_free(hdr):
-    """A header with placeholder roots (32 bytes) for sizing and economics."""
-    return ch.Header(**dict(hdr.__dict__, tx_root=hdr.tx_root or bytes(32),
-                            epoch_root=hdr.epoch_root or bytes(32)))
+    """A header with placeholder roots (48 bytes) for sizing and economics."""
+    return ch.Header(**dict(hdr.__dict__, tx_root=hdr.tx_root or bytes(48),
+                            epoch_root=hdr.epoch_root or bytes(48)))
 
 
 def test_chain_state_valid_chain():
@@ -514,8 +526,8 @@ def test_chain_state_with_claims():
     assert [E for _, E, _ in st.statements] == [0, 1, 2]
     for _, E, s in st.statements:
         assert st.leaf_counts[E] == _expected_leaf_count(st, E)
-        assert s[52] == st.leaf_counts[E] and s[53] == epo.tree_depth(s[52]) and s[54:] == [0, 0]
-        assert tuple(s[28:40]) == epo.VK_C and s[:4] == epo.limbs16_u64(E)
+        assert s[56] == st.leaf_counts[E] and s[57] == epo.tree_depth(s[56]) and len(s) == 58
+        assert tuple(s[30:43]) == epo.VK_C and s[:4] == epo.limbs16_u64(E)
     # a block's coinbase pays one output per payee position, then the miner
     body = ch.decode_body(b.block(claim=0)[1])
     assert body.coinbase.claims == []
@@ -540,9 +552,9 @@ def test_chain_state_claim_rejections():
     def wrong_n(eps, cb):                                 # n_leaves = n(E) + 1 everywhere, consistent
         n = eps[0].n_leaves + 1
         eps[0].n_leaves = n
-        eps[0].payees = [bytes(32)] * epo.payee_count(n)
+        eps[0].payees = [bytes(52)] * epo.payee_count(n)
         cb.claims = [n]
-        cb.outputs = [(bytes(32), 0)] * epo.payee_count(n) + cb.outputs[-1:]
+        cb.outputs = [(bytes(52), 0)] * epo.payee_count(n) + cb.outputs[-1:]
     expect_invalid(wrong_n)
 
     def coinbase_n(eps, cb):                              # coinbase leaf count != the proof's
@@ -589,11 +601,11 @@ def test_body_rule_5_direct():
     """check_coinbase_payees on hand-made coinbases (05 §5.4 rule 5, §5.7)."""
     rng = random.Random(26)
     VE = ch.ValidityError
-    pds1 = [rnd_digest(rng) for _ in range(2)]        # P(1) = 2 (D145)
-    pds2 = [rnd_digest(rng) for _ in range(6)]        # P(3) = 6
+    pds1 = [rnd_digest(rng, 13) for _ in range(2)]    # P(1) = 2 (D145)
+    pds2 = [rnd_digest(rng, 13) for _ in range(6)]    # P(3) = 6
     ep1 = ch.EpochProof(4, 1, pds1, 2, b"")
     ep2 = ch.EpochProof(5, 3, pds2, 2, b"")
-    miner = (rnd_digest(rng), 10 ** 6)
+    miner = (rnd_digest(rng, 13), 10 ** 6)
     assert epo.payee_split(13, 1) == [2, 11]
     outs = list(zip(pds1, [2, 11])) + list(zip(pds2, epo.payee_split(1000, 3))) + [miner]
     cb = ch.Coinbase(height=9, outputs=outs, claims=[1, 3])
@@ -621,8 +633,8 @@ def test_body_rule_5_direct():
     # block weight: the payee section (n_claims byte, leaf counts, payee outputs) is not weighed
     cbb = ch.encode_coinbase(cb)
     w = ch.block_weight(100, cb, len(cbb), [7], 2)
-    assert w == 16 * (100 + 1 + 1 + 1 + 32 + 3 + 1) + 7 + 2 * 2_100_000
-    assert ch.payee_section_size(cb) == len(cbb) - (1 + 1 + 1 + 32 + 3 + 1)
+    assert w == 16 * (100 + 1 + 1 + 1 + 52 + 3 + 1) + 7 + 2 * 1_200_000
+    assert ch.payee_section_size(cb) == len(cbb) - (1 + 1 + 1 + 52 + 3 + 1)
 
 
 def test_chain_state_rejections():
@@ -651,12 +663,12 @@ def test_chain_state_rejections():
     bb = fresh()
     parts = bb.block()
     hdr = ch.decode_header(parts[0])
-    hdr.prev_id = bytes(32)
+    hdr.prev_id = bytes(48)
     raises(ch.ValidityError, bb.st.apply, ch.encode_header(hdr), parts[1], parts[2])
     bb = fresh()
     parts = bb.block()
     hdr = ch.decode_header(parts[0])
-    hdr.state_root = bytes(48)
+    hdr.state_root = bytes(52)
     raises(ch.ValidityError, bb.st.apply, ch.encode_header(hdr), parts[1], parts[2])
     # a nullifier spent in an earlier block
     bb = fresh()
@@ -669,17 +681,18 @@ def test_nominal_weight_without_registry():
     # 05 §5.8 (D132): PERM_MULT · |Tx(kind)| + ceil(WITNESS_MAX / WITNESS_DISCOUNT); kind bit 3 reserved.
     plain = ch.make_kind(0, [False, False], 0)
     assert "registry_mult" not in ch.MAINNET_PARAMS
-    assert ch.nominal_weight(plain) == 81_712
+    assert ch.nominal_weight(plain) == 138_544  # 16 * 211 + 135 168 (D392)
     k8 = ch.make_kind(1, [True, False], 3)
-    assert ch.nominal_weight(k8) == 16 * (371 + 1120) + -(-342_426 // 4)
+    assert ch.nominal_weight(k8) == 16 * (427 + 1120) + -(-653_312 // 4)
     assert ch.implied_fee(k8, 3) == 1000 * 3 * ch.nominal_weight(k8)
     raises(ValueError, ch.nominal_weight, plain | 8)
     D = ch.d65()
-    assert D.nominal_weight(179, 0) == 81_712 and D.nominal_weight(371 + 1120, 1) == ch.nominal_weight(k8)
-    # baseline capacity floor(Z / nominal_weight): 60 / 47 / 48 (D48)
+    assert D.nominal_weight(211, 0) == 138_544 and D.nominal_weight(427 + 1120, 1) == ch.nominal_weight(k8)
+    # baseline capacity floor(Z / nominal_weight): 23 / 21 / 21 (Q128 proofs, D352, D385; D374: 13 / 12 / 12;
+    # V1: 48 / 40 / 43)
     fc1 = ch.make_kind(0, [True, False], 0)
     k82 = ch.make_kind(1, [False, False], 0)
-    assert [ch.Z // ch.nominal_weight(k) for k in (plain, fc1, k82)] == [48, 40, 43]
+    assert [ch.Z // ch.nominal_weight(k) for k in (plain, fc1, k82)] == [28, 25, 23]
 
 
 # ---------------------------------------------------------------- p2p
@@ -697,8 +710,9 @@ def test_p2p_round_trips():
     w = ch.encode_witness(ch.Witness([(1, b"pp")])).hex()
     g = ch.build_genesis(GT, BH)
     hdr, body, cb = g["header"].hex(), g["body"].hex(), g["coinbase"].hex()
-    ep = ch.encode_epoch_proof(ch.EpochProof(7, 2, [rnd_digest(rng) for _ in range(3)], 1, b"e")).hex()
-    i32 = os.urandom(32).hex()
+    ep = ch.encode_epoch_proof(ch.EpochProof(7, 2, [rnd_digest(rng, 13) for _ in range(3)], 1, b"e")).hex()
+    i32 = os.urandom(32).hex()   # RPC key fingerprint (06 §6.11): 32 B
+    i48 = os.urandom(48).hex()   # txid / wtxid / block_id / epoch_proof_id: 48 B (D340)
     assert _rt("Ping", {"nonce": 2 ** 64 - 1}) == b"\x01" + b"\xff" * 8
     _rt("Pong", {"nonce": 5})
     assert _rt("GetPeers", {}) == b"\x03"
@@ -717,52 +731,53 @@ def test_p2p_round_trips():
                                    "fp": i32, "age": 0},
                                   {"addr": {"kind": 6, "ip": "20010db8000000000000000000000001", "port": 1},
                                    "fp": "ff" * 32, "age": 23}]})
-    _rt("GetHeaders", {"locator": [i32] * 64, "stop": "00" * 32})
+    _rt("GetHeaders", {"locator": [i48] * 64, "stop": "00" * 48})
     _rt("Headers", {"headers": [hdr, hdr]})
-    _rt("GetBlockData", {"ids": [i32]})
+    _rt("GetBlockData", {"ids": [i48]})
     _rt("BlockData", {"header": hdr, "body": body})
-    _rt("GetWitness", {"block_id": i32, "start": 999_999})
-    _rt("Witness", {"block_id": i32, "start": 3, "witnesses": [w, w]})
+    _rt("GetWitness", {"block_id": i48, "start": 999_999})
+    _rt("Witness", {"block_id": i48, "start": 3, "witnesses": [w, w]})
     _rt("CompactBlock", {"header": hdr, "coinbase": cb, "epoch_proofs": [ep], "nonce": 9,
                          "short_ids": ["010203040506", "010203040507"]})
-    _rt("GetBlockTxs", {"block_id": i32, "indexes": [0, 1, 300, 999_999]})
-    _rt("BlockTxs", {"block_id": i32, "txs": [{"tx": tx, "witness": w}]})
-    _rt("InvTx", {"items": [{"txid": i32, "wtxid": i32}]})
-    _rt("GetTx", {"wtxids": [i32] * 3})
+    _rt("GetBlockTxs", {"block_id": i48, "indexes": [0, 1, 300, 999_999]})
+    _rt("BlockTxs", {"block_id": i48, "txs": [{"tx": tx, "witness": w}]})
+    _rt("InvTx", {"items": [{"txid": i48, "wtxid": i48}]})
+    _rt("GetTx", {"wtxids": [i48] * 3})
     _rt("Tx", {"tx": tx, "witness": w})
     _rt("StemTx", {"tx": tx, "witness": w})
-    _rt("InvEpochProof", {"items": [{"epoch": 300, "id": i32}]})
+    _rt("InvEpochProof", {"items": [{"epoch": 300, "id": i48}]})
     _rt("GetEpochProof", {"items": []})
     _rt("EpochProof", {"epoch_proof": ep})
-    w40, w48 = "01000000" * 10, "02000000" * 12
+    w44, w48 = "01000000" * 13, "02000000" * 13  # names kept: wide / proof digests, 52 B (D369, D370)
     # snapshot sync (0x50-0x57)
-    sigma = "03000000" * 40
-    state = {"sigma": sigma, "frontier": [w40, w40], "stale": [w48] * 4,
-             "queue": [[w40] * (i % 2) for i in range(60)]}
+    sigma = "03000000" * 47
+    state = {"sigma": sigma, "frontier": [w44, w44], "stale": [w48] * 4,
+             "queue": [[w44] * (i % 2) for i in range(60)]}
     assert _rt("GetSnapshotManifest", {"epoch": 5, "start": 2 ** 24 - 1}) == b"\x50\x05\xff\xff\xff\x07"
-    _rt("SnapshotManifest", {"epoch": 5, "block_id": i32, "start": 0, "n_chunks": 3, "state": state,
-                             "chunk_roots": [w40, w40]})
-    _rt("SnapshotManifest", {"epoch": 5, "block_id": i32, "start": 1, "n_chunks": 3, "state": None,
-                             "chunk_roots": [w40, w40]})
-    assert _rt("SnapshotManifest", {"epoch": 5, "block_id": "00" * 32, "start": 9, "n_chunks": 0,
-                                    "state": None, "chunk_roots": []}) == b"\x51\x05" + bytes(32) + b"\x09\x00"
+    _rt("SnapshotManifest", {"epoch": 5, "block_id": i48, "start": 0, "n_chunks": 3, "state": state,
+                             "chunk_roots": [w44, w44]})
+    _rt("SnapshotManifest", {"epoch": 5, "block_id": i48, "start": 1, "n_chunks": 3, "state": None,
+                             "chunk_roots": [w44, w44]})
+    assert _rt("SnapshotManifest", {"epoch": 5, "block_id": "00" * 48, "start": 9, "n_chunks": 0,
+                                    "state": None, "chunk_roots": []}) == b"\x51\x05" + bytes(48) + b"\x09\x00"
     _rt("GetSnapshotChunk", {"epoch": 0, "index": 7})
-    _rt("SnapshotChunk", {"epoch": 0, "index": 7, "leaves": [{"value": "00" * 32, "next": "04000000" * 8}]})
+    _rt("SnapshotChunk", {"epoch": 0, "index": 7, "leaves": [{"value": "00" * 36, "next": "04000000" * 9}]})
     _rt("SnapshotChunk", {"epoch": 0, "index": 7, "leaves": []})
     _rt("GetChainProof", {"epoch": 300})
-    ep83 = (varint_encode(300) + varint_encode(3) + bytes(32) * 5 + bytes(28) + b"\x01\x00\x00\x00"
+    ep83 = (varint_encode(300) + varint_encode(3) + bytes(52) * 5 + bytes(48) + b"\x01\x00\x00\x00"
             + b"\x02" + varint_encode(3) + b"abc")                     # n_leaves 3: P(3) = 6 entries
-    assert ch.decode_epoch_proof(ep83).payees[-1] == bytes(28) + b"\x01\x00\x00\x00"
+    assert ch.decode_epoch_proof(ep83).payees[-1] == bytes(48) + b"\x01\x00\x00\x00"
     _rt("ChainProof", {"epoch": 300, "epoch_proofs": [ep83.hex()]})
     assert len(p2p.encode_message("EpochProof", {"epoch_proof": ch.encode_epoch_proof(
-        ch.EpochProof(2 ** 64 - 1, 2 ** 23, [bytes(32)] * 127, 2, bytes(2_000_000))).hex()})) == 2_004_083
+        ch.EpochProof(2 ** 64 - 1, 2 ** 23, [bytes(52)] * 127, 2, bytes(3_955_917))).hex()})) == 3_962_541
     _rt("ChainProof", {"epoch": 300, "epoch_proofs": []})
-    _rt("GetStateFields", {"block_id": i32, "n": 2000})
-    _rt("StateFields", {"block_id": i32, "sigmas": [sigma, sigma]})
+    _rt("GetStateFields", {"block_id": i48, "n": 2000})
+    _rt("StateFields", {"block_id": i48, "sigmas": [sigma, sigma]})
     # BlockNotFound (0x19, D116): 1 <= n <= 128 block ids
-    assert _rt("BlockNotFound", {"ids": [i32, i32]}) == b"\x19\x02" + bytes.fromhex(i32) * 2
-    _rt("BlockNotFound", {"ids": [i32] * 128})
-    for bad in (b"\x19\x00", b"\x19\x81\x01" + bytes(32) * 129, b"\x19\x01" + bytes(31)):
+    assert _rt("BlockNotFound", {"ids": [i48, i48]}) == b"\x19\x02" + bytes.fromhex(i48) * 2
+    _rt("BlockNotFound", {"ids": [i48] * 128})
+    for bad in (b"\x19\x00", b"\x19\x81\x01" + bytes(48) * 129, b"\x19\x01" + bytes(47),
+                b"\x19\x01" + bytes(32)):
         try:
             p2p.decode_message(bad)
         except p2p.DecodeError:
@@ -773,8 +788,8 @@ def test_p2p_round_trips():
 
 
 def test_p2p_bounds():
-    # 06 §6.7 size limits computed by kd_ref.p2p (D132: σ of 160 B, transactions ≤ 2 611 B)
-    want = {"Tx": 16_779_849, "StemTx": 16_779_849, "StateFields": 320_035, "SnapshotManifest": 5_080_844,
+    # 06 §6.7 size limits computed by kd_ref.p2p (D344, D372: σ of 188 B, transactions ≤ 2 667 B, ids 48 B)
+    want = {"Tx": 4_196_989, "StemTx": 4_196_989, "StateFields": 376_051, "SnapshotManifest": 6_605_000,
             "RpcEndpoint": 290, "PublicNodes": 72_503}
     for name, n in want.items():
         assert p2p.max_payload(name) == n, (name, p2p.max_payload(name), n)
@@ -789,7 +804,8 @@ def test_p2p_bounds():
 
 def test_p2p_rejections():
     rng = random.Random(32)
-    i32 = bytes(32)
+    i32 = bytes(32)   # RPC key fingerprint (06 §6.11)
+    i48 = bytes(48)   # ids (D340)
     tx = ch.encode_tx(make_tx(rng))
     w = ch.encode_witness(ch.Witness([(1, b"pp")]))
     bad = [
@@ -808,36 +824,38 @@ def test_p2p_rejections():
         b"\x06\x01\x04\x01\x02\x03\x04\x01\x00" + i32 + b"\x18",              # age 24
         b"\x06\x01\x04\x01\x02\x03\x04\x01\x00" + i32,                        # missing age
         b"\x06\x01\x04\x01\x02\x03\x04\x01\x00\x00",                          # missing fingerprint (D162)
-        b"\x10" + varint_encode(65) + i32 * 66,
-        b"\x10\x80\x00" + i32,                                                  # overlong count
-        b"\x14" + i32 + varint_encode(10 ** 6),
-        b"\x15" + i32 + varint_encode(10 ** 6) + varint_encode(1) + w,
-        b"\x17" + i32 + varint_encode(2) + varint_encode(5) + varint_encode(5),
-        b"\x17" + i32 + varint_encode(2) + varint_encode(5) + varint_encode(4),
-        b"\x17" + i32 + varint_encode(1) + varint_encode(10 ** 6),
-        b"\x17" + i32 + varint_encode(100_001),
+        b"\x10" + varint_encode(65) + i48 * 66,
+        b"\x10\x80\x00" + i48,                                                  # overlong count
+        b"\x14" + i48 + varint_encode(10 ** 6),
+        b"\x14" + i32 + varint_encode(5),                                     # a 32-byte block id
+        b"\x15" + i48 + varint_encode(10 ** 6) + varint_encode(1) + w,
+        b"\x17" + i48 + varint_encode(2) + varint_encode(5) + varint_encode(5),
+        b"\x17" + i48 + varint_encode(2) + varint_encode(5) + varint_encode(4),
+        b"\x17" + i48 + varint_encode(1) + varint_encode(10 ** 6),
+        b"\x17" + i48 + varint_encode(100_001),
         b"\x20" + varint_encode(1001),
         b"\x22" + tx + w + b"\x00",
         b"\x22" + tx,
         b"\x30" + varint_encode(17),
         b"\x50\x00" + varint_encode(2 ** 24),                                  # start >= 2^24
-        b"\x51\x00" + b"\x01" * 32 + b"\x00\x00",                              # unavailable with id
-        b"\x51\x00" + i32 + b"\x04\x03\x00",                                  # start > n_chunks
-        b"\x51\x00" + i32 + b"\x01" + varint_encode(2 ** 24 + 1) + b"\x00",     # n_chunks > 2^24
-        b"\x51\x00" + i32 + b"\x00\x01" + bytes(160) + b"\x21",               # n_f = 33
+        b"\x51\x00" + b"\x01" * 48 + b"\x00\x00",                              # unavailable with id
+        b"\x51\x00" + i48 + b"\x04\x03\x00",                                  # start > n_chunks
+        b"\x51\x00" + i48 + b"\x01" + varint_encode(2 ** 24 + 1) + b"\x00",     # n_chunks > 2^24
+        b"\x51\x00" + i48 + b"\x00\x01" + bytes(168) + b"\x21",               # n_f = 33
         b"\x53\x00\x00" + varint_encode(65537),
         b"\x55\x01\x02",                                                       # n > 1
-        b"\x55\x01\x01\x02\x01" + bytes(64) + b"\x02\x00",                    # epoch 2 != 1
+        b"\x55\x01\x01\x02\x01" + bytes(88) + b"\x02\x00",                    # epoch 2 != 1
         b"\x55\x01\x01\x01\x00\x02\x00",                                       # n_leaves 0
-        b"\x55\x01\x01\x01\x01" + bytes(32) + b"\x02\x00",                    # 1 of P(1) = 2 payees
+        b"\x55\x01\x01\x01\x01" + bytes(52) + b"\x02\x00",                    # 1 of P(1) = 2 payees
         b"\x55\x01\x01\x01" + varint_encode(2 ** 23 + 1) + bytes(4096) + b"\x02\x00",  # n > 2^23
-        b"\x32\x01\x01" + bytes(64) + b"\x02\x00\x00",                        # EpochProof trailing
+        b"\x32\x01\x01" + bytes(88) + b"\x02\x00\x00",                        # EpochProof trailing
         b"\x32\x01\x00\x02\x00",                                               # EpochProof n_leaves 0
-        b"\x56" + i32 + varint_encode(2001),
-        b"\x57" + i32 + b"\x01" + bytes(40) + b"\x00\x00\x01\x00" + bytes(116),  # note_count limb 2^16
-        b"\x57" + i32 + b"\x01" + bytes(96) + b"\x00\x00\x01\x00" + bytes(60),  # nf_count limb 2^16
-        b"\x57" + i32 + b"\x01" + bytes(216),                                  # a 216-byte σ (D105, pre-D132)
-        b"\x57" + i32 + b"\x01" + bytes(156),                                  # a 156-byte σ
+        b"\x56" + i48 + varint_encode(2001),
+        b"\x57" + i48 + b"\x01" + bytes(52) + b"\x00\x00\x01\x00" + bytes(120),  # note_count limb 2^16
+        b"\x57" + i48 + b"\x01" + bytes(104) + b"\x00\x00\x01\x00" + bytes(60),  # nf_count limb 2^16
+        b"\x57" + i48 + b"\x01" + bytes(216),                                  # a 216-byte σ (D105, pre-D132)
+        b"\x57" + i48 + b"\x01" + bytes(160),                                  # a 160-byte σ (pre-D344)
+        b"\x57" + i48 + b"\x01" + bytes(164),                                  # a 164-byte σ
     ]
     for b in bad:
         raises(DE, p2p.decode_message, b)
@@ -854,32 +872,33 @@ def test_snapshot_checks():
     from kd_ref import snapshot as snap
     from kd_ref import poseidon1_fast as p2
     # empty roots and trees
-    assert snap.E(1) == p2.h2([0] * 10, [0] * 10)
+    assert snap.E(1) == p2.h2([0] * 13, [0] * 13)
     assert snap.subtree_root([], 16, 0) == snap.E(16)
     assert snap.nf_root_from_chunk_roots([]) == snap.E(40)
     # frontier of 1..6 notes gives the note root of the full-depth tree
     for n in range(7):
-        cms = [[(7 * i + j) % snap.P for j in range(10)] for i in range(n)]
+        cms = [[(7 * i + j) % snap.P for j in range(13)] for i in range(n)]
         fr = snap.frontier_from_leaves(cms)
         assert len(fr) == bin(n).count("1")
         assert snap.frontier_note_root(n, fr) == snap.subtree_root(cms, 32, 0)
     # a chunk of an indexed tree: chunk root under E_16..E_39 = depth-40 root
-    leaves = [([0] * 8, [5] + [0] * 7), ([5] + [0] * 7, [0] * 8)]
+    leaves = [([0] * 9, [5] + [0] * 8), ([5] + [0] * 8, [0] * 9)]
     assert snap.sorted_list_ok(leaves)
-    assert not snap.sorted_list_ok([leaves[0], ([5] + [0] * 7, [1] + [0] * 7)])
+    assert not snap.sorted_list_ok([leaves[0], ([5] + [0] * 8, [1] + [0] * 8)])
     r = snap.chunk_root(leaves)
     assert snap.nf_root_from_chunk_roots([r]) == snap.nf_root_from_leaves(leaves)
     # queue: all slots stale + recomputed, slot rotation
-    stale = [[i] * 12 for i in range(4)]
+    stale = [[i] * 13 for i in range(4)]
     lists = [[] for _ in range(60)]
     q = snap.queue_root(719, stale, lists)
     assert q != snap.queue_root(720, stale, lists)
-    assert snap.queue_digest(3, []) == p2.sponge(snap.DS_CBQ, [3, 0, 0, 0, 0], 12)
-    sig = bytes(96) + b"\x05\x00\x00\x00" + bytes(60)
+    assert snap.queue_digest(3, []) == p2.sponge(snap.DS_CBQ, [3, 0, 0, 0, 0], 13)
+    sig = bytes(120) + b"\x05\x00\x00\x00" + bytes(64)   # nf_count limb 0 = element 30 (D344, D369)
     f = p2p.sigma_fields(sig)
     assert f["nf_count"] == 5 and f["note_count"] == 0 and "reg_root" not in f and "reg_count" not in f
-    assert snap.state_root(1, [0] * 40) == p2.sponge(snap.DS_STATE, [1, 0, 0, 0] + [0] * 40, 12)
+    assert snap.state_root(1, [0] * 47) == p2.sponge(snap.DS_STATE, [1, 0, 0, 0] + [0] * 47, 13)
     raises(ValueError, snap.state_root, 1, [0] * 54)
+    raises(ValueError, snap.state_root, 1, [0] * 40)  # the pre-D344 σ
 
 
 def test_anon_address_rules():
@@ -897,7 +916,7 @@ def test_anon_address_rules():
 
 def test_hello():
     from kd_ref.kdf import kdf
-    g = bytes(range(32))
+    g = bytes(range(48))   # genesis block_id: 48 B (D340); network_id stays a 32-byte KDF output
     nid = p2p.network_id("mainnet", g)
     assert nid == kdf("network", [b"mainnet", g], 32) != p2p.network_id("testnet", g)
     assert nid != kdf("network", [b"mainnet" + g], 32) and nid != p2p.network_id("mainnet", g[::-1])
@@ -917,7 +936,7 @@ def test_hello():
 
 def test_short_id():
     from kd_ref.kdf import sha3_labeled
-    wt = bytes(range(32))
+    wt = bytes(range(48))
     assert p2p.short_id(7, wt) == sha3_labeled("shortid", (7).to_bytes(8, "little") + wt)[:6]
 
 

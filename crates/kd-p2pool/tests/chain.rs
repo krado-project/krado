@@ -88,8 +88,8 @@ fn rule_2_linkage() {
     let mut b = Builder::new(small_params());
     b.extend(6, 1, 30);
     assert_eq!(
-        with_side(&mut b, |s| s.parent = [0x33; 32]),
-        Err(Reject::Orphan([0x33; 32]))
+        with_side(&mut b, |s| s.parent = [0x33; 48]),
+        Err(Reject::Orphan([0x33; 48]))
     );
     assert_eq!(
         with_side(&mut b, |s| s.side_height += 1),
@@ -97,8 +97,8 @@ fn rule_2_linkage() {
     );
     // Uncles: unknown, an ancestor, too many.
     assert_eq!(
-        with_side(&mut b, |s| s.uncles = vec![[0x34; 32]]),
-        Err(Reject::Orphan([0x34; 32]))
+        with_side(&mut b, |s| s.uncles = vec![[0x34; 48]]),
+        Err(Reject::Orphan([0x34; 48]))
     );
     let parent = b.tip().parent;
     assert_eq!(
@@ -106,7 +106,7 @@ fn rule_2_linkage() {
         Err(Reject::Invalid("uncle is an ancestor"))
     );
     assert_eq!(
-        with_side(&mut b, |s| s.uncles = (0..5).map(|i| [i; 32]).collect()),
+        with_side(&mut b, |s| s.uncles = (0..5).map(|i| [i; 48]).collect()),
         Err(Reject::Invalid("too many uncles"))
     );
 }
@@ -143,7 +143,7 @@ fn rule_5_coinbase() {
     b.extend(3, 1, 30);
     // tx_root.
     let mut s = b.next(1);
-    s.txids.push([1; 32]);
+    s.txids.push([1; 48]);
     assert_eq!(b.accept(s), Err(Reject::Invalid("tx_root")));
     // Coinbase height.
     let mut s = b.next(1);
@@ -345,7 +345,7 @@ fn window_summary_counts_own_contributions() {
 
 /// A branch of `n` shares on `fork`, `dt` seconds apart from `t0`, paying `pdb`; whether each
 /// became the tip.
-fn branch(b: &mut Builder, fork: [u8; 32], n: u64, t0: u64, dt: u64, pdb: u8) -> Vec<bool> {
+fn branch(b: &mut Builder, fork: [u8; 48], n: u64, t0: u64, dt: u64, pdb: u8) -> Vec<bool> {
     let mut parent = fork;
     let mut tips = Vec::new();
     for i in 0..n {
@@ -390,7 +390,7 @@ fn a_forged_sync_base_gains_only_its_own_work() {
     // A share claiming an enormous cumulative difficulty on an unknown parent.
     let side = b.next_side(9);
     let mut forged = b.share_with(side);
-    forged.side.parent = [0x55; 32];
+    forged.side.parent = [0x55; 48];
     forged.side.side_height = 1_000_000;
     forged.side.cum_difficulty = u128::MAX / 2;
     forged.coinbase.extra_nonce = forged.side.extra_nonce(b.chain.consensus_id());

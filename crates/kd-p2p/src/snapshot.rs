@@ -24,18 +24,18 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use kd_core::field::{DIGEST_BYTES, PROOF_DIGEST_BYTES, WIDE_BYTES};
+use kd_core::field::{DIGEST_BYTES, ID_BYTES, PROOF_DIGEST_BYTES, WIDE_BYTES};
 use kd_core::types::MAX_COINBASE_OUTPUTS;
 use kd_core::wire::{self, Reader, Writer};
 use kd_crypto::poseidon::{self, Fe, PROOF_DIGEST_LEN, ProofDigestFe, WIDE_LEN, WideFe};
 
 use crate::message::{BlockId, MAX_VARINT_LEN, read_count, varint_len};
 
-/// A digest (8 field elements, 32 bytes).
+/// A digest (9 field elements, 36 bytes).
 pub type DigestBytes = [u8; DIGEST_BYTES];
-/// A wide digest (10 field elements, 40 bytes): note-tree and nullifier-tree nodes.
+/// A wide digest (13 field elements, 52 bytes): note-tree and nullifier-tree nodes.
 pub type WideDigestBytes = [u8; WIDE_BYTES];
-/// A proof digest (12 field elements, 48 bytes): `state_root`, queue digests.
+/// A proof digest (13 field elements, 52 bytes): `state_root`, queue digests.
 pub type ProofDigestBytes = [u8; PROOF_DIGEST_BYTES];
 
 // ---------------------------------------------------------------------------
@@ -43,8 +43,8 @@ pub type ProofDigestBytes = [u8; PROOF_DIGEST_BYTES];
 // ---------------------------------------------------------------------------
 
 /// Elements of the state vector `σ` (05 §5.3).
-pub const SIGMA_ELEMS: usize = 40;
-/// Encoded `σ`: 40 elements of 4 bytes (160 bytes).
+pub const SIGMA_ELEMS: usize = 47;
+/// Encoded `σ`: 47 elements of 4 bytes (188 bytes, D344, D372).
 pub const SIGMA_BYTES: usize = 4 * SIGMA_ELEMS;
 /// Depth of the note tree (`NOTE_TREE_DEPTH`).
 pub const NOTE_TREE_DEPTH: usize = 32;
@@ -69,7 +69,7 @@ pub const CBQ_SLOTS: usize = QUEUE_STALE + QUEUE_LISTS;
 /// Commitments in one queue list (`MAX_COINBASE_OUTPUTS`).
 pub const MAX_QUEUE_LIST: usize = 1024;
 const _: () = assert!(MAX_QUEUE_LIST as u64 == MAX_COINBASE_OUTPUTS);
-/// Encoded nullifier leaf `value ‖ next`.
+/// Encoded nullifier leaf `value ‖ next` (72 bytes).
 pub const NF_LEAF_BYTES: usize = 2 * DIGEST_BYTES;
 /// State vectors in one `StateFields` reply (and requested by `GetStateFields`).
 pub const MAX_STATE_FIELDS: usize = 2000;
@@ -81,7 +81,7 @@ pub const MAX_CHUNKS_IN_FLIGHT: usize = 64;
 // Domain constants of 01 §1.2 used here.
 /// `DS_STATE` (state root `R_h`).
 pub const DS_STATE: u32 = poseidon::DS_STATE;
-/// `DS_NFLEAF` (nullifier-leaf tag inside `H2`).
+/// `DS_NFLEAF` (nullifier-leaf tag inside `f`, D371).
 pub const DS_NFLEAF: u32 = poseidon::DS_NFLEAF;
 /// `DS_CBQ` (queue digest `q_j`, first step).
 pub const DS_CBQ: u32 = poseidon::DS_CBQ;
@@ -218,11 +218,11 @@ const NOTE_COUNT_AT: usize = NOTE_ROOT_AT + WIDE_BYTES;
 const NF_ROOT_AT: usize = NOTE_COUNT_AT + 16;
 const NF_COUNT_AT: usize = NF_ROOT_AT + WIDE_BYTES;
 const CBQ_ROOT_AT: usize = NF_COUNT_AT + 16;
-const _: () = assert!(CBQ_ROOT_AT + PROOF_DIGEST_BYTES == SIGMA_BYTES && SIGMA_BYTES == 160);
+const _: () = assert!(CBQ_ROOT_AT + PROOF_DIGEST_BYTES == SIGMA_BYTES && SIGMA_BYTES == 188);
 
-/// The state vector `σ_h` (05 §5.3) in its 160-byte P2P encoding:
-/// `note_root (10) ‖ limbs16_u64(note_count) (4) ‖ nf_root (10) ‖ limbs16_u64(nf_count) (4) ‖
-/// cbq_root (12)`, every element a canonical
+/// The state vector `σ_h` (05 §5.3) in its 188-byte P2P encoding:
+/// `note_root (13) ‖ limbs16_u64(note_count) (4) ‖ nf_root (13) ‖ limbs16_u64(nf_count) (4) ‖
+/// cbq_root (13)`, every element a canonical
 /// 4-byte little-endian field element and every limb `< 2^16`. A `Sigma` value always
 /// satisfies these rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -279,7 +279,7 @@ impl Sigma {
         Self::from_bytes(b)
     }
 
-    /// The 160-byte encoding.
+    /// The 188-byte encoding.
     pub const fn as_bytes(&self) -> &[u8; SIGMA_BYTES] {
         &self.0
     }
@@ -315,7 +315,7 @@ impl Sigma {
         self.part(CBQ_ROOT_AT)
     }
 
-    /// The 40 field elements.
+    /// The 42 field elements.
     pub fn elements(&self) -> [Fe; SIGMA_ELEMS] {
         // Every element was checked to be canonical on construction.
         core::array::from_fn(|i| {
@@ -338,7 +338,7 @@ impl Sigma {
             *slot = Fe::reduce_u32(limb); // < 2^16 < p
         }
         input[4..].copy_from_slice(&self.elements());
-        // 44 elements and a constant domain: the sponge cannot fail.
+        // 46 elements and a constant domain: the sponge cannot fail.
         let d = poseidon::sponge_proof(DS_STATE, &input).unwrap_or([Fe::ZERO; PROOF_DIGEST_LEN]);
         poseidon::proof_digest_to_bytes(&d)
     }
@@ -352,13 +352,13 @@ impl Sigma {
 // Empty subtrees and incremental Merkle roots (H2 trees of 05 §5.3)
 // ---------------------------------------------------------------------------
 
-/// `E_0 = 0^10`, `E_{k+1} = H2(E_k, E_k)` for `k ≤ 40`.
+/// `E_0 = 0^13`, `E_{k+1} = node(E_k, E_k)` (MD2, D371) for `k ≤ 40`.
 fn empty(k: usize) -> WideFe {
     static TABLE: OnceLock<[WideFe; NF_TREE_DEPTH + 1]> = OnceLock::new();
     let t = TABLE.get_or_init(|| {
         let mut t = [[Fe::ZERO; WIDE_LEN]; NF_TREE_DEPTH + 1];
         for i in 1..=NF_TREE_DEPTH {
-            t[i] = poseidon::h2(&t[i - 1], &t[i - 1]);
+            t[i] = poseidon::node(&t[i - 1], &t[i - 1]);
         }
         t
     });
@@ -405,7 +405,7 @@ impl Frontier {
             let Some(left) = self.levels[l].take() else {
                 break;
             };
-            cur = poseidon::h2(&left, &cur);
+            cur = poseidon::node(&left, &cur);
             l += 1;
         }
         if l == self.levels.len() {
@@ -425,9 +425,9 @@ impl Frontier {
         for (l, left) in self.levels.iter().enumerate() {
             let e = empty(self.base + l);
             cur = match (left, cur) {
-                (Some(left), Some(c)) => Some(poseidon::h2(left, &c)),
-                (Some(left), None) => Some(poseidon::h2(left, &e)),
-                (None, Some(c)) => Some(poseidon::h2(&c, &e)),
+                (Some(left), Some(c)) => Some(poseidon::node(left, &c)),
+                (Some(left), None) => Some(poseidon::node(left, &e)),
+                (None, Some(c)) => Some(poseidon::node(&c, &e)),
                 (None, None) => None,
             };
         }
@@ -440,7 +440,7 @@ impl Frontier {
 // ---------------------------------------------------------------------------
 
 /// An indexed-Merkle-tree leaf `(value, next)` (05 §5.3): `value` a nullifier (or the sentinel
-/// `0^8`), `next` the next larger value in the set (`0^8` = none). Both canonical digests.
+/// `0^9`), `next` the next larger value in the set (`0^9` = none). Both canonical digests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NfLeaf {
     /// `v`.
@@ -450,7 +450,7 @@ pub struct NfLeaf {
 }
 
 impl NfLeaf {
-    /// `nf_leaf(v, u) = H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])`.
+    /// `nf_leaf(v, u) = f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)`.
     pub fn hash(&self) -> Result<WideDigestBytes, SnapshotError> {
         Ok(poseidon::wide_to_bytes(&self.hash_fe()?))
     }
@@ -459,12 +459,8 @@ impl NfLeaf {
         let v =
             poseidon::digest_from_bytes(&self.value).map_err(|_| SnapshotError::NonCanonical)?;
         let u = poseidon::digest_from_bytes(&self.next).map_err(|_| SnapshotError::NonCanonical)?;
-        let mut a = [Fe::ZERO; WIDE_LEN];
-        let mut b = [Fe::ZERO; WIDE_LEN];
-        a[..8].copy_from_slice(&v);
-        a[8] = Fe::reduce_u32(DS_NFLEAF); // 20 < p
-        b[..8].copy_from_slice(&u);
-        Ok(poseidon::h2(&a, &b))
+        // f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5) (05 §5.3, D371).
+        Ok(poseidon::nf_leaf(&v, &u))
     }
 
     fn write(&self, w: &mut Writer) {
@@ -481,7 +477,7 @@ impl NfLeaf {
 }
 
 /// Root of a nullifier chunk: the height-16 subtree with the leaves `nf_leaf` in insertion
-/// order from its first slot and `0^10` in the empty slots (06 §6.9). At most `2^16` leaves.
+/// order from its first slot and `0^11` in the empty slots (06 §6.9). At most `2^16` leaves.
 pub fn chunk_root(leaves: &[NfLeaf]) -> Result<WideDigestBytes, SnapshotError> {
     if leaves.len() > CHUNK_LEAVES {
         return Err(SnapshotError::ChunkLen {
@@ -563,8 +559,8 @@ pub fn nf_root_from_chunk_roots(
 
 /// The final check of 06 §6.9 step 3 over the complete leaf set (all chunks, in order): the
 /// leaves form a single list sorted by value — every `next` is the next larger value present
-/// and the largest value has `next = 0^8`. Values compare in the digest order of 05 §5.3
-/// (element 7 most significant).
+/// and the largest value has `next = 0^9`. Values compare in the digest order of 05 §5.3
+/// (element 8 most significant).
 pub fn check_sorted_leaves(leaves: &[NfLeaf]) -> Result<(), SnapshotError> {
     let mut order: Vec<&NfLeaf> = leaves.iter().collect();
     order.sort_by(|a, b| digest_cmp(&a.value, &b.value));
@@ -679,9 +675,9 @@ pub fn frontier_root(
         if (low >> k) & 1 == 1 {
             // `frontier.len() == popcount(low)`, so an entry is always left here.
             let f = next.next().ok_or(SnapshotError::Frontier)?;
-            cur = poseidon::h2(&wide_fe(f)?, &cur);
+            cur = poseidon::node(&wide_fe(f)?, &cur);
         } else {
-            cur = poseidon::h2(&cur, &empty(k));
+            cur = poseidon::node(&cur, &empty(k));
         }
     }
     Ok(poseidon::wide_to_bytes(&cur))
@@ -844,7 +840,7 @@ impl SnapshotState {
 ///
 /// Layout: `epoch ‖ block_id ‖ start ‖ n_chunks`; if `n_chunks > 0` and `start = 0` the
 /// [`SnapshotState`]; then, if `n_chunks > 0`, the chunk roots `start … start + n − 1`.
-/// An unavailable snapshot is `n_chunks = 0` with `block_id = 0^32` and nothing else
+/// An unavailable snapshot is `n_chunks = 0` with `block_id = 0^48` and nothing else
 /// ([`SnapshotManifest::unavailable`]).
 ///
 /// The encoder writes the fields as given: a value with `state` present exactly when
@@ -872,7 +868,7 @@ impl SnapshotManifest {
     pub fn unavailable(epoch: u64, start: u32) -> Self {
         Self {
             epoch,
-            block_id: [0; 32],
+            block_id: [0; ID_BYTES],
             start,
             n_chunks: 0,
             state: None,
@@ -907,7 +903,7 @@ impl SnapshotManifest {
         let n_chunks =
             u32::try_from(n_chunks).map_err(|_| wire::DecodeError::Invalid("n_chunks"))?;
         if n_chunks == 0 {
-            if block_id != [0; 32] {
+            if block_id != [0; ID_BYTES] {
                 return Err(wire::DecodeError::Invalid(
                     "unavailable manifest with a block id",
                 ));
@@ -939,11 +935,11 @@ impl SnapshotManifest {
     }
 }
 
-/// Largest `SnapshotManifest` body (5 080 899 bytes; 06 §6.7, D85): a first page
+/// Largest `SnapshotManifest` body (5 588 899 bytes; 06 §6.7, D85, D344): a first page
 /// (`start = 0`, one byte) with a full frontier, 60 full queue lists and 65 536 chunk roots.
 /// A later page lacks the state part and is far smaller.
 pub const SNAPSHOT_MANIFEST_MAX_BODY: u64 = MAX_VARINT_LEN
-    + 32
+    + ID_BYTES as u64
     + 1
     + varint_len(MAX_CHUNKS as u64)
     + SIGMA_BYTES as u64

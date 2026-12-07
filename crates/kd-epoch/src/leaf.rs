@@ -2,13 +2,10 @@
 //! in-circuit verification of transaction proofs they use.
 //!
 //! [`TxKey`] holds everything needed to verify a transaction proof of one shape in-circuit
-//! (consensus parameters `kd_circuit::ProofParams::V1`); [`TxContext`] the keys of both shapes and
+//! (consensus parameters `kd_circuit::q128::PARAMS`, D350); [`TxContext`] the keys of both shapes and
 //! deterministic sample proofs (inactive transaction slots verify a sample).
 
-use p3_circuit::{
-    Circuit, CircuitBuilderError, CircuitRunner, ExprId, NonPrimitiveOpId, StatementExport,
-    StatementSchema,
-};
+use p3_circuit::{Circuit, CircuitBuilderError, ExprId, StatementExport, StatementSchema};
 use p3_circuit_prover::PreparedCircuitProver;
 use p3_field::{Field, PrimeCharacteristicRing};
 use p3_merkle_tree::MerkleTreeMmcs;
@@ -16,7 +13,8 @@ use p3_recursion::pcs::fri::{
     FriVerifierParams, HidingFriProofTargets, InputProofTargets, MerkleCapTargets,
     RecExtensionValMmcs, RecValHidingMmcs, Witness,
 };
-use p3_recursion::pcs::{restore_hiding_fri_query_paths, set_fri_mmcs_private_data};
+use p3_recursion::pcs::rate_squeeze::{MmcsHashGeometry, rate_squeeze_fri_private_values};
+use p3_recursion::pcs::restore_hiding_fri_query_paths;
 use p3_recursion::verify_p3_uni_proof_circuit;
 use p3_recursion::{
     OpeningTranscript, StarkVerifierInputsBuilder, merge_hiding_random_openings,
@@ -27,12 +25,12 @@ use rand::rngs::StdRng;
 
 use kd_circuit::ProofParams;
 use kd_circuit::air::TxAir;
-use kd_circuit::codec::TxProof;
-use kd_circuit::config::{ChallengeMmcs, Config as TxConfig, SALT_ELEMS, ValMmcs};
-
-use crate::config::{
-    Challenge, DIGEST, F, MerkleCompress, MerkleHash, NodeConfig, SPONGE_RATE, WIDTH, perm,
+use kd_circuit::q128::{
+    self, ChallengeMmcs, Config as TxConfig, DIGEST as TX_DIGEST, MerkleCompress as TxCompress,
+    MerkleHash as TxHash, SALT_ELEMS, ValMmcs,
 };
+
+use crate::config::{Challenge, DIGEST, F, NodeConfig, SPONGE_RATE, WIDTH, perm};
 use crate::error::EpochError;
 use crate::gadgets::basic::{Cb, Res, constrain_slice_if, constrain_zero, publics, touch};
 use crate::gadgets::items::{Close, CoinbaseOut, Consts, Matured, Open, Rec, TxItem, any};
@@ -42,36 +40,32 @@ use crate::geometry::{PERM_CONFIG, enable_ops};
 use crate::native::witness::{BoundaryW, CoinbaseItemW, LeafWitness, RhoW, SlotW};
 use crate::node::NodeProof;
 use crate::statement::{
-    Dig8, Digest, NodeStatement, PAYEE_DEPTH, STATEMENT_LEN, ZERO, limbs16_u64, y_task,
+    Digest, NodeStatement, PAYEE_DEPTH, Pd, STATEMENT_LEN, ZERO, limbs16_u64, y_task,
 };
 use crate::system::{ParamSet, Relation, RelationId};
 
 pub(crate) type RecHidingValMmcs =
-    RecValHidingMmcs<F, DIGEST, SALT_ELEMS, MerkleHash, MerkleCompress, StdRng>;
+    RecValHidingMmcs<F, TX_DIGEST, SALT_ELEMS, TxHash, TxCompress, StdRng>;
 pub type TxInputProof = InputProofTargets<F, Challenge, RecHidingValMmcs>;
 pub type TxOpeningProof = HidingFriProofTargets<
     F,
     Challenge,
-    RecExtensionValMmcs<F, Challenge, DIGEST, RecHidingValMmcs>,
+    RecExtensionValMmcs<F, Challenge, TX_DIGEST, RecHidingValMmcs>,
     TxInputProof,
     Witness<F>,
 >;
-pub type TxComm = MerkleCapTargets<F, DIGEST>;
+pub type TxComm = MerkleCapTargets<F, TX_DIGEST>;
 pub type TxVerifierInputs = StarkVerifierInputsBuilder<TxConfig, TxComm, TxOpeningProof>;
-type PlainMmcs = MerkleTreeMmcs<
-    <F as Field>::Packing,
-    <F as Field>::Packing,
-    MerkleHash,
-    MerkleCompress,
-    2,
-    DIGEST,
->;
+/// A decoded transaction proof (consensus system 1 = Q128, D350).
+pub type TxProof = q128::Q128Proof;
+type PlainMmcs =
+    MerkleTreeMmcs<<F as Field>::Packing, <F as Field>::Packing, TxHash, TxCompress, 2, TX_DIGEST>;
 
 /// Transaction shapes (number of inputs).
 pub const SHAPES: [usize; 2] = [2, 8];
 
 /// Everything needed to verify transaction proofs of one shape, fixed by consensus
-/// (`kd_circuit::ProofParams::V1`).
+/// (`kd_circuit::q128::PARAMS`, D350).
 #[derive(Debug)]
 pub struct TxKey {
     n_in: usize,
@@ -85,7 +79,7 @@ impl TxKey {
     /// The key of the `n_in`-input shape under `params`.
     pub fn new(n_in: usize, params: ProofParams) -> Self {
         // Verification draws no randomness; the seed fills the PCS's unused RNG slots.
-        let config = params.config(n_in, &mut StdRng::seed_from_u64(0));
+        let config = q128::config(&params, n_in, &mut StdRng::seed_from_u64(0));
         let fri = FriVerifierParams::with_mmcs(
             params.log_blowup,
             params.final_poly(n_in),
@@ -99,10 +93,12 @@ impl TxKey {
         // value from `params` (instead of the default 0) keeps the two in lockstep for any
         // parameter set; a mismatch would make every honest child unprovable or, worse, leave
         // the batching grind unchecked in-circuit.
-        .with_batch_pow_bits(params.batch_pow_bits);
+        .with_batch_pow_bits(params.batch_pow_bits)
+        // Q128 Merkle trees: rate-11 sponge leaves, 13-element digests (pq128-epoch §2.2).
+        .with_mmcs_hash_geometry(MmcsHashGeometry::RateSqueeze);
         Self {
             n_in,
-            air: TxAir::new(n_in, params.trace_height(n_in)),
+            air: TxAir::new(n_in, params.trace_height_for(n_in, q128::EXT_DEGREE)),
             params,
             config,
             fri,
@@ -162,15 +158,15 @@ impl TxKey {
         &self.config
     }
 
-    /// Restores the per-query salted Merkle paths of `proof` from its own transcript and loads
-    /// them into the runner.
-    pub fn set_mmcs_data(
+    /// Restores the per-query salted Merkle paths of `proof` from its own transcript and returns
+    /// their siblings as the private values the in-circuit verifier allocates after the proof's
+    /// own (`rate_squeeze_fri_private_values` order). Fails on a proof whose native transcript
+    /// does not replay (wrong proof of work included).
+    pub fn sibling_values(
         &self,
-        runner: &mut CircuitRunner<'_, Challenge>,
-        ops: &[NonPrimitiveOpId],
         proof: &TxProof,
         public_values: &[F],
-    ) -> Result<(), EpochError> {
+    ) -> Result<Vec<Challenge>, EpochError> {
         let err = |what: &str, e: String| EpochError::Circuit(format!("{what}: {e}"));
         let OpeningTranscript {
             mut challenger,
@@ -193,20 +189,17 @@ impl TxKey {
             .map(Into::into)
             .collect();
         // The salted tree is re-salted from the proof's own salts; the RNG is never drawn from.
+        let hash = TxHash::new(perm());
         let hiding = ValMmcs::new(
-            MerkleHash::new(perm()),
-            MerkleCompress::new(perm()),
+            hash.clone(),
+            TxCompress::new(hash.clone()),
             self.params.cap_height,
             StdRng::seed_from_u64(0),
         );
-        let tree = PlainMmcs::new(
-            MerkleHash::new(perm()),
-            MerkleCompress::new(perm()),
-            self.params.cap_height,
-        );
+        let tree = PlainMmcs::new(hash.clone(), TxCompress::new(hash), self.params.cap_height);
         let fri_params = self
             .params
-            .fri(self.n_in, ChallengeMmcs::new(hiding.clone()));
+            .fri_for(self.n_in, ChallengeMmcs::new(hiding.clone()));
         let paths = restore_hiding_fri_query_paths(
             &fri_params,
             &hiding,
@@ -217,8 +210,9 @@ impl TxKey {
             &claims,
         )
         .map_err(|e| err("restore paths", format!("{e:?}")))?;
-        set_fri_mmcs_private_data::<F, Challenge, DIGEST>(runner, ops, &paths, PERM_CONFIG)
-            .map_err(|e| err("set mmcs data", e.to_string()))
+        Ok(rate_squeeze_fri_private_values::<F, Challenge, TX_DIGEST>(
+            &paths,
+        ))
     }
 }
 
@@ -248,7 +242,7 @@ impl TxContext {
                 .insecure_seeded(seed)
                 .prove_bytes(&t.statement, &t.witness)
                 .map_err(|e| EpochError::Relation(format!("sample proof: {e}")))?;
-            let proof = kd_circuit::codec::decode(&bytes)
+            let proof = kd_circuit::codec::decode_as::<TxProof>(&bytes)
                 .map_err(|e| EpochError::Relation(format!("sample proof: {e}")))?;
             let pv = kd_circuit::witness::public_values(&t.statement)
                 .ok_or_else(|| EpochError::Relation("sample statement".into()))?;
@@ -425,8 +419,11 @@ impl CoinbaseSlot {
 struct TxChild {
     shape: usize,
     inputs: TxVerifierInputs,
-    ops: Vec<NonPrimitiveOpId>,
+    /// First private input of the slot.
     private_at: usize,
+    /// Private inputs of the proof itself (the Merkle siblings follow).
+    proof_len: usize,
+    /// All private inputs of the slot (proof and siblings).
     private_len: usize,
 }
 
@@ -481,7 +478,7 @@ pub fn build_circuit(tx: &TxContext, template: Template) -> Result<LeafCircuit, 
         let sample = &tx.samples[shape].0;
         let private_at = cb.private_input_count();
         let inputs = TxVerifierInputs::allocate(&mut cb, sample, None, key.num_public_values());
-        let private_len = cb.private_input_count() - private_at;
+        let proof_len = cb.private_input_count() - private_at;
         let ops = verify_p3_uni_proof_circuit::<
             TxAir,
             TxConfig,
@@ -502,16 +499,19 @@ pub fn build_circuit(tx: &TxContext, template: Template) -> Result<LeafCircuit, 
             PERM_CONFIG,
         )
         .map_err(|e| EpochError::Relation(format!("leaf {name}: tx verifier: {e:?}")))?;
-        if cb.private_input_count() != private_at + private_len {
+        // Under the rate-squeeze geometry the verifier allocates the Merkle siblings itself,
+        // right after the proof's private inputs, and leaves no MMCS op to load.
+        if !ops.is_empty() {
             return Err(EpochError::Relation(format!(
-                "leaf {name}: the transaction verifier allocates private inputs"
+                "leaf {name}: the transaction verifier left MMCS ops"
             )));
         }
+        let private_len = cb.private_input_count() - private_at;
         children.push(TxChild {
             shape,
             inputs,
-            ops,
             private_at,
+            proof_len,
             private_len,
         });
     }
@@ -564,13 +564,12 @@ pub fn build_circuit(tx: &TxContext, template: Template) -> Result<LeafCircuit, 
     // The four leaf relations have the same tables (an inner relation accepts any of them):
     // `BL` and `CL` verify no transaction proof, so one recompose row keeps that table.
     let r = cb
-        .recompose_base_coeffs_to_ext_with_coeff_lookups::<F>(&d_out[..5])
+        .recompose_base_coeffs_to_ext_with_coeff_lookups::<F>(&recompose_row(&d_out, &d_in))
         .map_err(rel)?;
     touch(&mut cb, &[r]);
 
-    // D_in ‖ D_out ‖ P ‖ E ‖ Y ‖ [c = 1] ‖ [d] ‖ 0^2.
+    // D_in ‖ D_out ‖ P ‖ E ‖ Y ‖ [c = 1] ‖ [d] (58 elements, D376).
     let one = cb.define_const(Challenge::ONE);
-    let zero = cb.define_const(Challenge::ZERO);
     let mut out = Vec::with_capacity(STATEMENT_LEN);
     out.extend_from_slice(&d_in);
     out.extend_from_slice(&d_out);
@@ -579,7 +578,6 @@ pub fn build_circuit(tx: &TxContext, template: Template) -> Result<LeafCircuit, 
     out.extend_from_slice(&payee.y);
     out.push(one);
     out.push(d[0]);
-    out.extend([zero; 2]);
     if out.len() != STATEMENT_LEN {
         return Err(EpochError::Relation(format!(
             "leaf {name}: statement length"
@@ -603,6 +601,17 @@ pub fn build_circuit(tx: &TxContext, template: Template) -> Result<LeafCircuit, 
     })
 }
 
+/// The `EXT_DEGREE` (16) base coefficients of the leaf's recompose row: `D_out` (13) then the
+/// first elements of `D_in` (any wires work: the row only keeps the table non-empty).
+fn recompose_row(d_out: &[ExprId], d_in: &[ExprId]) -> Vec<ExprId> {
+    d_out
+        .iter()
+        .chain(d_in)
+        .copied()
+        .take(crate::config::EXT_DEGREE)
+        .collect()
+}
+
 fn rel_e(name: &str, e: impl core::fmt::Debug) -> EpochError {
     EpochError::Relation(format!("leaf {name}: {e:?}"))
 }
@@ -619,7 +628,7 @@ impl LeafCircuit {
         tx: &TxContext,
         w: &LeafWitness,
         d: u32,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<p3_circuit::tables::Traces<Challenge>, EpochError> {
         if w.template != self.template || w.slots.len() != self.slots.len() {
             return Err(EpochError::Circuit(format!(
@@ -631,7 +640,6 @@ impl LeafCircuit {
         }
         let mut public: Vec<Challenge> = Vec::new();
         let mut buf = vec![Challenge::ZERO; self.circuit.private_flat_len];
-        let mut proofs: Vec<(usize, &TxProof, &[F])> = Vec::new();
         for (g, s) in self.slots.iter().zip(&w.slots) {
             match (g, s) {
                 (SlotG::Boundary(g), SlotW::Boundary(s)) => g.fill(&mut buf, s)?,
@@ -657,15 +665,22 @@ impl LeafCircuit {
                         child.inputs.pack_values(pvs, proof, &None)
                     }))
                     .map_err(|_| EpochError::Panicked("transaction proof packing"))?;
+                    let siblings = tx.keys[child.shape].sibling_values(proof, pvs)?;
+                    if pr.len() != child.proof_len {
+                        return Err(EpochError::Circuit(
+                            "leaf witness: transaction proof shape".into(),
+                        ));
+                    }
                     let dst = buf
                         .get_mut(child.private_at..child.private_at + child.private_len)
-                        .filter(|d| d.len() == pr.len())
+                        .filter(|d| d.len() == pr.len() + siblings.len())
                         .ok_or_else(|| {
                             EpochError::Circuit("leaf witness: transaction proof shape".into())
                         })?;
-                    dst.copy_from_slice(&pr);
+                    let (dp, ds) = dst.split_at_mut(pr.len());
+                    dp.copy_from_slice(&pr);
+                    ds.copy_from_slice(&siblings);
                     public.extend(pu);
-                    proofs.push((*i, proof, pvs));
                     g.fill(&mut buf, s.as_deref())?;
                 }
                 _ => {
@@ -695,19 +710,12 @@ impl LeafCircuit {
             let mut runner = self.circuit.runner();
             runner.set_public_inputs(&public).map_err(circ)?;
             runner.set_private_inputs(&buf).map_err(circ)?;
-            for (i, proof, pvs) in &proofs {
-                let child = self
-                    .children
-                    .get(*i)
-                    .ok_or_else(|| EpochError::Circuit("leaf: child".into()))?;
-                tx.keys[child.shape].set_mmcs_data(&mut runner, &child.ops, proof, pvs)?;
-            }
             runner.run().map_err(circ)
         }))
         .map_err(|_| EpochError::Panicked("leaf circuit runner"))?
     }
 
-    /// The 56 statement elements a run exported (read from its witness trace).
+    /// The 58 statement elements a run exported (read from its witness trace).
     pub fn exported(
         &self,
         traces: &p3_circuit::tables::Traces<Challenge>,
@@ -737,7 +745,7 @@ impl LeafCircuit {
         tx: &TxContext,
         w: &LeafWitness,
         d: u32,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<NodeStatement, EpochError> {
         let traces = self.run(tx, w, d, pd)?;
         self.exported(&traces)
@@ -839,7 +847,7 @@ impl LeafProver {
         tx: &TxContext,
         w: &LeafWitness,
         d: u32,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<NodeProof, EpochError> {
         let traces = self.circuit.run(tx, w, d, pd)?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -875,7 +883,7 @@ impl LeafWitness {
 
     /// The statement of a leaf with the boundary digests `d_in`, `d_out` and the payee inputs
     /// `d`, `pd`.
-    pub fn statement(&self, d_out: &Digest, d: u32, pd: &Dig8) -> NodeStatement {
+    pub fn statement(&self, d_out: &Digest, d: u32, pd: &Pd) -> NodeStatement {
         let task = d <= PAYEE_DEPTH + 1;
         NodeStatement {
             d_in: self.start.digest(),
@@ -892,7 +900,7 @@ impl LeafWitness {
 // ---------------------------------------------------------------------------- key generation
 
 /// The real leaf relations as a [`crate::keygen::LeafProvider`]: samples are all-inactive
-/// leaves over a closed start state (`pd = 0^8` below the task level).
+/// leaves over a closed start state (`pd = 0^13` below the task level).
 #[derive(Debug)]
 pub struct LeafRelations {
     /// Transaction keys and samples.
@@ -942,7 +950,7 @@ impl crate::keygen::LeafProvider for LeafRelations {
         let pd = if d <= PAYEE_DEPTH + 1 {
             core::array::from_fn(|i| F::from_usize(i + 1))
         } else {
-            [F::ZERO; crate::statement::DIG8]
+            [F::ZERO; crate::statement::PD]
         };
         let proof = prover.prove(&self.tx, &w, d, &pd)?;
         let st = w.statement(&start.digest(), d, &pd).to_elements();

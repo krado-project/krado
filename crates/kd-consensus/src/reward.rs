@@ -1,6 +1,9 @@
 //! Emission, block reward split and supply accounting (spec 05 §5.7).
 
-use crate::params::{EMISSION_SPEED_FACTOR, MONEY_SUPPLY, Params, TAIL_REWARD};
+use crate::params::{
+    AGG_EMISSION_SHARE_PERCENT, AGG_FEE_SHARE_DIVISOR, EMISSION_SPEED_FACTOR, MONEY_SUPPLY, Params,
+    TAIL_REWARD,
+};
 use crate::weight::penalty;
 
 /// Base reward before slow start and penalty: `max(TAIL_REWARD, (MONEY_SUPPLY − min(G, MONEY_SUPPLY)) >> 19)`.
@@ -16,6 +19,17 @@ pub fn base(params: &Params, height: u64, generated: u128) -> u128 {
         return full;
     }
     full * u128::from(height) / u128::from(params.slow_start)
+}
+
+/// Aggregator accrual of one block, `agg(h) = floor(3 · base'(h) / 100) + floor(fees(h) / 2)`
+/// (spec 05 §5.7, D367).
+///
+/// No overflow: `base'` ≤ `base_full` ≤ `max(TAIL_REWARD, MONEY_SUPPLY >> 19)` < 2^45, so
+/// `3 · base'` < 2^47 (the clamp to `MONEY_SUPPLY` never binds on such values and only keeps the
+/// product below 2^66 for arbitrary input); the fee part only divides. The sum is < 2^128.
+pub fn agg_accrual(base_after_penalty: u128, fees: u128) -> u128 {
+    let emission = base_after_penalty.min(MONEY_SUPPLY) * AGG_EMISSION_SHARE_PERCENT / 100;
+    emission + fees / AGG_FEE_SHARE_DIVISOR
 }
 
 /// Reward split of one block (spec 05 §5.7).
@@ -44,7 +58,7 @@ pub fn reward_split(
 ) -> RewardSplit {
     let b = base(params, height, generated);
     let b_pen = penalty(b, weight, m_s);
-    let agg = b_pen / 100 + fees / 4;
+    let agg = agg_accrual(b_pen, fees);
     let miner = b_pen + fees - agg + incl;
     RewardSplit {
         base_after_penalty: b_pen,
@@ -120,6 +134,17 @@ mod tests {
         let total = s.miner + payout;
         let g = next_generated(0, total, 1_000, s.agg, 500).expect("valid");
         assert_eq!(g, s.base_after_penalty);
+    }
+
+    #[test]
+    fn agg_accrual_is_three_percent_plus_half_the_fees() {
+        // D367: floor(3 · 1_000 / 100) + floor(7 / 2) = 30 + 3.
+        assert_eq!(agg_accrual(1_000, 7), 33);
+        assert_eq!(agg_accrual(33, 1), 0);
+        assert_eq!(agg_accrual(34, 2), 2);
+        let b = base_full(0);
+        assert_eq!(agg_accrual(b, 0), b * 3 / 100);
+        assert_eq!(agg_accrual(0, u128::MAX), u128::MAX / 2);
     }
 
     #[test]

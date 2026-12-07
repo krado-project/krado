@@ -7,8 +7,8 @@
 //!   `committed_vectors_decode` checks the decoding direction of the encoded keys/addresses.
 //!
 //! Conventions of the file: field elements are JSON integers (canonical, `< p`); digests are
-//! lists of 8 (wide: 10, proof: 12) integers; other byte strings are lowercase hex (statement
-//! hashes and roots are 48-byte proof digests, D46); addresses and keys are bech32m strings.
+//! lists of 9 (wide: 11, proof: 12) integers; other byte strings are lowercase hex (statement
+//! hashes and roots are 52-byte proof digests, D46, D370); addresses and keys are bech32m strings.
 //! KDF integer inputs are u32 little-endian.
 
 #![allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
@@ -55,11 +55,11 @@ fn rand_fe(label: &str, tag: u32, n: usize) -> Vec<Fe> {
 }
 
 fn rand_digest(label: &str, tag: u32) -> DigestFe {
-    rand_fe(label, tag, 8).try_into().unwrap()
+    rand_fe(label, tag, 9).try_into().unwrap()
 }
 
 fn rand_wide(label: &str, tag: u32) -> WideFe {
-    rand_fe(label, tag, 10).try_into().unwrap()
+    rand_fe(label, tag, poseidon::WIDE_LEN).try_into().unwrap()
 }
 
 fn rand_bytes<const N: usize>(label: &str, tag: u32) -> [u8; N] {
@@ -88,15 +88,16 @@ fn gen_permutation() -> Value {
 
 /// Domain constants of the `sponge` section.
 const SPONGE_DS: [u32; 5] = [0, 1, 5, 16, 18];
-/// Input lengths of the `sponge` section (around the rate-12 chunk boundaries of `[ds, len] ‖ x`).
-const SPONGE_LENS: [u32; 12] = [0, 1, 9, 10, 11, 12, 13, 22, 23, 24, 28, 34];
+/// Input lengths of the `sponge` section (around the rate-11 chunk boundaries of `[ds, len] ‖ x`,
+/// D368).
+const SPONGE_LENS: [u32; 12] = [0, 1, 8, 9, 10, 19, 20, 21, 26, 30, 31, 35];
 
 fn gen_sponge() -> Value {
     let mut out = Vec::new();
     for ds in SPONGE_DS {
         for len in SPONGE_LENS {
             let input = rand_fe("sponge", ds * 100 + len, len as usize);
-            for k in [8usize, 10, 12] {
+            for k in [9usize, 13] {
                 out.push(json!({
                     "ds": ds,
                     "input": els(&input),
@@ -109,17 +110,32 @@ fn gen_sponge() -> Value {
     Value::Array(out)
 }
 
-fn gen_h2() -> Value {
+/// The MD2 tree node `node(a, b)` (01 §1.2, D371).
+fn gen_node() -> Value {
     let mut pairs = vec![(fc::ZERO_WIDE, fc::ZERO_WIDE)];
     for t in 0..3 {
-        pairs.push((rand_wide("h2-a", t), rand_wide("h2-b", t)));
+        pairs.push((rand_wide("node-a", t), rand_wide("node-b", t)));
     }
-    let a = rand_wide("h2-a", 0);
+    let a = rand_wide("node-a", 0);
     pairs.push((a, a));
     Value::Array(
         pairs
             .into_iter()
-            .map(|(a, b)| json!({"a": els(&a), "b": els(&b), "out": els(&poseidon::h2(&a, &b))}))
+            .map(|(a, b)| json!({"a": els(&a), "b": els(&b), "out": els(&poseidon::node(&a, &b))}))
+            .collect(),
+    )
+}
+
+/// The nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (05 §5.3, D371).
+fn gen_nf_leaf() -> Value {
+    let mut pairs = vec![([Fe::ZERO; 9], [Fe::ZERO; 9])];
+    for t in 0..3 {
+        pairs.push((rand_digest("nfleaf-v", t), rand_digest("nfleaf-u", t)));
+    }
+    Value::Array(
+        pairs
+            .into_iter()
+            .map(|(v, u)| json!({"v": els(&v), "u": els(&u), "out": els(&poseidon::nf_leaf(&v, &u))}))
             .collect(),
     )
 }
@@ -193,8 +209,8 @@ fn gen_account(master: &[u8; 64], a: u32) -> Value {
 }
 
 fn seeds() -> Vec<(Seed, &'static str)> {
-    let s1 = Seed::new(rand_bytes::<30>("seed", 1), 0, 0).unwrap();
-    let s2 = Seed::new(rand_bytes::<30>("seed", 2), 517, 0).unwrap();
+    let s1 = Seed::new(rand_bytes::<32>("seed", 1), 0, 0).unwrap();
+    let s2 = Seed::new(rand_bytes::<32>("seed", 2), 517, 0).unwrap();
     vec![(s1, ""), (s2, "correct horse")]
 }
 
@@ -262,7 +278,7 @@ fn gen_notes() -> Value {
 fn gen_channels() -> Value {
     let payer = account(0, 0);
     let recipient = account(1, 0);
-    let mut kinds: Vec<(&str, channel::ChannelKey, DigestFe)> = vec![
+    let mut kinds: Vec<(&str, channel::ChannelKey, WideFe)> = vec![
         (
             "deposit",
             recipient.ivk().deposit_secret(0).unwrap(),
@@ -342,7 +358,7 @@ fn gen_coinbase() -> Value {
         let n = note::coinbase_note(&pd, v, hgt, k).unwrap();
         out.push(json!({
             "pd": els(&pd),
-            "pd_bytes": h(&digest_bytes(&pd)),
+            "pd_bytes": h(&wide_bytes(&pd)),
             "v": v.to_string(),
             "height": hgt.to_string(),
             "k": k,
@@ -370,7 +386,7 @@ fn statements() -> Vec<TxStatement> {
                     wide_bytes(&rand_wide("st-cm", t * 2 + 1)),
                 ],
                 fee: 1_000_000u64 * u64::from(t + 1) + 0xABCD_0000_0000,
-                txid: rand_bytes::<32>("st-txid", t),
+                txid: rand_bytes::<48>("st-txid", t),
             }
         })
         .collect()
@@ -421,7 +437,8 @@ fn generate() -> Value {
         "p": P,
         "permutation": gen_permutation(),
         "sponge": gen_sponge(),
-        "h2": gen_h2(),
+        "node": gen_node(),
+        "nf_leaf": gen_nf_leaf(),
         "sponge12": gen_sponge12(),
         "keys": gen_keys(),
         "notes": gen_notes(),
@@ -487,5 +504,5 @@ fn committed_vectors_decode() {
     }
     let e = v["empty_roots"].as_array().unwrap();
     assert_eq!(e.len(), 33);
-    assert_eq!(e[0], json!(h(&[0u8; 40])));
+    assert_eq!(e[0], json!(h(&[0u8; 52])));
 }

@@ -126,7 +126,7 @@ impl OwnShares {
     pub fn decode(text: &str, chain: &ShareChain) -> Self {
         let unpropagated = text
             .lines()
-            .filter_map(|l| <[u8; 32]>::try_from(hex::decode(l.trim()).ok()?).ok())
+            .filter_map(|l| Id::try_from(hex::decode(l.trim()).ok()?).ok())
             .filter(|id| chain.contains(id))
             .collect();
         Self { unpropagated }

@@ -10,7 +10,7 @@ use kd_consensus::params::{MAX_TARGET, Params};
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::Compress;
-use kd_core::types::{Digest, Proof, ProofDigest, WideDigest};
+use kd_core::types::{Proof, ProofDigest, WideDigest};
 use kd_crypto::kdf::{Sha3Label, sha3_labeled_parts};
 use kd_node::node::{NodeCore, PowHasher};
 use kd_p2pool::ChainParams;
@@ -28,9 +28,9 @@ pub struct Mock;
 fn wide(parts: &[&[u8]]) -> WideDigest {
     let a = sha3_labeled_parts(Sha3Label::Node, parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 40];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..8]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&a);
+    out[48..].copy_from_slice(&b[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -40,9 +40,9 @@ fn wide(parts: &[&[u8]]) -> WideDigest {
 fn proof_digest(parts: &[&[u8]]) -> ProofDigest {
     let w = wide(parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, &[&w]);
-    let mut out = [0u8; 48];
-    out[..40].copy_from_slice(&w);
-    out[40..].copy_from_slice(&b[..8]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&b);
+    out[48..].copy_from_slice(&w[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -56,7 +56,7 @@ impl Compress for Mock {
 }
 
 impl ConsensusCrypto for Mock {
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest {
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest {
         wide(&[
             b"cb",
             pd,
@@ -91,7 +91,10 @@ impl ProofVerifier for NoProofs {
 
 /// The mock proof of work of the daemon and of the pools.
 pub fn mock_pow(seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
-    sha3_labeled_parts(Sha3Label::Block, &[seed, blob])
+    let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h[..32]);
+    out
 }
 
 #[derive(Debug)]
@@ -156,9 +159,15 @@ pub fn mine_main(nodes: &[&Daemon], n: u64) {
             let first = nodes[0].lock().expect("node");
             let h = first.state().tip().height + 1;
             let (header, body, ws) = first
-                .block_template([5; 32], 1_800_000_000 + 120 * h, vec![])
+                .block_template([5; 52], 1_800_000_000 + 120 * h, vec![])
                 .expect("template");
-            (header, body, ws, first.next_seed_id(), first.next_target())
+            (
+                header,
+                body,
+                ws,
+                kd_pow::rx_key(&first.next_seed_id()),
+                first.next_target(),
+            )
         };
         while !kd_consensus::asert::meets_target(&mock_pow(&seed, &header.encode()), target) {
             header.nonce += 1;
@@ -191,7 +200,7 @@ pub fn mempool_tx(node: &Daemon, k: u8) -> (kd_core::types::Tx, kd_core::types::
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor: u8::try_from(h % 256).expect("u8"),
-        nullifiers: vec![[k; 32], [k ^ 0x40; 32]],
+        nullifiers: vec![[k; 36], [k ^ 0x40; 36]],
         outputs: [out, out2],
     };
     let s = n.state().tx_statement(h + 1, &tx).expect("statement").0;
@@ -221,14 +230,14 @@ pub struct PoolNode {
     pub pool: Arc<Pool>,
     pub net: NetHandle,
     pub runner: tokio::task::JoinHandle<()>,
-    pub pd: [u8; 32],
+    pub pd: [u8; 52],
 }
 
 /// A pool paying `pd`, connected to `peers`.
 pub async fn pool_node(
     url: &str,
     params: ChainParams,
-    pd: [u8; 32],
+    pd: [u8; 52],
     peers: Vec<std::net::SocketAddr>,
     data_dir: Option<std::path::PathBuf>,
 ) -> PoolNode {
@@ -239,7 +248,7 @@ pub async fn pool_node(
 pub async fn pool_node_with(
     url: &str,
     params: ChainParams,
-    pd: [u8; 32],
+    pd: [u8; 52],
     peers: Vec<std::net::SocketAddr>,
     data_dir: Option<std::path::PathBuf>,
     tweak: impl FnOnce(&mut PoolConfig, &mut NetConfig),
@@ -283,7 +292,7 @@ pub async fn mine_one(pool: &Arc<Pool>, start: u64) -> Option<String> {
 
 /// [`mine_one`] that also returns the id of the solved header (the share's id and, if it met
 /// the main target, the block's).
-pub async fn mine_one_id(pool: &Arc<Pool>, start: u64) -> Option<(String, [u8; 32])> {
+pub async fn mine_one_id(pool: &Arc<Pool>, start: u64) -> Option<(String, [u8; 48])> {
     let t = pool.current_template()?;
     mine_template_id(pool, &t, start).await
 }
@@ -302,7 +311,7 @@ pub async fn mine_template_id(
     pool: &Arc<Pool>,
     t: &kd_stratum::job::Template,
     start: u64,
-) -> Option<(String, [u8; 32])> {
+) -> Option<(String, [u8; 48])> {
     let mut nonce = start;
     loop {
         let blob = t.blob(

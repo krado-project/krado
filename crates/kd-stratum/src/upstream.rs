@@ -81,7 +81,11 @@ pub struct Upstream {
 
 impl Upstream {
     /// New upstream for the daemon RPC at `url` (`http://host:port`), paying `miner_pd`.
-    pub fn new(url: &str, miner_pd: [u8; 32], timeout: Duration) -> Result<Self, String> {
+    pub fn new(
+        url: &str,
+        miner_pd: [u8; kd_core::field::WIDE_BYTES],
+        timeout: Duration,
+    ) -> Result<Self, String> {
         Ok(Self {
             me: std::sync::OnceLock::new(),
             url: url.to_owned(),
@@ -122,7 +126,7 @@ impl Upstream {
         self.refresh_now.notify_one();
     }
 
-    async fn tip(&self) -> Result<[u8; 32], String> {
+    async fn tip(&self) -> Result<[u8; kd_core::field::ID_BYTES], String> {
         let v: Value = self
             .client
             .request("get_info", rpc_params![])
@@ -134,7 +138,8 @@ impl Upstream {
             .and_then(Value::as_str)
             .and_then(|s| hex::decode(s).ok())
             .ok_or_else(|| "get_info: missing tip".to_owned())?;
-        <[u8; 32]>::try_from(tip.as_slice()).map_err(|_| "get_info: bad tip".to_owned())
+        <[u8; kd_core::field::ID_BYTES]>::try_from(tip.as_slice())
+            .map_err(|_| "get_info: bad tip".to_owned())
     }
 
     /// Rebuild the template client if the daemon's limit changed.
@@ -251,7 +256,7 @@ impl Upstream {
             .unwrap_or_else(|_| Err("submission task ended".into()))
     }
 
-    fn withdraw_obsolete(&self, tip: [u8; 32]) {
+    fn withdraw_obsolete(&self, tip: [u8; kd_core::field::ID_BYTES]) {
         self.tx.send_if_modified(|current| {
             if current.as_ref().is_some_and(|t| t.prev_id != tip) {
                 *current = None;
@@ -374,15 +379,15 @@ mod tests {
             kd_core::types::Header {
                 height: 1,
                 timestamp: 1_800_000_000,
-                prev_id: [parent; 32],
-                tx_root: [2; 32],
-                witness_root: [3; 32],
-                state_root: [0; 48],
+                prev_id: [parent; 48],
+                tx_root: [2; 48],
+                witness_root: [3; 48],
+                state_root: [0; 52],
                 weight: 0,
                 fees: 0,
                 generated: 0,
                 epochs_proven: 0,
-                epoch_root: [4; 32],
+                epoch_root: [4; 48],
                 nonce: 0,
             }
             .encode(),
@@ -395,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn mismatched_refresh_parent_withdraws_previously_current_template() {
         let mut rpc = jsonrpsee::server::RpcModule::new(());
-        rpc.register_method("get_info", |_, _, _| json!({"tip": hex::encode([2; 32])}))
+        rpc.register_method("get_info", |_, _, _| json!({"tip": hex::encode([2; 48])}))
             .expect("register tip");
         rpc.register_method("get_block_template", |_, _, _| fixture_template(3))
             .expect("register template");
@@ -405,7 +410,7 @@ mod tests {
             .expect("server");
         let url = format!("http://{}", server.local_addr().expect("address"));
         let handle = server.start(rpc);
-        let upstream = Upstream::new(&url, [0; 32], Duration::from_secs(10))
+        let upstream = Upstream::new(&url, [0; 52], Duration::from_secs(10))
             .expect("upstream")
             .shared();
         let current = Arc::new(Template::from_rpc(0, &fixture_template(2)).expect("template"));
@@ -444,7 +449,7 @@ mod tests {
         let mut rpc = jsonrpsee::server::RpcModule::new(Arc::clone(&fixture));
         rpc.register_method(
             "get_info",
-            |_, f, _| json!({"tip": hex::encode([f.tip.load(Ordering::SeqCst); 32])}),
+            |_, f, _| json!({"tip": hex::encode([f.tip.load(Ordering::SeqCst); 48])}),
         )
         .expect("register tip");
         rpc.register_async_method("get_block_template", |_, f, _| async move {
@@ -470,7 +475,7 @@ mod tests {
             .expect("server");
         let url = format!("http://{}", server.local_addr().expect("address"));
         let handle = server.start(rpc);
-        let upstream = Upstream::new(&url, [0; 32], Duration::from_secs(10))
+        let upstream = Upstream::new(&url, [0; 52], Duration::from_secs(10))
             .expect("upstream")
             .shared();
         let old = Arc::new(Template::from_rpc(0, &fixture_template(1)).expect("old template"));
@@ -500,7 +505,7 @@ mod tests {
             .await
             .expect("publication deadline")
             .expect("subscription");
-        assert_eq!(upstream.current().map(|t| t.prev_id), Some([3; 32]));
+        assert_eq!(upstream.current().map(|t| t.prev_id), Some([3; 48]));
         runner.abort();
         handle.stop().ok();
     }
@@ -533,7 +538,7 @@ mod tests {
             .expect("server");
         let url = format!("http://{}", server.local_addr().expect("addr"));
         let handle = server.start(m);
-        let u = Upstream::new(&url, [0; 32], Duration::from_secs(10))
+        let u = Upstream::new(&url, [0; 52], Duration::from_secs(10))
             .expect("url")
             .shared();
         let t = Arc::new(Template::from_rpc(1, &fixture_template(1)).expect("template"));
@@ -572,7 +577,7 @@ mod tests {
             4_000_000_000
         );
         assert_eq!(data_limit(&json!({"max_rpc_body": u64::MAX})), u32::MAX);
-        let u = Upstream::new("http://127.0.0.1:1", [0; 32], Duration::from_secs(1)).expect("url");
+        let u = Upstream::new("http://127.0.0.1:1", [0; 52], Duration::from_secs(1)).expect("url");
         assert_eq!(u.data_limit(), DEFAULT_RPC_BODY);
         u.set_limit(u32::MAX);
         assert_eq!(u.data_limit(), u32::MAX);

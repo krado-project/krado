@@ -17,6 +17,14 @@ use kd_wallet::{MockVerifier, Wallet, WalletConfig, WalletError};
 
 pub const NOW: u64 = 4_000_000_000;
 
+/// Mock PoW: the first 32 bytes of a labelled SHA3-384 hash.
+fn mock_pow(seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
+    let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h[..32]);
+    out
+}
+
 #[derive(Debug)]
 pub struct MockPow;
 impl PowHasher for MockPow {
@@ -25,14 +33,14 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        Ok(mock_pow(seed, blob))
     }
 }
 // The wallet checks every header with the same mock PoW (target and seed block as in
 // production; only the hash function differs).
 impl kd_wallet::pow::PowHasher for MockPow {
     fn pow_hash(&self, seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
-        sha3_labeled_parts(Sha3Label::Block, &[seed, blob])
+        mock_pow(seed, blob)
     }
 }
 
@@ -77,13 +85,16 @@ pub fn new_node() -> Shared {
     node_with(MockVerifier)
 }
 
-pub fn node_with<V: ProofVerifier>(verifier: V) -> Shared<V> {
+pub fn node_with<V: ProofVerifier + Send + Sync + 'static>(verifier: V) -> Shared<V> {
     node_with_genesis(verifier, GENESIS_BTC)
 }
 
 /// A node whose genesis commits to the Bitcoin block hash `btc` (another network unless it is
 /// [`GENESIS_BTC`]).
-pub fn node_with_genesis<V: ProofVerifier>(verifier: V, btc: [u8; 32]) -> Shared<V> {
+pub fn node_with_genesis<V: ProofVerifier + Send + Sync + 'static>(
+    verifier: V,
+    btc: [u8; 32],
+) -> Shared<V> {
     let mut n = NodeCore::open(
         params(),
         PoseidonCrypto,
@@ -98,7 +109,7 @@ pub fn node_with_genesis<V: ProofVerifier>(verifier: V, btc: [u8; 32]) -> Shared
 }
 
 /// Mine `count` blocks paying the coinbase to `pd`.
-pub fn mine<V: ProofVerifier>(node: &Shared<V>, pd: [u8; 32], count: usize) {
+pub fn mine<V: ProofVerifier>(node: &Shared<V>, pd: [u8; 52], count: usize) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + 120;
@@ -106,7 +117,9 @@ pub fn mine<V: ProofVerifier>(node: &Shared<V>, pd: [u8; 32], count: usize) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -116,7 +129,7 @@ pub fn mine<V: ProofVerifier>(node: &Shared<V>, pd: [u8; 32], count: usize) {
 }
 
 /// Coinbase pd that belongs to nobody (burn).
-pub const BURN: [u8; 32] = [0; 32];
+pub const BURN: [u8; 52] = [0; 52];
 
 /// Node access for the wallet, directly over `NodeCore`.
 #[derive(Debug)]
@@ -129,7 +142,7 @@ impl<V> Clone for InProc<V> {
 }
 
 impl<V: ProofVerifier + std::fmt::Debug + Send + Sync + 'static> NodeClient for InProc<V> {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         let n = self.0.lock().unwrap();
         Ok((n.state().tip().height, n.state().tip().id))
     }
@@ -166,7 +179,7 @@ impl<V: ProofVerifier + std::fmt::Debug + Send + Sync + 'static> NodeClient for 
             .ok_or_else(|| WalletError::Node("outside window".into()))
     }
 
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         let mut n = self.0.lock().unwrap();
         n.submit_tx(tx.clone(), w.clone(), NOW)
             .map_err(|e| WalletError::Rejected(e.to_string()))?;
@@ -200,7 +213,7 @@ pub fn restore<V: ProofVerifier + std::fmt::Debug + Send + Sync + 'static>(
 }
 
 /// Sum of all coinbase outputs paid to `pd` on the main chain.
-pub fn coinbase_total(node: &Shared, pd: &[u8; 32]) -> u128 {
+pub fn coinbase_total(node: &Shared, pd: &[u8; 52]) -> u128 {
     let c = InProc(node.clone());
     let (tip, _) = c.tip().unwrap();
     c.blocks(0, tip + 1)
@@ -269,7 +282,7 @@ pub enum SendMode {
 pub struct Lossy(pub Shared, pub SendMode);
 
 impl NodeClient for Lossy {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         InProc(self.0.clone()).tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -278,12 +291,12 @@ impl NodeClient for Lossy {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         InProc(self.0.clone()).f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, _: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, _: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         match self.1 {
             SendMode::Drop => Ok(kd_core::ids::txid(tx)),
             SendMode::Reject => Err(WalletError::Rejected("test: rejected".into())),
             SendMode::Transport => Err(WalletError::Node("test: connection reset".into())),
-            SendMode::WrongTxid => Ok([0; 32]),
+            SendMode::WrongTxid => Ok([0; 48]),
             SendMode::RetryKeyStore => Err(WalletError::NodeKey(Box::new(
                 kd_wallet::nodekeys::NodeKeyError::StoreUnavailable {
                     endpoint: "fixture".into(),
@@ -313,7 +326,7 @@ pub enum Tamper {
 pub struct Tampering(pub Shared, pub Tamper, pub u64);
 
 impl NodeClient for Tampering {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         InProc(self.0.clone()).tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -328,7 +341,7 @@ impl NodeClient for Tampering {
                 Tamper::EpochRoot => b.body.epoch_proofs.push(kd_core::types::EpochProof {
                     epoch: 0,
                     n_leaves: 1,
-                    payees: vec![[1; 32]; kd_core::payee::payee_count(1)],
+                    payees: vec![[1; 52]; kd_core::payee::payee_count(1)],
                     proof: kd_core::types::Proof {
                         system_id: 2,
                         bytes: vec![0; 224],
@@ -336,11 +349,11 @@ impl NodeClient for Tampering {
                 }),
                 Tamper::Sigma => {
                     let mut s = b.sigma.unwrap_or(kd_consensus::sigma::StateVector {
-                        note_root: [0; 40],
+                        note_root: [0; 52],
                         note_count: 0,
-                        nf_root: [0; 40],
+                        nf_root: [0; 52],
                         nf_count: 1,
-                        cbq_root: [0; 48],
+                        cbq_root: [0; 52],
                     });
                     s.note_count += 1;
                     b.sigma = Some(s);
@@ -352,7 +365,7 @@ impl NodeClient for Tampering {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         InProc(self.0.clone()).f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         InProc(self.0.clone()).send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {
@@ -387,7 +400,8 @@ impl Forger {
             b.header.prev_id = prev_id;
             let target = kd_consensus::asert::target_after(&p, prev_h, prev_t);
             while !kd_consensus::asert::meets_target(
-                &PowHasher::pow_hash(&MockPow, &seed, &b.header.encode()).expect("mock"),
+                &PowHasher::pow_hash(&MockPow, &kd_pow::rx_key(&seed), &b.header.encode())
+                    .expect("mock"),
                 target,
             ) {
                 b.header.nonce += 1;
@@ -399,7 +413,7 @@ impl Forger {
 }
 
 impl NodeClient for Forger {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         let (h, _) = InProc(self.0.clone()).tip()?;
         Ok((h, self.chain(h)?[usize::try_from(h).unwrap()].id))
     }
@@ -415,7 +429,7 @@ impl NodeClient for Forger {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         InProc(self.0.clone()).f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         InProc(self.0.clone()).send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {

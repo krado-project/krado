@@ -36,7 +36,7 @@ use p3_util::log2_ceil_usize;
 use super::dynamic_air::{BatchAir, BatchTableInstance, DynamicAirEntry, TableProver};
 use crate::batch_stark_prover::{
     BABY_BEAR_MODULUS, KOALA_BEAR_MODULUS, NonPrimitiveTableEntry, TablePacking,
-    poseidon_d1_witness_bus_dim, poseidon_preprocess_for_prover,
+    poseidon_d1_witness_bus_dim, poseidon_preprocess_for_prover, poseidon1_d1_w24_witness_bus_dim,
 };
 use crate::common::{CircuitTableAir, NpoAirBuilder, NpoPreprocessor};
 use crate::config::{BabyBearConfig, GoldilocksConfig, KoalaBearConfig, StarkField};
@@ -51,6 +51,7 @@ pub enum Poseidon1AirWrapperInner {
     KoalaBearD1Width24Bus1(Box<Poseidon1CircuitAirKoalaBearD1Width24>),
     KoalaBearD1Width16Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width16WitnessBus5>),
     KoalaBearD1Width24Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5>),
+    KoalaBearD1Width24Bus16(Box<Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16>),
     KoalaBearD4Width16(Box<Poseidon1CircuitAirKoalaBearD4Width16>),
     KoalaBearD4Width24(Box<Poseidon1CircuitAirKoalaBearD4Width24>),
     GoldilocksD2Width8(Box<Poseidon1CircuitAirGoldilocksD2Width8>),
@@ -150,6 +151,9 @@ impl Poseidon1AirWrapperInner {
             Self::KoalaBearD1Width24Bus5(air) => {
                 Self::KoalaBearD1Width24Bus5(Box::new((*air).with_challenger_role(challenger)))
             }
+            Self::KoalaBearD1Width24Bus16(air) => {
+                Self::KoalaBearD1Width24Bus16(Box::new((*air).with_challenger_role(challenger)))
+            }
             Self::KoalaBearD4Width16(air) => {
                 Self::KoalaBearD4Width16(Box::new((*air).with_challenger_role(challenger)))
             }
@@ -172,6 +176,7 @@ impl Poseidon1AirWrapperInner {
             Self::KoalaBearD1Width24Bus1(air) => air.width(),
             Self::KoalaBearD1Width16Bus5(air) => air.width(),
             Self::KoalaBearD1Width24Bus5(air) => air.width(),
+            Self::KoalaBearD1Width24Bus16(air) => air.width(),
             Self::KoalaBearD4Width16(air) => air.width(),
             Self::KoalaBearD4Width24(air) => air.width(),
             Self::GoldilocksD2Width8(air) => air.width(),
@@ -200,6 +205,9 @@ impl Poseidon1AirWrapperInner {
             Self::KoalaBearD1Width24Bus5(air) => {
                 BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
             }
+            Self::KoalaBearD1Width24Bus16(air) => {
+                BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
+            }
             Self::KoalaBearD4Width16(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
             Self::KoalaBearD4Width24(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
             Self::GoldilocksD2Width8(air) => {
@@ -220,6 +228,7 @@ impl Clone for Poseidon1AirWrapperInner {
             Self::KoalaBearD1Width24Bus1(air) => Self::KoalaBearD1Width24Bus1(air.clone()),
             Self::KoalaBearD1Width16Bus5(air) => Self::KoalaBearD1Width16Bus5(air.clone()),
             Self::KoalaBearD1Width24Bus5(air) => Self::KoalaBearD1Width24Bus5(air.clone()),
+            Self::KoalaBearD1Width24Bus16(air) => Self::KoalaBearD1Width24Bus16(air.clone()),
             Self::KoalaBearD4Width16(air) => Self::KoalaBearD4Width16(air.clone()),
             Self::KoalaBearD4Width24(air) => Self::KoalaBearD4Width24(air.clone()),
             Self::GoldilocksD2Width8(air) => Self::GoldilocksD2Width8(air.clone()),
@@ -349,6 +358,15 @@ macro_rules! eval_folder_inner {
                     $kb_ty, 5;
                     air.as_ref(), b, l, n, p);
             },
+            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => unsafe {
+                let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
+                let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
+                let n: &[<$kb_ty as AirBuilder>::Var] = transmute($next);
+                let p: &[<$kb_ty as AirBuilder>::Var] = transmute($prep);
+                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
+                    $kb_ty, 16;
+                    air.as_ref(), b, l, n, p);
+            },
             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
                 let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
                 let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
@@ -450,6 +468,14 @@ macro_rules! eval_symbolic_inner {
                     Air::eval(air.as_ref(), b);
                 }
             }
+            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => {
+                assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
+                unsafe {
+                    let b: &mut InteractionSymbolicBuilder<KoalaBear> =
+                        core::mem::transmute($builder);
+                    Air::eval(air.as_ref(), b);
+                }
+            }
             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => {
                 assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
                 unsafe {
@@ -522,6 +548,11 @@ macro_rules! eval_verifier_inner {
                     $ab, 5;
                     air.as_ref(), $builder, $local, $next, $prep);
             },
+            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => unsafe {
+                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
+                    $ab, 16;
+                    air.as_ref(), $builder, $local, $next, $prep);
+            },
             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
                 call_eval_variant!(KoalaBearD4Width16, KoalaBearConfig, KoalaBear,
                     $ab,
@@ -583,6 +614,11 @@ macro_rules! preprocessed_trace_inner {
                 Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
             }
             Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(air) => {
+                assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
+                let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+                Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
+            }
+            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => {
                 assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
                 Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
@@ -988,12 +1024,17 @@ impl Poseidon1Prover {
             Poseidon1Config::KOALA_BEAR_D1_W24 => {
                 assert!(F::from_u64(KOALA_BEAR_MODULUS) == F::ZERO);
                 let prep = unsafe { transmute::<Vec<F>, Vec<KoalaBear>>(preprocessed) };
-                match poseidon_d1_witness_bus_dim(circuit_extension_degree)? {
+                match poseidon1_d1_w24_witness_bus_dim(circuit_extension_degree)? {
                     1 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(Box::new(
                         KoalaBearD1Width24::default_air_with_preprocessed(prep, min_height),
                     )),
                     5 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(Box::new(
                         KoalaBearD1Width24::default_air_with_preprocessed_witness_bus5(
+                            prep, min_height,
+                        ),
+                    )),
+                    16 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(Box::new(
+                        KoalaBearD1Width24::default_air_with_preprocessed_witness_bus16(
                             prep, min_height,
                         ),
                     )),
@@ -1323,7 +1364,7 @@ impl Poseidon1Prover {
             }
             Poseidon1Config::KOALA_BEAR_D1_W24 => {
                 let (full_constants, partial_constants) = KoalaBearD1Width24::round_constants();
-                let wbus = poseidon_d1_witness_bus_dim(witness_ctl_scale)?;
+                let wbus = poseidon1_d1_w24_witness_bus_dim(witness_ctl_scale)?;
                 let preprocessed = extract_preprocessed_from_operations::<24, 12, KoalaBear, Val<SC>>(
                     &t.operations,
                     witness_ctl_scale,
@@ -1357,6 +1398,20 @@ impl Poseidon1Prover {
                             air.generate_trace_rows(&ops, &full_constants, &partial_constants, 0);
                         (
                             Poseidon1AirWrapperInner::KoalaBearD1Width24Bus5(Box::new(air)),
+                            matrix_f,
+                        )
+                    }
+                    16 => {
+                        let air = KoalaBearD1Width24::default_air_with_preprocessed_witness_bus16(
+                            preprocessed,
+                            min_height,
+                        );
+                        let ops: Vec<Poseidon1CircuitRow<KoalaBear>> =
+                            unsafe { transmute(padded_ops) };
+                        let matrix_f =
+                            air.generate_trace_rows(&ops, &full_constants, &partial_constants, 0);
+                        (
+                            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(Box::new(air)),
                             matrix_f,
                         )
                     }
@@ -1510,6 +1565,26 @@ where
             .npo_min_height(&op_type)
             .unwrap_or_else(|| packing.min_trace_height());
         self.batch_instance_base_impl::<SC>(t, min_height, 5)
+    }
+
+    fn batch_instance_d16(
+        &self,
+        _config: &SC,
+        packing: &TablePacking,
+        traces: &Traces<BinomialExtensionField<Val<SC>, 16>>,
+    ) -> Option<BatchTableInstance<SC>> {
+        // krado patch: the D=1 tables in a degree-16 circuit (only the width-24 KoalaBear
+        // table has a 16-wide witness bus; any other config yields no instance).
+        let op_type = NpoTypeId::poseidon1_perm(self.config);
+        let t = traces.non_primitive_trace::<Poseidon1Trace<Val<SC>>>(&op_type)?;
+        let rows = t.total_rows();
+        if rows == 0 {
+            return None;
+        }
+        let min_height = packing
+            .npo_min_height(&op_type)
+            .unwrap_or_else(|| packing.min_trace_height());
+        self.batch_instance_base_impl::<SC>(t, min_height, 16)
     }
 
     fn batch_instance_d6(
@@ -1731,6 +1806,16 @@ impl NpoPreprocessor<KoalaBear> for Poseidon1Preprocessor {
                 5,
             >(prep);
         }
+        // krado patch: KoalaBear `X^16 - 3` circuits (Q128 profile).
+        if let Some(prep) = preprocessed
+            .downcast_mut::<PreprocessedColumns<BinomialExtensionField<KoalaBear, 16>, 16>>()
+        {
+            return poseidon1_preprocess_for_prover::<
+                KoalaBear,
+                BinomialExtensionField<KoalaBear, 16>,
+                16,
+            >(prep);
+        }
         Ok(NonPrimitivePreprocessedMap::new())
     }
 }
@@ -1785,6 +1870,11 @@ pub(crate) fn poseidon1_config_for_air_builder<const D: usize>(
             Poseidon1Config::BABY_BEAR_D1_W16
             | Poseidon1Config::KOALA_BEAR_D1_W16
             | Poseidon1Config::KOALA_BEAR_D1_W24 => Some(config),
+            _ => None,
+        },
+        // krado patch: degree-16 circuits use only the KoalaBear width-24 D=1 table.
+        16 => match shape {
+            Poseidon1Config::KOALA_BEAR_D1_W24 => Some(config),
             _ => None,
         },
         _ => None,
@@ -1981,6 +2071,78 @@ where
     ) -> Option<(CircuitTableAir<SC, 4>, usize)> {
         self.matches_op_type(op_type).then_some(())?;
         poseidon1_air_try_build::<SC, 4>(op_type, prep_base, min_height, constraint_profile)
+    }
+}
+
+/// krado patch: degree-16 circuits (KoalaBear `X^16 - 3`) use the D=1 width-24 table only.
+impl<SC> NpoAirBuilder<SC, 16> for Poseidon1AirBuilder<16>
+where
+    SC: StarkGenericConfig + 'static + Send + Sync,
+    Val<SC>: StarkField,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    fn trusted_rows_are_padded_height(&self) -> bool {
+        true
+    }
+
+    fn try_build(
+        &self,
+        op_type: &NpoTypeId,
+        prep_base: &[Val<SC>],
+        min_height: usize,
+        _lanes: usize,
+        constraint_profile: ConstraintProfile,
+    ) -> Option<(CircuitTableAir<SC, 16>, usize)> {
+        let suffix = op_type.as_str().strip_prefix("poseidon1_perm/")?;
+        let config = Poseidon1Config::from_variant_name(suffix)?;
+        let config = match config.without_challenger_role() {
+            Poseidon1Config::KOALA_BEAR_D1_W24 => config,
+            _ => return None,
+        };
+        let prover = Poseidon1Prover::new(config, constraint_profile);
+        let wrapper =
+            prover.wrapper_from_config_with_preprocessed(prep_base.to_vec(), min_height, 16)?;
+        let width = prover.preprocessed_width_from_config();
+        let num_rows = prep_base.len().div_ceil(width);
+        let degree = log2_ceil_usize(
+            num_rows
+                .next_power_of_two()
+                .max(min_height.next_power_of_two()),
+        );
+        Some((CircuitTableAir::Dynamic(wrapper), degree))
+    }
+}
+
+/// krado patch: the config-restricted builder for degree-16 circuits.
+impl<SC> NpoAirBuilder<SC, 16> for Poseidon1AirBuilderForConfig<16>
+where
+    SC: StarkGenericConfig + 'static + Send + Sync,
+    Val<SC>: StarkField,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    fn trusted_rows_are_padded_height(&self) -> bool {
+        true
+    }
+
+    fn try_build(
+        &self,
+        op_type: &NpoTypeId,
+        prep_base: &[Val<SC>],
+        min_height: usize,
+        lanes: usize,
+        constraint_profile: ConstraintProfile,
+    ) -> Option<(CircuitTableAir<SC, 16>, usize)> {
+        self.matches_op_type(op_type).then_some(())?;
+        <Poseidon1AirBuilder<16> as NpoAirBuilder<SC, 16>>::try_build(
+            &Poseidon1AirBuilder::<16>,
+            op_type,
+            prep_base,
+            min_height,
+            lanes,
+            constraint_profile,
+        )
     }
 }
 

@@ -11,7 +11,7 @@ use kd_consensus::imt::NullifierTree;
 use kd_consensus::sigma::StateVector;
 use kd_core::statement::TxStatement;
 use kd_core::tree::Frontier;
-use kd_core::types::{Digest, ProofDigest};
+use kd_core::types::ProofDigest;
 
 /// The preimage of a header record `rec_h` (04 §4.5.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub struct Record {
     /// Height `h`.
     pub height: u64,
     /// `block_id_h`.
-    pub block_id: [u8; 32],
+    pub block_id: [u8; 48],
     /// `R_h` (the header's `state_root`).
     pub state_root: ProofDigest,
     /// `F_min(h)`.
@@ -35,10 +35,10 @@ pub struct Record {
 }
 
 impl Record {
-    /// The 72 elements of `rec_h` (canonical: limbs `< 2^16`).
+    /// The 77 elements of `rec_h` (canonical: limbs `< 2^16`).
     pub fn to_u32s(&self) -> Vec<u32> {
         use kd_consensus::sigma::{elements, limbs16_u64, limbs16_u128};
-        let mut x = Vec::with_capacity(72);
+        let mut x = Vec::with_capacity(crate::native::records::REC_LEN);
         x.extend_from_slice(&limbs16_u64(self.height));
         x.extend(kd_crypto::encoding::pack_bytes_fixed(&self.block_id));
         x.extend(elements(&self.state_root));
@@ -83,7 +83,7 @@ pub struct BlockData {
     /// Transactions in block order.
     pub txs: Vec<TxData>,
     /// Coinbase outputs `(pd, v)` in output order (payee outputs first, then miner outputs).
-    pub coinbase: Vec<(Digest, u64)>,
+    pub coinbase: Vec<(kd_core::types::WideDigest, u64)>,
     /// The number of payee outputs of each claim, in claim order (`k_h` entries; the sizes of
     /// the payee groups of 04 §4.5.2 item 3, from the coinbase's claims section). The group of
     /// every output follows from it; the circuit does not need it to be canonical, but the

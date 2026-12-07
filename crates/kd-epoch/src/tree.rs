@@ -12,7 +12,7 @@ use p3_field::PrimeCharacteristicRing;
 use crate::config::F;
 use crate::error::EpochError;
 use crate::statement::{
-    Dig8, NodeStatement, PayeeClass, ZERO, level_width, payee_class, root_level, y_task, y_upper,
+    NodeStatement, PD, PayeeClass, Pd, ZERO, level_width, payee_class, root_level, y_task, y_upper,
 };
 
 /// A position of the tree: level `k ≥ 1` (leaves 1) and index `i` within the level.
@@ -55,7 +55,7 @@ pub fn combine(
     k: u32,
     left: &NodeStatement,
     right: Option<&NodeStatement>,
-    pd: &Dig8,
+    pd: &Pd,
 ) -> Option<NodeStatement> {
     if !(2..=crate::statement::MAX_DEPTH).contains(&k) || left.d < k || left.d > 24 {
         return None;
@@ -77,7 +77,7 @@ pub fn combine(
     };
     let y = match payee_class(k, left.d) {
         PayeeClass::Below => {
-            if *pd != [F::ZERO; 8] {
+            if *pd != [F::ZERO; PD] {
                 return None;
             }
             ZERO
@@ -104,7 +104,7 @@ pub fn leaf_statement(
     p: &crate::statement::Digest,
     epoch: u64,
     d: u32,
-    pd: &Dig8,
+    pd: &Pd,
 ) -> Option<NodeStatement> {
     if !(2..=crate::statement::MAX_DEPTH).contains(&d) {
         return None;
@@ -112,7 +112,7 @@ pub fn leaf_statement(
     let y = match payee_class(1, d) {
         PayeeClass::Task => y_task(pd),
         _ => {
-            if *pd != [F::ZERO; 8] {
+            if *pd != [F::ZERO; PD] {
                 return None;
             }
             ZERO
@@ -201,10 +201,10 @@ mod tests {
         core::array::from_fn(|i| F::from_u64(x * 100 + i as u64))
     }
 
-    fn pd_of(n: u64, pos: Position) -> Dig8 {
+    fn pd_of(n: u64, pos: Position) -> Pd {
         match position_index(n, pos.level, pos.index) {
             Some(i) => core::array::from_fn(|k| F::from_u64(1000 + 10 * i as u64 + k as u64)),
-            None => [F::ZERO; 8],
+            None => [F::ZERO; PD],
         }
     }
 
@@ -243,7 +243,7 @@ mod tests {
             assert_eq!(root.d_out, dg(n));
             // The chain statement's Y equals the native positional digest of the list when the
             // chain step reuses the root's pd (D145), and only then.
-            let mut list = vec![[F::ZERO; 8]; payee_count(n)];
+            let mut list = vec![[F::ZERO; PD]; payee_count(n)];
             for k in task_level_of(d)..=d {
                 for i in 0..level_width(n, k) {
                     let pos = Position { level: k, index: i };
@@ -257,7 +257,7 @@ mod tests {
                 Some(y_chain(&root_pd, &root.y)),
                 "n {n}"
             );
-            let other: Dig8 = core::array::from_fn(|k| F::from_u64(5 + k as u64));
+            let other: Pd = core::array::from_fn(|k| F::from_u64(5 + k as u64));
             assert_ne!(
                 positional_y(n, &list),
                 Some(y_chain(&other, &root.y)),
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn combine_refuses_non_canonical_children() {
-        let pd = [F::ZERO; 8];
+        let pd = [F::ZERO; PD];
         let l = leaf_statement(&dg(0), &dg(1), &dg(7), 0, 9, &pd).expect("leaf");
         let r = leaf_statement(&dg(1), &dg(2), &dg(7), 0, 9, &pd).expect("leaf");
         assert!(combine(2, &l, Some(&r), &pd).is_some());
@@ -280,7 +280,7 @@ mod tests {
         let two = combine(2, &l, None, &pd).expect("padded");
         assert!(combine(3, &two, Some(&two), &pd).is_none());
         // pd below the task level.
-        let one: Dig8 = [F::ONE; 8];
+        let one: Pd = [F::ONE; PD];
         assert!(combine(2, &l, Some(&r), &one).is_none());
         assert!(leaf_statement(&dg(0), &dg(1), &dg(7), 0, 9, &one).is_none());
         assert!(leaf_statement(&dg(0), &dg(1), &dg(7), 0, 1, &pd).is_none());

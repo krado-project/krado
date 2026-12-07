@@ -145,7 +145,11 @@ pub fn tagged_hash(tag: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 }
 
 /// `seed = SHA3-256("krado/v1/p2pool-split" ‖ consensus_id ‖ prev_id ‖ parent)` (06 §6.12.5).
-pub fn split_seed(consensus_id: &[u8; 32], prev_id: &[u8; 32], parent: &[u8; 32]) -> [u8; 32] {
+pub fn split_seed(
+    consensus_id: &[u8; 32],
+    prev_id: &[u8; kd_core::field::ID_BYTES],
+    parent: &[u8; kd_core::field::ID_BYTES],
+) -> [u8; 32] {
     tagged_hash(SPLIT_TAG, &[consensus_id, prev_id, parent])
 }
 

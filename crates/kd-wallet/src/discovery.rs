@@ -395,7 +395,7 @@ pub struct NodeView {
     /// `http://host:port`.
     pub url: String,
     /// The tip it reported, if it answered.
-    pub tip: Option<(u64, [u8; 32])>,
+    pub tip: Option<(u64, kd_core::ids::Id)>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -495,7 +495,7 @@ pub struct SyncOutcome {
     pub check: Option<CrossCheck>,
 }
 
-fn tip_checked(wallet: &Wallet, report: &SyncReport, tip: (u64, [u8; 32])) -> Result<bool> {
+fn tip_checked(wallet: &Wallet, report: &SyncReport, tip: (u64, kd_core::ids::Id)) -> Result<bool> {
     let (height, id) = tip;
     Ok(report.unverified_at.is_none()
         && report.height >= height
@@ -756,7 +756,7 @@ impl Discovery {
                     Err(WalletError::IncompleteBranch(_)) => self
                         .cross_check(wallet, &url, &mut tried)
                         .map(|(r, c)| (r, Some(c))),
-                    Ok((report, _)) => {
+                    Ok(report) => {
                         if let Some(tip) = observed
                             && report.height.saturating_sub(tip.0) <= MAX_LAG
                             && tip_checked(wallet, &report, tip)?
@@ -863,7 +863,7 @@ impl Discovery {
                 v.tip = Some(tip);
             }
             match result {
-                Ok((r, _)) => {
+                Ok(r) => {
                     // A successful scan may only have processed a prefix. Deduplicate
                     // other sources only when the exact observed block was checked.
                     if let Some(tip) = observed
@@ -1160,7 +1160,7 @@ mod tests {
     fn summaries_and_warnings() {
         let v = |url: &str, verdict| NodeView {
             url: url.into(),
-            tip: Some((5, [0; 32])),
+            tip: Some((5, [0; 48])),
             verdict,
         };
         let mut c = CrossCheck {

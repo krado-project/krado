@@ -22,10 +22,10 @@ def test_roundtrip_all_kinds():
 
 
 def test_jumbling_rule():
-    p64 = bytes(range(64))
-    s = address.encode("deposit", "mainnet", p64)
-    chk = hashlib.sha3_256(b"krado/v1/addr-checksum" + b"\x03kdd" + p64).digest()[:8]
-    assert bech32m.decode(s) == ("kdd", f4jumble(p64 + chk))
+    p84 = bytes(range(84))
+    s = address.encode("deposit", "mainnet", p84)
+    chk = hashlib.sha3_384(b"krado/v1/addr-checksum" + b"\x03kdd" + p84).digest()[:8]  # D340
+    assert bech32m.decode(s) == ("kdd", f4jumble(p84 + chk))
     p48 = bytes(range(48))
     assert bech32m.decode(address.encode_raw("kdv", p48))[1] == p48  # 48: not jumbled
     p49 = bytes(range(49))
@@ -34,8 +34,9 @@ def test_jumbling_rule():
 
 
 def test_lengths_hrps():
-    # 01 §1.6 table: 2 020 / 126 / 126 / 230 (FVK: D172) / 126 characters on mainnet, +1 on testnet.
-    want = {"full": 2020, "deposit": 126, "ivk": 126, "fvk": 230, "mining": 126}
+    # 01 §1.6 table: 2 052 / 158 / 158 / 242 (FVK: D172) / 158 characters on mainnet, +1 on
+    # testnet (D342, D372 widths).
+    want = {"full": 2052, "deposit": 158, "ivk": 158, "fvk": 242, "mining": 158}
     for kind, n in address.KINDS.items():
         for net in address.NETWORKS:
             s = address.encode(kind, net, b"\x00" * n[1])
@@ -47,7 +48,7 @@ def test_addr_checksum_definition():
     x = bytes(range(128))
     for hrp in ("kdx", "kdxt", "kdd"):
         h = hrp.encode()
-        want = hashlib.sha3_256(b"krado/v1/addr-checksum" + bytes([len(h)]) + h + x).digest()[:8]
+        want = hashlib.sha3_384(b"krado/v1/addr-checksum" + bytes([len(h)]) + h + x).digest()[:8]
         assert address.addr_checksum(hrp, x) == want
     assert address.addr_checksum("kdd", x[:64]) != address.addr_checksum("kdv", x[:64])
     assert address.addr_checksum("kdd", x[:64]) != address.addr_checksum("kddt", x[:64])
@@ -134,15 +135,15 @@ def test_sha3_label_table():
 
 
 def test_decode_errors():
-    p = bytes(range(64))
+    p = bytes(range(84))
     s = address.encode("deposit", "mainnet", p)
     raises(AddressError, address.decode, "deposit", "testnet", s)
     raises(AddressError, address.decode, "full", "mainnet", s)
     raises(AddressError, address.decode, "deposit", "mainnet", s[:-1] + ("q" if s[-1] != "q" else "p"))
-    raises(AddressError, address.decode, "deposit", "mainnet", bech32m.encode("kdd", p[:63]))
+    raises(AddressError, address.decode, "deposit", "mainnet", bech32m.encode("kdd", p[:83]))
     raises(AddressError, address.decode, "deposit", "mainnet", bech32m.encode("kdd", p + b"\x00"))
-    raises(AddressError, address.encode, "deposit", "mainnet", p[:63])
-    raises(AddressError, address.encode, "full", "regtest", b"\x00" * 1248)
+    raises(AddressError, address.encode, "deposit", "mainnet", p[:83])
+    raises(AddressError, address.encode, "full", "regtest", b"\x00" * 1268)
     raises(AddressError, address.parse, bech32m.encode("bcq", p))
 
 

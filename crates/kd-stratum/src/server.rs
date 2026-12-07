@@ -75,7 +75,7 @@ pub struct Config {
     /// Daemon JSON-RPC URL (`http://127.0.0.1:18481`).
     pub daemon: String,
     /// Payment destination of every found block (solo mining).
-    pub miner_pd: [u8; 32],
+    pub miner_pd: [u8; kd_core::field::WIDE_BYTES],
     /// Maximum simultaneous miner connections.
     pub max_connections: usize,
     /// Maximum simultaneous connections from one IP address.
@@ -102,7 +102,7 @@ pub struct Config {
 
 impl Config {
     /// Defaults (mainnet daemon port, loopback listener) for the given payment destination.
-    pub fn new(miner_pd: [u8; 32]) -> Self {
+    pub fn new(miner_pd: [u8; kd_core::field::WIDE_BYTES]) -> Self {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 18_484)),
             also_bind: Vec::new(),
@@ -1005,7 +1005,7 @@ mod tests {
     async fn optional_listeners_may_fail() {
         let taken = bind_listener("127.0.0.1:0".parse().expect("addr")).expect("bind");
         let busy = taken.local_addr().expect("addr");
-        let mut cfg = Config::new([0; 32]);
+        let mut cfg = Config::new([0; 52]);
         cfg.bind = "127.0.0.1:0".parse().expect("addr");
         cfg.also_bind = vec!["127.0.0.1:0".parse().expect("addr")];
         cfg.try_bind = vec![busy];
@@ -1058,7 +1058,7 @@ mod tests {
 
     #[tokio::test]
     async fn owned_stratum_waits_for_work_on_one_stream_and_ends_on_eof() {
-        let mut cfg = Config::new([0; 32]);
+        let mut cfg = Config::new([0; 52]);
         cfg.bind = "127.0.0.1:0".parse().expect("loopback");
         let (_templates, rx) = watch::channel(None);
         let bridge = Stratum::start_with_source(cfg, Arc::new(Fixed(rx)), ShareVerifier::new(1))
@@ -1098,15 +1098,15 @@ mod tests {
         let header = kd_core::types::Header {
             height: 1,
             timestamp: 1_800_000_000,
-            prev_id: [1; 32],
-            tx_root: [2; 32],
-            witness_root: [3; 32],
-            state_root: [0; 48],
+            prev_id: [1; 48],
+            tx_root: [2; 48],
+            witness_root: [3; 48],
+            state_root: [0; 52],
             weight: 0,
             fees: 0,
             generated: 0,
             epochs_proven: 0,
-            epoch_root: [4; 32],
+            epoch_root: [4; 48],
             nonce: 0,
         };
         let template = Template::from_rpc(
@@ -1124,7 +1124,7 @@ mod tests {
         let (templates, rx) = watch::channel(Some(Arc::new(template)));
         let (_stop, shutdown) = watch::channel(false);
         let shared = Arc::new(Shared {
-            cfg: Config::new([0; 32]),
+            cfg: Config::new([0; 52]),
             source: Arc::new(Fixed(rx)),
             verifier: ShareVerifier::new(1),
             stats: Arc::new(StratumStats::default()),

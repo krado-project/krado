@@ -34,8 +34,8 @@ pub(super) struct TailRejection {
 }
 
 impl TailRejection {
-    fn encode(self) -> [u8; 40] {
-        let mut bytes = [0; 40];
+    fn encode(self) -> [u8; 56] {
+        let mut bytes = [0; 56];
         bytes[..8].copy_from_slice(&self.height.to_le_bytes());
         bytes[8..].copy_from_slice(&self.id);
         bytes

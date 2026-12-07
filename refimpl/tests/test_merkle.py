@@ -4,10 +4,10 @@ from kd_ref import merkle
 
 
 def H(*parts):
-    return hashlib.sha3_256(b"".join(parts)).digest()
+    return hashlib.sha3_384(b"".join(parts)).digest()  # D340
 
 
-Z = b"\x00" * 32
+Z = b"\x00" * 48
 
 
 def _root(n_le, tree):

@@ -543,6 +543,33 @@ impl RTx {
     }
 }
 
+/// A row of `RTx::plain_image` (`Wallet::plain_image`): table id, key, decrypted value.
+pub type ImageRow = (u8, Vec<u8>, Vec<u8>);
+
+impl RTx {
+    /// Every table, decrypted, with the sealed old values in the journal opened too: an image
+    /// of the wallet's contents that does not depend on the file key or on nonces (tests).
+    pub(crate) fn plain_image(&self) -> Result<Vec<ImageRow>> {
+        let mut out = Vec::new();
+        for t in ALL {
+            for (k, v) in self.all(t)? {
+                let v = if t == T::Journal {
+                    let e = JournalEntry::parse(&v)?;
+                    let old = e
+                        .old
+                        .map(|o| unseal(&self.cipher, e.table, e.key, o.to_vec()))
+                        .transpose()?;
+                    JournalEntry::encode(e.table, e.key, old.as_deref())
+                } else {
+                    v
+                };
+                out.push((t.id(), k, v));
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl Get for RTx {
     fn get(&self, t: T, k: &[u8]) -> Result<Option<Vec<u8>>> {
         let table = self.tx.open_table(t.def())?;

@@ -28,7 +28,7 @@ fn stamped(m: &Manifest, mut e: HaveEntry) -> HaveEntry {
 }
 
 fn pd(i: usize) -> Pd {
-    let mut b = [0u8; 32];
+    let mut b = [0u8; 52];
     b[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
     Pd::new(b).unwrap()
 }
@@ -255,8 +255,19 @@ fn crashed_claimant_is_taken_over() {
 }
 
 fn griefed_run(griefers: usize, fake_proofs: bool) -> (u64, String) {
+    griefed_run_key(griefers, fake_proofs, [1; 32])
+}
+
+/// Simulation key of seed `s` (the seeds of the griefing sweeps).
+fn sim_key(s: u64) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[..8].copy_from_slice(&s.to_le_bytes());
+    k
+}
+
+fn griefed_run_key(griefers: usize, fake_proofs: bool, key: [u8; 32]) -> (u64, String) {
     let m = manifest(720, 1, 3);
-    let mut sim = Sim::new(SimConfig::default(), [9; 32]);
+    let mut sim = Sim::new(SimConfig::default(), key);
     for i in 0..6 {
         sim.add_honest(cfg(i, 3), 1);
     }
@@ -281,14 +292,41 @@ fn griefing_bound(honest: u64) -> u64 {
     honest * 3 / 2 + 2 * lease
 }
 
+/// Honest and griefed (two claim-flooding griefers) completion of seed `s`.
+fn griefing_pair(s: u64) -> (u64, u64, String) {
+    let (honest, _) = griefed_run_key(0, false, sim_key(s));
+    let (griefed, why) = griefed_run_key(2, false, sim_key(s));
+    (honest, griefed, why)
+}
+
+/// The bound holds for every seed of a fixed range, not for one picked seed (measured before
+/// the fix: 50 of seeds 1..=400 exceeded it, worst by 1.03 leases).
 #[test]
 fn fake_claim_flooding_does_not_stall() {
-    let (honest, _) = griefed_run(0, false);
-    let (griefed, why) = griefed_run(2, false);
-    assert!(
-        griefed <= griefing_bound(honest),
-        "honest {honest} ms, griefed {griefed} ms: {why}"
-    );
+    for s in 1..=64 {
+        let (honest, griefed, why) = griefing_pair(s);
+        assert!(
+            griefed <= griefing_bound(honest),
+            "seed {s}: honest {honest} ms, griefed {griefed} ms: {why}"
+        );
+    }
+}
+
+/// Wide sweep for the record: `SWEEP_FROM=1 SWEEP_TO=400 cargo test --release -p kd-agg-net
+/// --test sim -- --ignored griefing_sweep --nocapture`.
+#[test]
+#[ignore]
+fn griefing_sweep() {
+    let from: u64 = std::env::var("SWEEP_FROM").map_or(1, |v| v.parse().unwrap());
+    let to: u64 = std::env::var("SWEEP_TO").map_or(400, |v| v.parse().unwrap());
+    let mut over = 0;
+    for s in from..=to {
+        let (honest, griefed, _) = griefing_pair(s);
+        let bound = griefing_bound(honest);
+        over += u64::from(griefed > bound);
+        println!("SWEEP {s} honest {honest} griefed {griefed} bound {bound}");
+    }
+    assert_eq!(over, 0, "{over} seeds exceed the bound");
 }
 
 /// Griefers that also announce fake task proofs as held and never serve them (`HELD`
@@ -412,6 +450,50 @@ fn claim_flood_is_bounded() {
         st.epochs[0].live_claims
     );
     assert!(!banned(&e.drain_actions()));
+}
+
+/// A claim with a fresh id on a position that is already stale does not restart its age: the
+/// takeover still happens on the next tick (06 §6.10.4, "re-claiming with fresh ids does not
+/// reset it"). Before the fix the age restarted, so a griefer re-claiming every steal period kept
+/// every position from being stolen for one more period per re-claim.
+#[test]
+fn fresh_id_reclaim_does_not_delay_a_steal() {
+    let m = manifest(720, 1, 3);
+    let mut e = engine_with_peer(&m);
+    let mut id = 0u64;
+    let mut claim_all = |e: &mut Engine, now: u64| {
+        let entries = (0..m.n_tasks())
+            .map(|k| {
+                id += 1;
+                let mut claim_id = [0u8; 16];
+                claim_id[..8].copy_from_slice(&id.to_le_bytes());
+                ClaimEntry {
+                    pos: m.task(k),
+                    claim_id,
+                    lease_s: 1800,
+                }
+            })
+            .collect();
+        e.on_message(
+            7,
+            OverlayMessage::Claim {
+                epoch: m.epoch(),
+                manifest_id: *m.id(),
+                hops: 0,
+                entries,
+            },
+            now,
+        );
+    };
+    claim_all(&mut e, 0);
+    e.tick(1_000);
+    assert_eq!(e.status().counters.steals, 0);
+    // Past the steal threshold (`steal_refs · t_ref` = 2 · 51 s), the peer re-claims everything
+    // with fresh ids just before our next tick.
+    let t = 150_000;
+    claim_all(&mut e, t);
+    e.tick(t + 1);
+    assert_eq!(e.status().counters.steals, 1, "{:?}", e.status().counters);
 }
 
 #[test]

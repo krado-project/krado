@@ -13,7 +13,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use kd_core::ids;
+use kd_core::field::{ID_BYTES, WIDE_BYTES};
+use kd_core::ids::{self, Id};
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::{Compress, DEPTH, Frontier, empty_roots};
 use kd_core::types::{
@@ -46,7 +47,7 @@ pub const EPOCH_SYSTEM_ID: u8 = 2;
 /// Field-specific hashing used by consensus.
 pub trait ConsensusCrypto: Compress {
     /// Commitment of coinbase output `index` of block `height` (spec 03 §3.6).
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest;
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest;
     /// `s_i = H(DS_STMT, statement)` (spec 04 §4.5, D64): the transaction statement hash
     /// (used by mock verifiers and the D57 aggregation relations).
     fn statement_hash(&self, s: &TxStatement) -> ProofDigest;
@@ -141,7 +142,7 @@ pub enum BlockError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tip {
     /// Block id.
-    pub id: [u8; 32],
+    pub id: Id,
     /// Height.
     pub height: u64,
     /// Timestamp.
@@ -352,7 +353,7 @@ pub fn genesis_block(
     let mut header = Header {
         height: 0,
         timestamp: u64::try_from(params.genesis_time).unwrap_or(0),
-        prev_id: [0; 32],
+        prev_id: [0; ID_BYTES],
         tx_root: ids::tx_root(&body),
         witness_root: ids::witness_root(&body, &[]),
         state_root: genesis_state_root(crypto),
@@ -491,11 +492,11 @@ impl ChainState {
     pub fn sigma(&self) -> StateVector {
         self.sigmas.back().map_or_else(
             || StateVector {
-                note_root: [0; 40],
+                note_root: [0; WIDE_BYTES],
                 note_count: 0,
-                nf_root: [0; 40],
+                nf_root: [0; WIDE_BYTES],
                 nf_count: 0,
-                cbq_root: [0; 48],
+                cbq_root: [0; 52],
             },
             |(_, s)| *s,
         )
@@ -1214,7 +1215,7 @@ impl ChainState {
         crypto: &impl ConsensusCrypto,
         txs: &[(Tx, Witness)],
         epoch_proofs: Vec<EpochProof>,
-        miner_pd: Digest,
+        miner_pd: WideDigest,
         extra_nonce: Vec<u8>,
         timestamp: u64,
     ) -> Result<(Header, BlockBody, Vec<Witness>), BlockError> {
@@ -1279,10 +1280,10 @@ impl ChainState {
             height: h,
             timestamp: timestamp.max(self.min_next_timestamp()),
             prev_id: self.tip.id,
-            tx_root: [0; 32],
-            witness_root: [0; 32],
-            state_root: [0; 48],
-            epoch_root: [0; 32],
+            tx_root: [0; ID_BYTES],
+            witness_root: [0; ID_BYTES],
+            state_root: [0; 52],
+            epoch_root: [0; ID_BYTES],
             weight: 0,
             fees,
             generated: 0,

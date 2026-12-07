@@ -82,8 +82,52 @@ fn set_named(name: &str) -> ParamSet {
         "v1" => ParamSet::V1,
         "test" => ParamSet::TEST,
         "test-standin" => testing::SET,
-        other => die(&format!("unknown set {other}")),
+        // Natural inner heights (measurement of a profile; keys are not consensus keys).
+        "v1-natural" => ParamSet {
+            name: "v1-natural",
+            inner: kd_epoch::profile::Profile::NATURAL,
+            ..ParamSet::V1
+        },
+        "v1-leaf-natural" => ParamSet {
+            name: "v1-leaf-natural",
+            leaf: kd_epoch::profile::Profile::NATURAL,
+            ..ParamSet::V1
+        },
+        "test-natural" => ParamSet {
+            name: "test-natural",
+            inner: kd_epoch::profile::Profile::NATURAL,
+            ..testing::SET
+        },
+        other => candidate_set(other).unwrap_or_else(|| die(&format!("unknown set {other}"))),
     }
+}
+
+/// Node-parameter candidates of D386, measurement only: `v1-lb{L}q{Q}` (log_blowup `L`, `Q`
+/// queries; soundness by `refimpl/soundness/fri_soundness.py --regime johnson`), the v1 leaf
+/// profile and natural inner heights; `v1-lb{L}q{Q}-i{A}`
+/// fixes the inner profile to `INNER_V1` with ALU height `A`.
+fn candidate_set(name: &str) -> Option<ParamSet> {
+    let rest = name.strip_prefix("v1-lb")?;
+    let (lb, rest) = rest.split_once('q')?;
+    let (q, alu) = match rest.split_once("-i") {
+        Some((q, a)) => (q, Some(a.parse::<usize>().ok()?)),
+        None => (rest, None),
+    };
+    let inner = match alu {
+        Some(a) => kd_epoch::profile::Profile::fixed([12, 9, a, 19, 14]),
+        None => kd_epoch::profile::Profile::NATURAL,
+    };
+    Some(ParamSet {
+        name: Box::leak(name.to_string().into_boxed_str()),
+        node: kd_epoch::config::NodeParams {
+            log_blowup: lb.parse().ok()?,
+            num_queries: q.parse().ok()?,
+            ..kd_epoch::config::NodeParams::V1
+        },
+        leaf: ParamSet::V1.leaf,
+        inner,
+        ..ParamSet::V1
+    })
 }
 
 fn report(t0: Instant) -> impl FnMut(&Generated) {
@@ -91,7 +135,7 @@ fn report(t0: Instant) -> impl FnMut(&Generated) {
         let o = &g.ops;
         println!(
             "{:<4} heights {:?} | const {} public {} alu {} hint {} perm {} recompose {} other {} | \
-             build {} ms, sample run {} ms prove {} ms | key {} B hash {} | t={} s VmHWM {} MB",
+             build {} ms, sample run {} ms prove {} ms, {} B | key {} B hash {} | t={} s VmHWM {} MB",
             g.relation.name(),
             g.heights,
             o.consts,
@@ -104,6 +148,10 @@ fn report(t0: Instant) -> impl FnMut(&Generated) {
             ms(g.build),
             ms(g.run),
             ms(g.prove),
+            g.sample
+                .as_ref()
+                .and_then(|(p, _)| g.relation.encode_proof(p).ok())
+                .map_or(0, |b| b.len()),
             g.relation.key.len(),
             hex(&g.relation.hash()),
             t0.elapsed().as_secs(),
@@ -143,6 +191,78 @@ fn generate(set: &ParamSet, args: &[String]) -> Vec<Generated> {
     generated
 }
 
+/// Build-only measurement of a parameter set (D386): the four leaves (heights, counts), one
+/// `L2` sample proof (`--sample-all`: one per leaf), then `I_2` built over it — heights and
+/// counts, no inner proof.
+fn shapes_cmd(args: &[String]) {
+    use kd_epoch::keygen::{LeafProvider, OpCounts};
+    let set = set_named(&arg(args, "--set").unwrap_or_else(|| "v1".into()));
+    let t0 = Instant::now();
+    let p = kd_epoch::leaf::LeafRelations::new(set.tx)
+        .unwrap_or_else(|e| die(&format!("leaf relations: {e}")));
+    let mut leaves = Vec::new();
+    let mut sample = None;
+    for template in Template::ALL {
+        let t = Instant::now();
+        let prover = p
+            .build(&set, template)
+            .unwrap_or_else(|e| die(&format!("leaf build: {e}")));
+        let rel = p.relation(&prover).clone();
+        let o = p.op_counts(&prover);
+        println!(
+            "{:<4} heights {:?} | alu {} perm {} const {} public {} recompose {} | build {} ms | t={} s VmHWM {} MB",
+            rel.name(),
+            kd_epoch::node::table_heights(&rel.verifier),
+            o.alu,
+            o.poseidon,
+            o.consts,
+            o.publics,
+            o.recompose,
+            ms(t.elapsed()),
+            t0.elapsed().as_secs(),
+            hwm_mb()
+        );
+        // `--sample-all` proves every leaf once (with `RUST_LOG=info` the prover logs each
+        // leaf's table rows); `I_2` is built over the `L2` sample.
+        if template == Template::ALL[0] || flag(args, "--sample-all") {
+            let t = Instant::now();
+            let s = p
+                .sample(&prover, keygen::SAMPLE_D)
+                .unwrap_or_else(|e| die(&format!("leaf sample: {e}")));
+            let bytes = rel.encode_proof(&s.0).map_or(0, |b| b.len());
+            println!(
+                "{:<4} sample prove {} ms, {bytes} B | VmHWM {} MB",
+                rel.name(),
+                ms(t.elapsed()),
+                hwm_mb()
+            );
+            if sample.is_none() {
+                sample = Some(s);
+            }
+        }
+        drop(prover);
+        leaves.push(rel);
+    }
+    let (proof, _) = sample.unwrap_or_else(|| die("no sample"));
+    let children: Vec<&Relation> = leaves.iter().collect();
+    let t = Instant::now();
+    let ip = inner::build(&set, 2, &children, &proof)
+        .unwrap_or_else(|e| die(&format!("I_2 build: {e}")));
+    let o = OpCounts::of(&ip.circuit.circuit);
+    println!(
+        "I02  heights {:?} | alu {} perm {} const {} recompose {} hint {} | build {} ms | t={} s VmHWM {} MB",
+        kd_epoch::node::table_heights(&ip.relation.verifier),
+        o.alu,
+        o.poseidon,
+        o.consts,
+        o.recompose,
+        o.hints,
+        ms(t.elapsed()),
+        t0.elapsed().as_secs(),
+        hwm_mb()
+    );
+}
+
 fn keygen_cmd(args: &[String]) {
     let set = set_named(&arg(args, "--set").unwrap_or_else(|| "v1".into()));
     let generated = generate(&set, args);
@@ -164,7 +284,7 @@ fn keygen_cmd(args: &[String]) {
     std::fs::write(&rs, keys::render_v1(&pins)).unwrap_or_else(|e| die(&format!("{rs}: {e}")));
     let bytes: Vec<String> = vk.iter().map(|b| format!("0x{b:02x}")).collect();
     println!(
-        "wrote {} keys to {dir} and {rs}\nkd-consensus params.rs: pub const VK_C: [u8; 48] = [{}];",
+        "wrote {} keys to {dir} and {rs}\nkd-consensus params.rs: pub const VK_C: [u8; 52] = [{}];",
         generated.len(),
         bytes.join(", ")
     );
@@ -243,7 +363,8 @@ fn bench_cmd(args: &[String]) {
         chain::build_step(&set, &i2g.relation, i2_sample, &base_rel, &roots, i2_sample)
     });
     let vk = cp.vk().unwrap_or_else(|e| die(&e.to_string()));
-    let pd: [kd_epoch::config::F; 8] =
+    let key = cp.key().unwrap_or_else(|e| die(&e.to_string()));
+    let pd: [kd_epoch::config::F; kd_epoch::statement::PD] =
         core::array::from_fn(|i| kd_epoch::config::F::from_u64(7 + i as u64));
     let max = usize::try_from(MAX_EPOCH_PROOF_BYTES).unwrap_or(usize::MAX);
 
@@ -390,7 +511,7 @@ fn bench_cmd(args: &[String]) {
                         statement: &t.st,
                         source: cp.circuit.roots.source(2).unwrap_or(0),
                     },
-                    &chain::StepInputs::new(&vk, e, &pd, &testing::boundary(&prev.1.r, e)),
+                    &chain::StepInputs::new(&key, e, &pd, &testing::boundary(&prev.1.r, e)),
                 )
             });
             let mut proof = None;
@@ -413,6 +534,13 @@ fn bench_cmd(args: &[String]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var_os("RUST_LOG").is_some() {
+        // AIR shape logs of the prover (table rows per relation) for fitting profiles.
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .init();
+    }
     if let Some(n) = arg(&args, "--threads").and_then(|s| s.parse::<usize>().ok()) {
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(n)
@@ -421,8 +549,9 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("keygen") => keygen_cmd(&args),
         Some("bench") => bench_cmd(&args),
+        Some("shapes") => shapes_cmd(&args),
         _ => {
-            eprintln!("usage: epoch-tool keygen|bench [options]");
+            eprintln!("usage: epoch-tool keygen|bench|shapes [options]");
             std::process::exit(2)
         }
     }

@@ -16,7 +16,7 @@ an entry key the checker does not know is a failure as well.
 
 Expected schema (proposed; sections may be absent):
   params            {name: value} overrides of d65_ref.MAINNET (lower-case 05 §5.1 names)
-  genesis           {note_root, nf_root, q_0, cbq_root, sigma (160 B, 40 elements), state_root}
+  genesis           {note_root, nf_root, q_0, cbq_root, sigma (188 B, 47 elements), state_root}
   header[]          {name, hex, block_id, <Header fields>}       05 §5.2
   header_invalid[]  {name, hex}                                  must be a decoding failure (D82)
   state_root[]      {name, height, sigma, state_root}            05 §5.3
@@ -46,7 +46,7 @@ Expected schema (proposed; sections may be absent):
                      records[] (rec_h per height), p_e[{epoch, root}], a_e[{epoch, root}]}
   header_record[]   {name, height, block_id, state_root, f_min, w_prime, fees, cb_total, k_h,
                      payouts[], rec}
-  chain_statement[] {name, epoch, state_root, a_e, vk, n_leaves, y | payees[pd …], statement[56]}
+  chain_statement[] {name, epoch, state_root, a_e, vk, n_leaves, y | payees[pd …], statement[58]}
   leaves[]          {name, params?, blocks[{height, shapes[]}], valid[]}
 """
 
@@ -135,8 +135,8 @@ def digest(x, n):
 
 def b32(x):
     b = bytes.fromhex(x)
-    if len(b) != 32:
-        raise ValueError("expected 32 bytes")
+    if len(b) != 48:
+        raise ValueError("expected 48 bytes")
     return b
 
 
@@ -147,7 +147,7 @@ def params_of(d, base=None):
 
 
 def outputs_of(lst):
-    return [(digest(o["pd"], 8), int(o["v"])) for o in lst]
+    return [(digest(o["pd"], 13), int(o["v"])) for o in lst]
 
 
 def rejected(fn, *a):
@@ -193,7 +193,7 @@ def header_from_entry(e):
         if k in ("prev_id", "tx_root", "witness_root", "epoch_root"):
             h[k] = b32(v)
         elif k == "state_root":
-            h[k] = digest(v, 12)
+            h[k] = digest(v, 13)
         else:
             h[k] = int(v)
     return h
@@ -236,8 +236,8 @@ def sec_state_root(lst, P, cases):
 
 def acc_of(a):
     return {"fees_acc": int(a["fees_acc"]), "weight_acc": int(a["weight_acc"]), "cb_acc": int(a["cb_acc"]),
-            "out_index": int(a["out_index"]), "phase": int(a["phase"]), "q_new": digest(a["q_new"], 12),
-            "q_mat": digest(a["q_mat"], 12), "matured_left": int(a["matured_left"]), "grp": int(a["grp"]),
+            "out_index": int(a["out_index"]), "phase": int(a["phase"]), "q_new": digest(a["q_new"], 13),
+            "q_mat": digest(a["q_mat"], 13), "matured_left": int(a["matured_left"]), "grp": int(a["grp"]),
             "grp_n": int(a["grp_n"]), "grp_acc": int(a["grp_acc"])}
 
 
@@ -256,7 +256,7 @@ def sec_note_tree(lst, P, cases):
     for e in lst:
         c = Cmp(cases, "note_tree " + e.get("name", "?"))
         t = R.NoteTree(P)
-        cms = [digest(x, 10) for x in e["cms"]]
+        cms = [digest(x, 13) for x in e["cms"]]
         for cm in cms:
             t.append(cm)
         c.opt(e, "root", t.root)
@@ -271,7 +271,7 @@ def sec_nullifier_tree(lst, P, cases):
         roots = []
         try:
             for x in e.get("inserts", []):
-                t.insert(digest(x, 8))
+                t.insert(digest(x, 9))
                 roots.append(t.root())
         except ValueError as ex:
             cases.append((c.name + " inserts", False, str(ex)))
@@ -284,7 +284,7 @@ def sec_nullifier_tree(lst, P, cases):
             c.eq("initial_root", R.NullifierTree(P).root(), e["initial_root"])
         for x in e.get("rejects", []):
             c.n += 1
-            v = digest(x, 8) if not (isinstance(x, str) and len(x) != 64) else None
+            v = digest(x, 9) if not (isinstance(x, str) and len(x) != 72) else None
             cases.append((c.name + " reject " + str(x)[:16], v is not None and rejected(t.insert, v), "accepted"))
         c.done()
 
@@ -297,7 +297,7 @@ def sec_cbq(lst, P, cases):
         cms = [R.coinbase_cm(pd, v, h, k) for k, (pd, v) in enumerate(outs)]
         if "cms" in e:
             c.eq("cms", cms, e["cms"])
-            cms = [digest(x, 10) for x in e["cms"]] if not outs else cms
+            cms = [digest(x, 13) for x in e["cms"]] if not outs else cms
         c.opt(e, "q", lambda: R.cbq_digest(h, cms))
         c.done()
 
@@ -307,7 +307,7 @@ def sec_cbq_root(lst, P, cases):
         c = Cmp(cases, "cbq_root " + e.get("name", "?"))
         q = R.CoinbaseQueue(P)
         for s in e["slots"]:
-            q.write(int(s["slot"]), digest(s["q"], 12))
+            q.write(int(s["slot"]), digest(s["q"], 13))
         c.opt(e, "root", q.root)
         c.done()
 
@@ -357,7 +357,7 @@ def sec_coinbase(lst, P, cases):
 
 
 def pds_of(lst):
-    return [digest(x, 8) for x in lst]
+    return [digest(x, 13) for x in lst]
 
 
 def sec_epoch_proof(lst, P, cases):
@@ -498,7 +498,7 @@ def sec_header_record(lst, P, cases):
     for e in lst:
         c = Cmp(cases, "header_record " + e.get("name", "?"))
         c.opt(e, "rec", lambda: R.header_record(
-            int(e["height"]), b32(e["block_id"]), digest(e["state_root"], 12), int(e["f_min"]), int(e["w_prime"]),
+            int(e["height"]), b32(e["block_id"]), digest(e["state_root"], 13), int(e["f_min"]), int(e["w_prime"]),
             int(e["fees"]), int(e["cb_total"]), int(e["k_h"]), [int(v) for v in e["payouts"]]))
         c.done()
 
@@ -510,9 +510,9 @@ def sec_chain_statement(lst, P, cases):
         c = Cmp(cases, "chain_statement " + e.get("name", "?"))
         unknown_keys(c, e, ("epoch", "state_root", "a_e", "vk", "n_leaves", "y", "payees", "statement"))
         n = int(e["n_leaves"])
-        y = digest(e["y"], 12) if "y" in e else R.payee_digest(n, pds_of(e["payees"]), P)
-        c.opt(e, "statement", lambda: R.chain_statement(int(e["epoch"]), digest(e["state_root"], 12),
-                                                        digest(e["a_e"], 12), digest(e["vk"], 12), y, n))
+        y = digest(e["y"], 13) if "y" in e else R.payee_digest(n, pds_of(e["payees"]), P)
+        c.opt(e, "statement", lambda: R.chain_statement(int(e["epoch"]), digest(e["state_root"], 13),
+                                                        digest(e["a_e"], 13), digest(e["vk"], 13), y, n))
         if "payees" in e and "y" in e:
             c.eq("y", R.payee_digest(n, pds_of(e["payees"]), P), e["y"])
         c.done()

@@ -25,8 +25,8 @@ use kd_epoch::ParamSet;
 
 const NET: [u8; 32] = [7; 32];
 
-fn pd(i: usize) -> [u8; 32] {
-    let mut b = [0u8; 32];
+fn pd(i: usize) -> [u8; 52] {
+    let mut b = [0u8; 52];
     b[..8].copy_from_slice(&(i as u64 + 11).to_le_bytes());
     b
 }
@@ -144,8 +144,8 @@ async fn check_paid(aggs: &[Aggregator], node: &Node, participants: usize) -> Ve
     let (_, payout, outs) = &paid[0];
     let n = e.n_leaves;
     let total = kd_core::payee::total_units(n);
-    let mut units: BTreeMap<[u8; 32], u64> = BTreeMap::new();
-    let mut amount: BTreeMap<[u8; 32], u64> = BTreeMap::new();
+    let mut units: BTreeMap<[u8; 52], u64> = BTreeMap::new();
+    let mut amount: BTreeMap<[u8; 52], u64> = BTreeMap::new();
     for (p, (pd, v)) in positions(n).into_iter().zip(outs) {
         *units.entry(*pd).or_default() += position_units(n, p);
         *amount.entry(*pd).or_default() += v;

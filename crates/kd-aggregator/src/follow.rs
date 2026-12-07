@@ -72,7 +72,7 @@ pub struct Follower {
     genesis: ChainTracker,
     tracker: ChainTracker,
     /// Main-chain block ids `0 ..= tip` as applied.
-    ids: Vec<[u8; 32]>,
+    ids: Vec<[u8; kd_core::field::ID_BYTES]>,
     /// Tracker copies at epoch boundaries (`s(E) − 1`), by height.
     checkpoints: BTreeMap<u64, ChainTracker>,
     max_checkpoints: usize,
@@ -134,7 +134,7 @@ impl Follower {
     }
 
     /// Id of the followed block at `h`.
-    pub fn id_at(&self, h: u64) -> Option<[u8; 32]> {
+    pub fn id_at(&self, h: u64) -> Option<[u8; kd_core::field::ID_BYTES]> {
         self.ids.get(usize::try_from(h).ok()?).copied()
     }
 
@@ -280,7 +280,11 @@ impl Follower {
                 break;
             }
             for b in &page {
-                if b.header.prev_id != self.id_at(b.height - 1).unwrap_or_default() {
+                if b.header.prev_id
+                    != self
+                        .id_at(b.height - 1)
+                        .unwrap_or([0; kd_core::field::ID_BYTES])
+                {
                     // The node switched branches while we were fetching: next call rewinds.
                     return Ok(report);
                 }

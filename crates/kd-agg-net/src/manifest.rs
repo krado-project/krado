@@ -12,6 +12,7 @@
 
 use std::fmt;
 
+use kd_core::field::ID_BYTES;
 use kd_core::wire::{self, Writer};
 use serde_json::{Value, json};
 use sha3::{Digest, Sha3_256};
@@ -21,7 +22,7 @@ use crate::packing::{self, BlockDesc, LeafDesc, PackingError, Template, TxShape,
 use crate::position::{Pos, Tree};
 
 /// Bytes of a 12-element digest (`P_E`, `D_j`, `R_h`).
-pub const DIGEST12_BYTES: usize = 48;
+pub const DIGEST12_BYTES: usize = 52;
 
 /// A digest of 12 canonical field elements.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,7 +55,7 @@ pub trait EpochInput {
     /// Epoch number `E`.
     fn epoch(&self) -> u64;
     /// `block_id(last(E))` on the branch the manifest is for.
-    fn last_block_id(&self) -> [u8; 32];
+    fn last_block_id(&self) -> [u8; ID_BYTES];
     /// `P_E` (04 §4.5.1).
     fn p_e(&self) -> Digest12;
     /// The blocks `s(E) … last(E)` in order.
@@ -90,7 +91,7 @@ pub enum ManifestError {
 pub struct Manifest {
     epoch: u64,
     packing_version: u8,
-    last_block_id: [u8; 32],
+    last_block_id: [u8; ID_BYTES],
     p_e: Digest12,
     leaves: Vec<LeafDesc>,
     boundaries: Vec<Digest12>,
@@ -131,7 +132,7 @@ pub struct StatementPrefix {
 fn compute_id(
     packing_version: u8,
     epoch: u64,
-    last_block_id: &[u8; 32],
+    last_block_id: &[u8; ID_BYTES],
     p_e: &Digest12,
     leaves: &[LeafDesc],
     boundaries: &[Digest12],
@@ -176,7 +177,7 @@ impl Manifest {
     pub fn from_parts(
         packing_version: u8,
         epoch: u64,
-        last_block_id: [u8; 32],
+        last_block_id: [u8; ID_BYTES],
         p_e: Digest12,
         leaves: Vec<LeafDesc>,
         boundaries: Vec<Digest12>,
@@ -233,7 +234,7 @@ impl Manifest {
     }
 
     /// `block_id(last(E))`.
-    pub fn last_block_id(&self) -> &[u8; 32] {
+    pub fn last_block_id(&self) -> &[u8; ID_BYTES] {
         &self.last_block_id
     }
 
@@ -441,7 +442,7 @@ pub fn manifest_from_json(v: &Value) -> Result<(Manifest, Vec<BlockDesc>), Manif
     let epoch = uint(v, "epoch")?;
     let packing_version =
         u8::try_from(uint(v, "packing_version")?).map_err(|_| ManifestError::Invalid("version"))?;
-    let last_block_id = hex_array::<32>(field(v, "last_block_id")?, "last_block_id")?;
+    let last_block_id = hex_array::<ID_BYTES>(field(v, "last_block_id")?, "last_block_id")?;
     let p_e = digest12(field(v, "p_e")?, "p_e")?;
     let mut blocks = Vec::new();
     for b in array(v, "blocks", MAX_MANIFEST_BLOCKS)? {
@@ -625,9 +626,9 @@ impl EpochInput for SyntheticEpoch {
         self.epoch
     }
 
-    fn last_block_id(&self) -> [u8; 32] {
-        let mut id = [0u8; 32];
-        id.copy_from_slice(&synthetic_digest("block", &[self.epoch, self.seed]).0[..32]);
+    fn last_block_id(&self) -> [u8; ID_BYTES] {
+        let mut id = [0u8; ID_BYTES];
+        id.copy_from_slice(&synthetic_digest("block", &[self.epoch, self.seed]).0[..ID_BYTES]);
         id
     }
 
@@ -721,7 +722,7 @@ mod tests {
         assert!(manifest_from_json(&bad).is_err());
         // Non-canonical digest.
         let mut bad = v.clone();
-        bad["boundaries"][0] = json!("ff".repeat(48));
+        bad["boundaries"][0] = json!("ff".repeat(52));
         assert!(manifest_from_json(&bad).is_err());
         // Wrong lengths.
         let mut bad = v;

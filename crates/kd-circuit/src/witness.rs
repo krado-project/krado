@@ -6,10 +6,9 @@ use kd_core::witness::{OutputNote, SpendInput, TxWitnessData};
 use p3_field::PrimeCharacteristicRing;
 
 use crate::error::CircuitError;
-use crate::hwsig;
 use crate::layout::MERKLE_DEPTH;
 use crate::poseidon::F;
-use crate::trace::{InputW, OutputW, SlotW, WitnessF};
+use crate::trace::{InputW, OutputW, WitnessF};
 
 const _: () = assert!(DEPTH == MERKLE_DEPTH);
 
@@ -44,7 +43,7 @@ fn input(i: &SpendInput, idx: usize) -> Result<InputW, CircuitError> {
     if i.position >> MERKLE_DEPTH != 0 {
         return Err(CircuitError::Position(i.position));
     }
-    let mut path = [[F::ZERO; 10]; MERKLE_DEPTH];
+    let mut path = [[F::ZERO; 13]; MERKLE_DEPTH];
     for (p, s) in path.iter_mut().zip(&i.path) {
         *p = elems(s, "Merkle sibling")?;
     }
@@ -57,7 +56,6 @@ fn input(i: &SpendInput, idx: usize) -> Result<InputW, CircuitError> {
         path,
         bits: core::array::from_fn(|k| F::from_bool((i.position >> k) & 1 == 1)),
         dummy: F::from_bool(i.dummy),
-        ty: F::from_bool(i.authorized),
     })
 }
 
@@ -69,14 +67,8 @@ fn output(o: &OutputNote) -> Result<OutputW, CircuitError> {
     })
 }
 
-/// The circuit witness for `(statement, witness)`; checks the shape. Without an authorization
-/// signature in `w` the slot gets the dummy signature of the one-time key `dummy_seed` (spec
-/// 04 §4.3): the caller MUST draw it from a CSPRNG for every proof.
-pub fn from_core(
-    s: &TxStatement,
-    w: &TxWitnessData,
-    dummy_seed: &hwsig::D8,
-) -> Result<WitnessF, CircuitError> {
+/// The circuit witness for `(statement, witness)`; checks the shape.
+pub fn from_core(s: &TxStatement, w: &TxWitnessData) -> Result<WitnessF, CircuitError> {
     let n = w.inputs.len();
     if n != 2 && n != 8 {
         return Err(CircuitError::Shape(n));
@@ -87,21 +79,6 @@ pub fn from_core(
             witness: n,
         });
     }
-    let sig = match &w.auth {
-        Some(sig) => {
-            if sig.h > hwsig::H_MAX
-                || u64::from(sig.q) >> sig.h != 0
-                || sig.chains.len() != hwsig::N_CHAINS
-            {
-                return Err(CircuitError::Signature);
-            }
-            sig.clone()
-        }
-        None if w.inputs.iter().any(|i| i.authorized) => {
-            return Err(CircuitError::MissingSignature);
-        }
-        None => hwsig::dummy_signature(*dummy_seed, &s.txid),
-    };
     let inputs = w
         .inputs
         .iter()
@@ -112,8 +89,6 @@ pub fn from_core(
         inputs,
         outputs: [output(&w.outputs[0])?, output(&w.outputs[1])?],
         fee: limbs(s.fee),
-        slot: SlotW::from_sig(&sig),
-        txid: hwsig::txid_elems(&s.txid).map(|x| F::from_u32(x.value())),
     })
 }
 

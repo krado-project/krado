@@ -21,6 +21,16 @@ pub const fn seed_height(h: u64) -> u64 {
     }
 }
 
+/// The RandomX key of a seed block: the first 32 bytes of its 48-byte `block_id`
+/// (05 §5.5, D344). Bytes beyond 32 are ignored; the key is a public dataset selector.
+#[must_use]
+pub fn rx_key(block_id: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    let n = block_id.len().min(32);
+    k[..n].copy_from_slice(&block_id[..n]);
+    k
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

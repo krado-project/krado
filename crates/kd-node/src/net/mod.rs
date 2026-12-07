@@ -117,6 +117,7 @@ use std::time::Duration;
 use kd_consensus::params::Params;
 use kd_consensus::sigma::StateVector;
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
+use kd_core::field::ID_BYTES;
 use kd_core::statement::ChainStatement;
 use kd_core::types::{BlockBody, EpochProof, Header, Tx, Witness};
 use kd_p2p::dandelion;
@@ -224,9 +225,13 @@ pub trait NetNode: Send + 'static {
     /// Admit a verified prepared transaction.
     fn commit_tx(&mut self, p: PreparedTx, now: u64) -> Result<(), NodeError>;
     /// Move a stem transaction to the mempool; its wtxid.
-    fn promote_stem(&mut self, txid: &[u8; 32], now: u64) -> Result<Option<[u8; 32]>, NodeError>;
+    fn promote_stem(
+        &mut self,
+        txid: &[u8; ID_BYTES],
+        now: u64,
+    ) -> Result<Option<[u8; ID_BYTES]>, NodeError>;
     /// A transaction of the stem pool.
-    fn stem_tx(&self, txid: &[u8; 32]) -> Option<(Tx, Witness)>;
+    fn stem_tx(&self, txid: &[u8; ID_BYTES]) -> Option<(Tx, Witness)>;
     /// Every check of an epoch proof except the proof itself.
     fn prepare_epoch_proof(&self, e: EpochProof) -> Result<PreparedEpoch, NodeError>;
     /// Keep a verified prepared epoch proof.
@@ -239,7 +244,7 @@ pub trait NetNode: Send + 'static {
     /// branches, D56).
     fn recent_txs(&self) -> &crate::node::recent::RecentTxs;
     /// Block and index of a transaction in the main chain.
-    fn tx_location(&self, txid: &[u8; 32]) -> Option<(BlockId, u32)>;
+    fn tx_location(&self, txid: &[u8; ID_BYTES]) -> Option<(BlockId, u32)>;
     /// Pending epoch proof of `epoch`.
     fn pending_epoch_proof(&self, epoch: u64) -> Option<EpochProof>;
     /// All pending epoch proofs.
@@ -456,10 +461,14 @@ where
     fn commit_tx(&mut self, p: PreparedTx, now: u64) -> Result<(), NodeError> {
         NodeCore::commit_tx(self, p, now).map(|_| ())
     }
-    fn promote_stem(&mut self, txid: &[u8; 32], now: u64) -> Result<Option<[u8; 32]>, NodeError> {
+    fn promote_stem(
+        &mut self,
+        txid: &[u8; ID_BYTES],
+        now: u64,
+    ) -> Result<Option<[u8; ID_BYTES]>, NodeError> {
         NodeCore::promote_stem(self, txid, now)
     }
-    fn stem_tx(&self, txid: &[u8; 32]) -> Option<(Tx, Witness)> {
+    fn stem_tx(&self, txid: &[u8; ID_BYTES]) -> Option<(Tx, Witness)> {
         self.stem_pool()
             .get(txid)
             .map(|e| (e.tx.clone(), e.witness.clone()))
@@ -479,7 +488,7 @@ where
     fn recent_txs(&self) -> &crate::node::recent::RecentTxs {
         NodeCore::recent_txs(self)
     }
-    fn tx_location(&self, txid: &[u8; 32]) -> Option<(BlockId, u32)> {
+    fn tx_location(&self, txid: &[u8; ID_BYTES]) -> Option<(BlockId, u32)> {
         self.store()
             .read()
             .ok()
@@ -651,8 +660,14 @@ pub struct NetConfig {
     /// Interval between feeler connections: short Tor connections to a learned onion address
     /// that was never verified (or not for a day), closed after the handshake (D140).
     pub feeler_interval: Duration,
-    /// SOCKS5 proxy of a Tor client.
+    /// SOCKS5 proxy of a Tor client: the Tor zone (onion peers), and the clearnet zone of a
+    /// [`NetConfig::tor_only`] node through exits.
     pub tor_proxy: Option<SocketAddr>,
+    /// Plain SOCKS5 proxy (no authentication) for the outbound clearnet-zone connections (06
+    /// §6.8, D381): asked for the peer's IP address and port; the connections stay in the
+    /// clearnet zone under its rules. Not with [`NetConfig::tor_only`], not equal to
+    /// [`NetConfig::tor_proxy`].
+    pub proxy: Option<SocketAddr>,
     /// Send own transactions only over Tor connections.
     pub tx_proxy_only: bool,
     /// Every outbound connection through [`NetConfig::tor_proxy`], none directly, and no
@@ -842,6 +857,7 @@ impl NetConfig {
             onion_address: None,
             feeler_interval: Duration::from_secs(120),
             tor_proxy: None,
+            proxy: None,
             tx_proxy_only: false,
             tor_only: false,
             default_port: 0,
@@ -903,6 +919,7 @@ impl NetConfig {
         n.state_dir = c.network_dir().ok();
         n.onion_address.clone_from(&c.onion_address);
         n.tor_proxy = c.tor_proxy;
+        n.proxy = c.proxy;
         n.tx_proxy_only = c.tx_proxy_only || c.tor_only;
         n.tor_only = c.tor_only;
         if c.tor_only {
@@ -964,7 +981,7 @@ pub struct PeerInfo {
 /// Commands from the handle to the manager.
 #[derive(Debug)]
 pub(crate) enum Command {
-    OwnTx([u8; 32]),
+    OwnTx([u8; ID_BYTES]),
     EpochProof(u64),
     TipChanged,
     AddPeer(SocketAddr),
@@ -1012,7 +1029,7 @@ impl NetHandle {
     /// dropped on a full command queue (L7 of the 2026-11-15 audit: the transaction then sat
     /// in the stem pool, neither held nor embargoed, until a restart): the command is then
     /// sent as soon as there is room.
-    pub fn own_tx(&self, txid: [u8; 32]) {
+    pub fn own_tx(&self, txid: [u8; ID_BYTES]) {
         match self.cmd.try_send(Command::OwnTx(txid)) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(c)) => {
@@ -1057,7 +1074,7 @@ impl NetHandle {
         node: &Arc<Mutex<N>>,
         tx: Tx,
         witness: Witness,
-    ) -> Result<[u8; 32], NodeError> {
+    ) -> Result<[u8; ID_BYTES], NodeError> {
         let txid = util::verify_tx(node, tx, witness, unix_now(), true, None).await?;
         self.own_tx(txid);
         Ok(txid)
@@ -1116,7 +1133,7 @@ impl crate::rpc::RpcEvents for NetHandle {
     fn own_txs_use_stem_pool(&self) -> bool {
         true
     }
-    fn tx_submitted(&self, txid: [u8; 32]) {
+    fn tx_submitted(&self, txid: [u8; ID_BYTES]) {
         self.own_tx(txid);
     }
     fn block_submitted(&self) {
@@ -1165,6 +1182,18 @@ impl NetService {
             if cfg.listen.is_some_and(|a| !a.ip().is_loopback()) {
                 return Err(NetError::Config(
                     "tor_only allows no clearnet listener (a loopback listen address or none)",
+                ));
+            }
+        }
+        if let Some(px) = cfg.proxy {
+            if cfg.tor_only {
+                return Err(NetError::Config(
+                    "proxy contradicts tor_only (every connection goes through the Tor proxy)",
+                ));
+            }
+            if cfg.tor_proxy == Some(px) {
+                return Err(NetError::Config(
+                    "proxy equals tor_proxy: clearnet connections through Tor need tor_only",
                 ));
             }
         }

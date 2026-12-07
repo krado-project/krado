@@ -1,5 +1,7 @@
 # Transaction circuit (M3): results
 
+> *Record.* This file predates D390, which removed owner type 1 and the transaction signature slot before publication; the current transaction-proof shape is in spec 04 §4.1 and D391.
+
 Production circuit `crates/kd-circuit` on Plonky3 **0.9.0-rc.2** (D47), with the
 recursion-compatible proof geometry of D45 (12-element Merkle digests, rate-12 leaf sponge and
 challenger, 5-element salts). Consensus parameters `ProofParams::V1` (D49): rate 1/8, 132

@@ -92,7 +92,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
             return Ok(());
         };
         let boundary = encoded
-            .get(..48)
+            .get(..Base::LEN)
             .and_then(Base::decode)
             .ok_or(NodeError::Corrupt)?;
         if rows.main_at(boundary.height)? != Some(boundary.id)
@@ -100,7 +100,7 @@ impl<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher> NodeCore<C, V, P> {
         {
             return Ok(());
         }
-        let proof = EpochProof::decode(encoded.get(48..).ok_or(NodeError::Corrupt)?)
+        let proof = EpochProof::decode(encoded.get(Base::LEN..).ok_or(NodeError::Corrupt)?)
             .map_err(|_| NodeError::Corrupt)?;
         if proof.epoch != boundary.epoch
             || last_of(self.state.params(), proof.epoch) != Some(boundary.height)

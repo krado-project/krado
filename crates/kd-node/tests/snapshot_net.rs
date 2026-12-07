@@ -97,7 +97,7 @@ async fn wait_score(p: &Peer, at_least: u32, what: &str) {
 
 fn mine(n: &mut Node, also: &mut [&mut Node]) {
     let t = n.state().tip().timestamp + 120;
-    let (h, b, w) = n.block_template([1; 32], t, vec![1]).expect("template");
+    let (h, b, w) = n.block_template([1; 52], t, vec![1]).expect("template");
     let h = solve_with(n.next_seed_id(), n.next_target(), h);
     for o in also.iter_mut() {
         o.submit_block(h.clone(), b.clone(), w.clone())
@@ -145,7 +145,7 @@ fn pruning_node() -> Node {
     n
 }
 
-fn summary(n: &Node) -> (u64, [u8; 32], Vec<u8>, u128) {
+fn summary(n: &Node) -> (u64, [u8; 48], Vec<u8>, u128) {
     let s = n.state();
     (
         s.tip().height,
@@ -297,7 +297,7 @@ async fn checkpoints_keep_a_fresh_node_off_a_cheap_chain() {
     // The cheap chain: no transactions, other blocks from genesis on.
     for _ in 0..130 {
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([7; 32], t, vec![7]).expect("template");
+        let (h, b, w) = x.block_template([7; 52], t, vec![7]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h, b, w).expect("x");
     }

@@ -91,7 +91,7 @@ struct Args {
     /// The wallet's mining key (`kdm1…` / `kdmt1…`, 02 §2.7): payout destinations rotate.
     #[arg(long)]
     mining_key: Option<String>,
-    /// A fixed payout destination (64 hex digits, a canonical `pd`) instead of a mining key.
+    /// A fixed payout destination (104 hex digits, a canonical `pd`) instead of a mining key.
     #[arg(long)]
     payout_pd: Option<String>,
     /// Rotation of payout destinations (with --mining-key).
@@ -189,11 +189,12 @@ fn stratum_binds(given: &[SocketAddr]) -> (SocketAddr, Vec<SocketAddr>, Vec<Sock
     }
 }
 
-fn parse_pd(s: &str) -> Result<[u8; 32], String> {
+fn parse_pd(s: &str) -> Result<kd_p2pool::share::Pd, String> {
     let b = hex::decode(s).map_err(|_| "not hex".to_owned())?;
-    let pd = <[u8; 32]>::try_from(b.as_slice()).map_err(|_| "not 32 bytes".to_owned())?;
+    let pd = kd_p2pool::share::Pd::try_from(b.as_slice())
+        .map_err(|_| format!("not {} bytes", kd_core::field::WIDE_BYTES))?;
     if !kd_core::wire::is_canonical(&pd) {
-        return Err("not a canonical digest".into());
+        return Err("not a canonical wide digest".into());
     }
     Ok(pd)
 }
@@ -383,7 +384,7 @@ async fn run(a: Args) -> Result<(), String> {
     if let Some(address) = net_handle.onion_addr() {
         tracing::info!("pool listening for the onion service on {address}");
     }
-    let mut scfg = kd_stratum::Config::new([0; 32]);
+    let mut scfg = kd_stratum::Config::new([0; kd_core::field::WIDE_BYTES]);
     (scfg.bind, scfg.also_bind, scfg.try_bind) = stratum_binds(&a.stratum_bind);
     scfg.vardiff = VardiffConfig {
         start: a.start_diff,
@@ -507,6 +508,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help of `--payout-pd` names the hex length `parse_pd` requires.
+    #[test]
+    fn payout_pd_help_names_the_pd_length() {
+        use clap::CommandFactory as _;
+        let cmd = Args::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "payout_pd")
+            .expect("--payout-pd");
+        let help = arg.get_help().expect("help").to_string();
+        let want = format!("{} hex digits", 2 * kd_core::field::WIDE_BYTES);
+        assert!(help.contains(&want), "{help}");
+        assert!(parse_pd(&"00".repeat(kd_core::field::WIDE_BYTES)).is_ok());
+    }
 
     /// D184: Stratum on all interfaces by default (as P2Pool), loopback on request.
     #[test]

@@ -75,7 +75,7 @@ async fn start_on(node: Node, cfg: NetConfig) -> TestNode {
 }
 
 impl TestNode {
-    fn tip(&self) -> [u8; 32] {
+    fn tip(&self) -> [u8; 48] {
         self.node.lock().expect("lock").state().tip().id
     }
 
@@ -84,7 +84,7 @@ impl TestNode {
             let mut n = self.node.lock().expect("lock");
             let t = n.state().tip().timestamp + 120;
             let (h, b, w) = n
-                .block_template([miner; 32], t, vec![miner])
+                .block_template([miner; 52], t, vec![miner])
                 .expect("template");
             let h = solve_with(n.next_seed_id(), n.next_target(), h);
             n.submit_block(h, b, w).expect("submit");
@@ -882,7 +882,7 @@ async fn a_peer_that_leaves_before_its_headers_are_checked_is_sanctioned() {
     let mut hs = Vec::new();
     for _ in 0..4 {
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([3; 32], t, vec![3]).expect("template");
+        let (h, b, w) = x.block_template([3; 52], t, vec![3]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h.clone(), b, w).expect("x block");
         hs.push(h);
@@ -1059,7 +1059,7 @@ async fn unsolicited_large_frames_are_discarded_unread() {
 // ===== H2, M1: transactions =================================================================
 
 /// The `Tx` replies among `msgs`, by wtxid.
-fn txs_in(msgs: &[Message]) -> Vec<[u8; 32]> {
+fn txs_in(msgs: &[Message]) -> Vec<[u8; 48]> {
     msgs.iter()
         .filter_map(|m| match m {
             Message::Tx(t) => Some(ids::wtxid(&t.tx, &t.witness)),
@@ -1196,7 +1196,7 @@ async fn epoch_proof_requests_are_bounded_per_peer() {
         a.mine(1);
     }
     let mut p = raw_peer(a.addr).await.expect("connect");
-    let inv = |epoch: u64, i: u8| kd_p2p::message::EpochProofInv { epoch, id: [i; 32] };
+    let inv = |epoch: u64, i: u8| kd_p2p::message::EpochProofInv { epoch, id: [i; 48] };
     // A future epoch: not requested.
     send(&mut p, Message::InvEpochProof(vec![inv(1_000_000, 1)])).await;
     let got = collect(&mut p, Duration::from_secs(1)).await;
@@ -1611,11 +1611,11 @@ async fn unsolicited_replies_cost_five_points_each() {
                 witnesses: Vec::new(),
             },
         ),
-        ("block not found", Message::BlockNotFound(vec![[0xab; 32]])),
+        ("block not found", Message::BlockNotFound(vec![[0xab; 48]])),
         (
             "block transactions",
             Message::BlockTxs {
-                block_id: [0xcd; 32],
+                block_id: [0xcd; 48],
                 txs: Vec::new(),
             },
         ),
@@ -1745,7 +1745,7 @@ async fn compact_block_faults_cost_their_scores() {
     let compact = |extra: u8| {
         let n = a.node.lock().expect("lock");
         let t = n.state().tip().timestamp + 120;
-        let (h, body, _) = n.block_template([9; 32], t, vec![extra]).expect("template");
+        let (h, body, _) = n.block_template([9; 52], t, vec![extra]).expect("template");
         let h = solve_with(n.next_seed_id(), n.next_target(), h);
         kd_p2p::message::CompactBlock {
             header: h,

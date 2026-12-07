@@ -19,7 +19,7 @@ const COIN: u64 = 1_000_000_000_000;
 struct Floor(InProc, Arc<Mutex<Option<u8>>>);
 
 impl NodeClient for Floor {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.0.tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -28,7 +28,7 @@ impl NodeClient for Floor {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         self.0.f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         self.0.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {

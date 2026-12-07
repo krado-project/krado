@@ -1,0 +1,609 @@
+krado patch 0013 (PQ128, docs/design/pq128-epoch.md section 2.1): circuits over the degree-16
+KoalaBear extension `X^16 - 3`, the challenge field of the Q128 profile (`plonky3/` patch 0010).
+The ALU AIR is generic over binomial degrees; what was missing is the degree dispatch:
+`TableProver::batch_instance_d16` (default `None`, forwarded by
+`impl_table_prover_batch_instances_from_base!`), degree 16 in `dispatch_by_ext_degree!`, the
+trusted-artifact constructor, the prove-instance match and the proof-metadata checks; the D=1
+width-24 KoalaBear Poseidon1 table with a 16-wide witness bus
+(`Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16`, wrapper variant `KoalaBearD1Width24Bus16`,
+`poseidon1_d1_w24_witness_bus_dim`; every other D=1 table keeps `poseidon_d1_witness_bus_dim`),
+its KoalaBear preprocessor arm, `RegisterPoseidon1ForExt<16>`, `Poseidon1AirBuilder<16>`,
+`Poseidon1AirBuilderForConfig<16>` and `poseidon1_air_builders_d16`; the KoalaBear recompose and
+statement preprocessors at degree 16; the native batch-transcript replay at degree 16. The
+recursion's own workspace resolves `p3-monty-31` and `p3-koala-bear` to the vendored copies
+(degree 16 needs `plonky3/` patch 0010). Every existing arm is unchanged, so V1 relations,
+proofs and keys are byte-identical. Tests: `crates/kd-epoch/tests/q128_d16.rs`.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index cf67685..2f8a138 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1076,8 +1076,6 @@ dependencies = [
+ [[package]]
+ name = "p3-koala-bear"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2d298600089b470d3236e48386776f0bc2391087a00c46be25db2598285588a6"
+ dependencies = [
+  "p3-field",
+  "p3-mds",
+@@ -1166,8 +1164,6 @@ dependencies = [
+ [[package]]
+ name = "p3-monty-31"
+ version = "0.9.0-rc.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aa494ffaf526118fe49f975babd5b5d9a7fff7d012a2d9e2b2511572a845a450"
+ dependencies = [
+  "itertools 0.15.0",
+  "num-bigint",
+diff --git a/Cargo.toml b/Cargo.toml
+index d0dd915..f3d99aa 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -128,3 +128,5 @@ p3-commit = { path = "../plonky3/p3-commit" }
+ p3-fri = { path = "../plonky3/p3-fri" }
+ p3-uni-stark = { path = "../plonky3/p3-uni-stark" }
+ p3-poseidon1-air = { path = "../plonky3/p3-poseidon1-air" }
++p3-monty-31 = { path = "../plonky3/p3-monty-31" }
++p3-koala-bear = { path = "../plonky3/p3-koala-bear" }
+diff --git a/circuit-prover/src/batch_stark_prover.rs b/circuit-prover/src/batch_stark_prover.rs
+index e5c2093..e425798 100644
+--- a/circuit-prover/src/batch_stark_prover.rs
++++ b/circuit-prover/src/batch_stark_prover.rs
+@@ -181,6 +181,17 @@ const fn poseidon_d1_witness_bus_dim(witness_ctl_scale: u32) -> Option<u32> {
+     }
+ }
+ 
++/// Witness-bus dimension of the KoalaBear width-24 D=1 Poseidon1 table (krado patch): the
++/// dimensions of [`poseidon_d1_witness_bus_dim`] and 16 (the KoalaBear extension `X^16 - 3` of
++/// the Q128 profile). No other D=1 table has a degree-16 variant.
++#[inline]
++const fn poseidon1_d1_w24_witness_bus_dim(witness_ctl_scale: u32) -> Option<u32> {
++    match witness_ctl_scale {
++        16 => Some(16),
++        other => poseidon_d1_witness_bus_dim(other),
++    }
++}
++
+ /// Applies a Poseidon variant's preprocessing pass to the generic preprocessed columns.
+ ///
+ /// `prefix` is the variant's CTL bus prefix (e.g. `poseidon1_perm/`); only op types under it
+@@ -488,6 +499,19 @@ macro_rules! impl_table_prover_batch_instances_from_base {
+                 unsafe { transmute_traces(traces) };
+             self.$base::<SC>(config, packing, t)
+         }
++
++        fn batch_instance_d16(
++            &self,
++            config: &SC,
++            packing: &TablePacking,
++            traces: &p3_circuit::tables::Traces<
++                p3_field::extension::BinomialExtensionField<p3_batch_stark::Val<SC>, 16>,
++            >,
++        ) -> Option<BatchTableInstance<SC>> {
++            let t: &p3_circuit::tables::Traces<p3_batch_stark::Val<SC>> =
++                unsafe { transmute_traces(traces) };
++            self.$base::<SC>(config, packing, t)
++        }
+     };
+ }
+ 
+@@ -721,7 +745,7 @@ where
+     /// `#[derive(Deserialize)]` can bypass.
+     pub fn validate(&self) -> Result<(), ProofMetadataError> {
+         match self.ext_degree {
+-            1 | 2 | 4 | 5 | 6 | 8 => {}
++            1 | 2 | 4 | 5 | 6 | 8 | 16 => {}
+             d => return Err(ProofMetadataError::UnsupportedExtDegree(d)),
+         }
+         self.rows.validate()?;
+@@ -873,6 +897,9 @@ where
+             8 => {
+                 Self::from_independently_trusted_builtin_artifact_degree::<8>(config, parts, common)
+             }
++            16 => Self::from_independently_trusted_builtin_artifact_degree::<16>(
++                config, parts, common,
++            ),
+             other => Err(BatchStarkProverError::UnsupportedDegree(other)),
+         }
+     }
+@@ -1728,9 +1755,26 @@ where
+     }
+ }
+ 
++/// krado patch: degree-16 circuits (KoalaBear `X^16 - 3`) register the D=1 width-24 table.
++impl<SC> RegisterPoseidon1ForExt<16, SC> for ()
++where
++    SC: StarkGenericConfig + 'static + Send + Sync,
++    Val<SC>: StarkField + BinomiallyExtendable<4>,
++    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
++        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
++{
++    fn register_poseidon1(prover: &mut BatchStarkProver<SC>, config: Poseidon1Config) {
++        prover.register_table_prover(Box::new(Poseidon1Prover::new(
++            config,
++            ConstraintProfile::Standard,
++        )));
++    }
++}
++
+ /// Dispatch a runtime extension degree to a `const D` monomorphization.
+ ///
+-/// The single supported-degree list (1, 2, 4, 5, 6, 8) lives here so the prove and
++/// The single supported-degree list (1, 2, 4, 5, 6, 8, and 16 since the krado degree-16
++/// patch) lives here so the prove and
+ /// verify entry points cannot drift. `$body` is evaluated with `$d` bound as a
+ /// `const usize` for each supported degree; any other degree yields
+ /// [`BatchStarkProverError::UnsupportedDegree`].
+@@ -1761,6 +1805,10 @@ macro_rules! dispatch_by_ext_degree {
+                 const $d: usize = 8;
+                 $body
+             }
++            16 => {
++                const $d: usize = 16;
++                $body
++            }
+             other => Err(BatchStarkProverError::UnsupportedDegree(other)),
+         }
+     };
+@@ -2233,6 +2281,11 @@ where
+                         unsafe { transmute_traces(traces) };
+                     prover.batch_instance_d5(&self.config, packing, t)
+                 }
++                16 => {
++                    let t: &Traces<BinomialExtensionField<Val<SC>, 16>> =
++                        unsafe { transmute_traces(traces) };
++                    prover.batch_instance_d16(&self.config, packing, t)
++                }
+                 _ => None,
+             };
+             let Some(mut instance) = instance else {
+@@ -3328,6 +3381,18 @@ where
+     vec![Box::new(Poseidon1AirBuilder::<5>)]
+ }
+ 
++/// Poseidon1 AIR builders for `D = 16` circuit traces (krado patch: KoalaBear `X^16 - 3`, the
++/// Q128 profile; only the width-24 D=1 table builds).
++pub fn poseidon1_air_builders_d16<SC>() -> Vec<Box<dyn NpoAirBuilder<SC, 16>>>
++where
++    SC: StarkGenericConfig + 'static + Send + Sync,
++    Val<SC>: StarkField,
++    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
++        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
++{
++    vec![Box::new(Poseidon1AirBuilder::<16>)]
++}
++
+ /// Returns a type-erased Recompose preprocessor.
+ ///
+ /// When `split_coeff_tables` is true, preprocesses both `recompose` and `recompose/coeff` rows.
+diff --git a/circuit-prover/src/batch_stark_prover/dynamic_air.rs b/circuit-prover/src/batch_stark_prover/dynamic_air.rs
+index ea52e55..a3f81c3 100644
+--- a/circuit-prover/src/batch_stark_prover/dynamic_air.rs
++++ b/circuit-prover/src/batch_stark_prover/dynamic_air.rs
+@@ -474,6 +474,18 @@ where
+         None
+     }
+ 
++    /// Produce a batched table instance for degree-16 binomial extension traces (krado patch:
++    /// the challenge field `X^16 - 3` of the Q128 profile). Tables without a degree-16 path
++    /// keep this default and are absent from such circuits.
++    fn batch_instance_d16(
++        &self,
++        _config: &SC,
++        _packing: &TablePacking,
++        _traces: &Traces<BinomialExtensionField<Val<SC>, 16>>,
++    ) -> Option<BatchTableInstance<SC>> {
++        None
++    }
++
+     /// Rebuild the AIR for verification from the recorded non-primitive table entry.
+     ///
+     /// `circuit_extension_degree` is the circuit's extension-field dimension (e.g. 4 or 5), used
+diff --git a/circuit-prover/src/batch_stark_prover/poseidon1.rs b/circuit-prover/src/batch_stark_prover/poseidon1.rs
+index e46f1c5..41be4a5 100644
+--- a/circuit-prover/src/batch_stark_prover/poseidon1.rs
++++ b/circuit-prover/src/batch_stark_prover/poseidon1.rs
+@@ -36,7 +36,7 @@ use p3_util::log2_ceil_usize;
+ use super::dynamic_air::{BatchAir, BatchTableInstance, DynamicAirEntry, TableProver};
+ use crate::batch_stark_prover::{
+     BABY_BEAR_MODULUS, KOALA_BEAR_MODULUS, NonPrimitiveTableEntry, TablePacking,
+-    poseidon_d1_witness_bus_dim, poseidon_preprocess_for_prover,
++    poseidon_d1_witness_bus_dim, poseidon_preprocess_for_prover, poseidon1_d1_w24_witness_bus_dim,
+ };
+ use crate::common::{CircuitTableAir, NpoAirBuilder, NpoPreprocessor};
+ use crate::config::{BabyBearConfig, GoldilocksConfig, KoalaBearConfig, StarkField};
+@@ -51,6 +51,7 @@ pub enum Poseidon1AirWrapperInner {
+     KoalaBearD1Width24Bus1(Box<Poseidon1CircuitAirKoalaBearD1Width24>),
+     KoalaBearD1Width16Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width16WitnessBus5>),
+     KoalaBearD1Width24Bus5(Box<Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5>),
++    KoalaBearD1Width24Bus16(Box<Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16>),
+     KoalaBearD4Width16(Box<Poseidon1CircuitAirKoalaBearD4Width16>),
+     KoalaBearD4Width24(Box<Poseidon1CircuitAirKoalaBearD4Width24>),
+     GoldilocksD2Width8(Box<Poseidon1CircuitAirGoldilocksD2Width8>),
+@@ -150,6 +151,9 @@ impl Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width24Bus5(air) => {
+                 Self::KoalaBearD1Width24Bus5(Box::new((*air).with_challenger_role(challenger)))
+             }
++            Self::KoalaBearD1Width24Bus16(air) => {
++                Self::KoalaBearD1Width24Bus16(Box::new((*air).with_challenger_role(challenger)))
++            }
+             Self::KoalaBearD4Width16(air) => {
+                 Self::KoalaBearD4Width16(Box::new((*air).with_challenger_role(challenger)))
+             }
+@@ -172,6 +176,7 @@ impl Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width24Bus1(air) => air.width(),
+             Self::KoalaBearD1Width16Bus5(air) => air.width(),
+             Self::KoalaBearD1Width24Bus5(air) => air.width(),
++            Self::KoalaBearD1Width24Bus16(air) => air.width(),
+             Self::KoalaBearD4Width16(air) => air.width(),
+             Self::KoalaBearD4Width24(air) => air.width(),
+             Self::GoldilocksD2Width8(air) => air.width(),
+@@ -200,6 +205,9 @@ impl Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width24Bus5(air) => {
+                 BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
+             }
++            Self::KoalaBearD1Width24Bus16(air) => {
++                BaseAir::<KoalaBear>::preprocessed_width(air.as_ref())
++            }
+             Self::KoalaBearD4Width16(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
+             Self::KoalaBearD4Width24(air) => BaseAir::<KoalaBear>::preprocessed_width(air.as_ref()),
+             Self::GoldilocksD2Width8(air) => {
+@@ -220,6 +228,7 @@ impl Clone for Poseidon1AirWrapperInner {
+             Self::KoalaBearD1Width24Bus1(air) => Self::KoalaBearD1Width24Bus1(air.clone()),
+             Self::KoalaBearD1Width16Bus5(air) => Self::KoalaBearD1Width16Bus5(air.clone()),
+             Self::KoalaBearD1Width24Bus5(air) => Self::KoalaBearD1Width24Bus5(air.clone()),
++            Self::KoalaBearD1Width24Bus16(air) => Self::KoalaBearD1Width24Bus16(air.clone()),
+             Self::KoalaBearD4Width16(air) => Self::KoalaBearD4Width16(air.clone()),
+             Self::KoalaBearD4Width24(air) => Self::KoalaBearD4Width24(air.clone()),
+             Self::GoldilocksD2Width8(air) => Self::GoldilocksD2Width8(air.clone()),
+@@ -349,6 +358,15 @@ macro_rules! eval_folder_inner {
+                     $kb_ty, 5;
+                     air.as_ref(), b, l, n, p);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => unsafe {
++                let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
++                let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
++                let n: &[<$kb_ty as AirBuilder>::Var] = transmute($next);
++                let p: &[<$kb_ty as AirBuilder>::Var] = transmute($prep);
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $kb_ty, 16;
++                    air.as_ref(), b, l, n, p);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
+                 let b: &mut $kb_ty = transmute::<_, &mut $kb_ty>($builder);
+                 let l: &[<$kb_ty as AirBuilder>::Var] = transmute($local);
+@@ -450,6 +468,14 @@ macro_rules! eval_symbolic_inner {
+                     Air::eval(air.as_ref(), b);
+                 }
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => {
++                assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
++                unsafe {
++                    let b: &mut InteractionSymbolicBuilder<KoalaBear> =
++                        core::mem::transmute($builder);
++                    Air::eval(air.as_ref(), b);
++                }
++            }
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => {
+                 assert_eq!(<$F>::from_u64(KOALA_BEAR_MODULUS), <$F>::ZERO);
+                 unsafe {
+@@ -522,6 +548,11 @@ macro_rules! eval_verifier_inner {
+                     $ab, 5;
+                     air.as_ref(), $builder, $local, $next, $prep);
+             },
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => unsafe {
++                call_eval_variant!(KoalaBearD1Width24, KoalaBearConfig, KoalaBear,
++                    $ab, 16;
++                    air.as_ref(), $builder, $local, $next, $prep);
++            },
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => unsafe {
+                 call_eval_variant!(KoalaBearD4Width16, KoalaBearConfig, KoalaBear,
+                     $ab,
+@@ -587,6 +618,11 @@ macro_rules! preprocessed_trace_inner {
+                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+                 Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
+             }
++            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(air) => {
++                assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
++                let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
++                Some(unsafe { transmute::<RowMajorMatrix<KoalaBear>, RowMajorMatrix<Val<$SC>>>(p) })
++            }
+             Poseidon1AirWrapperInner::KoalaBearD4Width16(air) => {
+                 assert_eq!(Val::<$SC>::from_u64(KOALA_BEAR_MODULUS), Val::<$SC>::ZERO);
+                 let p = BaseAir::<KoalaBear>::preprocessed_trace(air.as_ref())?;
+@@ -988,7 +1024,7 @@ impl Poseidon1Prover {
+             Poseidon1Config::KOALA_BEAR_D1_W24 => {
+                 assert!(F::from_u64(KOALA_BEAR_MODULUS) == F::ZERO);
+                 let prep = unsafe { transmute::<Vec<F>, Vec<KoalaBear>>(preprocessed) };
+-                match poseidon_d1_witness_bus_dim(circuit_extension_degree)? {
++                match poseidon1_d1_w24_witness_bus_dim(circuit_extension_degree)? {
+                     1 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus1(Box::new(
+                         KoalaBearD1Width24::default_air_with_preprocessed(prep, min_height),
+                     )),
+@@ -997,6 +1033,11 @@ impl Poseidon1Prover {
+                             prep, min_height,
+                         ),
+                     )),
++                    16 => Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(Box::new(
++                        KoalaBearD1Width24::default_air_with_preprocessed_witness_bus16(
++                            prep, min_height,
++                        ),
++                    )),
+                     _ => unreachable!(),
+                 }
+             }
+@@ -1323,7 +1364,7 @@ impl Poseidon1Prover {
+             }
+             Poseidon1Config::KOALA_BEAR_D1_W24 => {
+                 let (full_constants, partial_constants) = KoalaBearD1Width24::round_constants();
+-                let wbus = poseidon_d1_witness_bus_dim(witness_ctl_scale)?;
++                let wbus = poseidon1_d1_w24_witness_bus_dim(witness_ctl_scale)?;
+                 let preprocessed = extract_preprocessed_from_operations::<24, 12, KoalaBear, Val<SC>>(
+                     &t.operations,
+                     witness_ctl_scale,
+@@ -1360,6 +1401,20 @@ impl Poseidon1Prover {
+                             matrix_f,
+                         )
+                     }
++                    16 => {
++                        let air = KoalaBearD1Width24::default_air_with_preprocessed_witness_bus16(
++                            preprocessed,
++                            min_height,
++                        );
++                        let ops: Vec<Poseidon1CircuitRow<KoalaBear>> =
++                            unsafe { transmute(padded_ops) };
++                        let matrix_f =
++                            air.generate_trace_rows(&ops, &full_constants, &partial_constants, 0);
++                        (
++                            Poseidon1AirWrapperInner::KoalaBearD1Width24Bus16(Box::new(air)),
++                            matrix_f,
++                        )
++                    }
+                     _ => unreachable!(),
+                 };
+                 let matrix: RowMajorMatrix<Val<SC>> = unsafe { transmute(matrix_f) };
+@@ -1512,6 +1567,26 @@ where
+         self.batch_instance_base_impl::<SC>(t, min_height, 5)
+     }
+ 
++    fn batch_instance_d16(
++        &self,
++        _config: &SC,
++        packing: &TablePacking,
++        traces: &Traces<BinomialExtensionField<Val<SC>, 16>>,
++    ) -> Option<BatchTableInstance<SC>> {
++        // krado patch: the D=1 tables in a degree-16 circuit (only the width-24 KoalaBear
++        // table has a 16-wide witness bus; any other config yields no instance).
++        let op_type = NpoTypeId::poseidon1_perm(self.config);
++        let t = traces.non_primitive_trace::<Poseidon1Trace<Val<SC>>>(&op_type)?;
++        let rows = t.total_rows();
++        if rows == 0 {
++            return None;
++        }
++        let min_height = packing
++            .npo_min_height(&op_type)
++            .unwrap_or_else(|| packing.min_trace_height());
++        self.batch_instance_base_impl::<SC>(t, min_height, 16)
++    }
++
+     fn batch_instance_d6(
+         &self,
+         config: &SC,
+@@ -1731,6 +1806,16 @@ impl NpoPreprocessor<KoalaBear> for Poseidon1Preprocessor {
+                 5,
+             >(prep);
+         }
++        // krado patch: KoalaBear `X^16 - 3` circuits (Q128 profile).
++        if let Some(prep) = preprocessed
++            .downcast_mut::<PreprocessedColumns<BinomialExtensionField<KoalaBear, 16>, 16>>()
++        {
++            return poseidon1_preprocess_for_prover::<
++                KoalaBear,
++                BinomialExtensionField<KoalaBear, 16>,
++                16,
++            >(prep);
++        }
+         Ok(NonPrimitivePreprocessedMap::new())
+     }
+ }
+@@ -1787,6 +1872,11 @@ pub(crate) fn poseidon1_config_for_air_builder<const D: usize>(
+             | Poseidon1Config::KOALA_BEAR_D1_W24 => Some(config),
+             _ => None,
+         },
++        // krado patch: degree-16 circuits use only the KoalaBear width-24 D=1 table.
++        16 => match shape {
++            Poseidon1Config::KOALA_BEAR_D1_W24 => Some(config),
++            _ => None,
++        },
+         _ => None,
+     }
+ }
+@@ -1984,6 +2074,78 @@ where
+     }
+ }
+ 
++/// krado patch: degree-16 circuits (KoalaBear `X^16 - 3`) use the D=1 width-24 table only.
++impl<SC> NpoAirBuilder<SC, 16> for Poseidon1AirBuilder<16>
++where
++    SC: StarkGenericConfig + 'static + Send + Sync,
++    Val<SC>: StarkField,
++    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
++        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
++{
++    fn trusted_rows_are_padded_height(&self) -> bool {
++        true
++    }
++
++    fn try_build(
++        &self,
++        op_type: &NpoTypeId,
++        prep_base: &[Val<SC>],
++        min_height: usize,
++        _lanes: usize,
++        constraint_profile: ConstraintProfile,
++    ) -> Option<(CircuitTableAir<SC, 16>, usize)> {
++        let suffix = op_type.as_str().strip_prefix("poseidon1_perm/")?;
++        let config = Poseidon1Config::from_variant_name(suffix)?;
++        let config = match config.without_challenger_role() {
++            Poseidon1Config::KOALA_BEAR_D1_W24 => config,
++            _ => return None,
++        };
++        let prover = Poseidon1Prover::new(config, constraint_profile);
++        let wrapper =
++            prover.wrapper_from_config_with_preprocessed(prep_base.to_vec(), min_height, 16)?;
++        let width = prover.preprocessed_width_from_config();
++        let num_rows = prep_base.len().div_ceil(width);
++        let degree = log2_ceil_usize(
++            num_rows
++                .next_power_of_two()
++                .max(min_height.next_power_of_two()),
++        );
++        Some((CircuitTableAir::Dynamic(wrapper), degree))
++    }
++}
++
++/// krado patch: the config-restricted builder for degree-16 circuits.
++impl<SC> NpoAirBuilder<SC, 16> for Poseidon1AirBuilderForConfig<16>
++where
++    SC: StarkGenericConfig + 'static + Send + Sync,
++    Val<SC>: StarkField,
++    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
++        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
++{
++    fn trusted_rows_are_padded_height(&self) -> bool {
++        true
++    }
++
++    fn try_build(
++        &self,
++        op_type: &NpoTypeId,
++        prep_base: &[Val<SC>],
++        min_height: usize,
++        lanes: usize,
++        constraint_profile: ConstraintProfile,
++    ) -> Option<(CircuitTableAir<SC, 16>, usize)> {
++        self.matches_op_type(op_type).then_some(())?;
++        <Poseidon1AirBuilder<16> as NpoAirBuilder<SC, 16>>::try_build(
++            &Poseidon1AirBuilder::<16>,
++            op_type,
++            prep_base,
++            min_height,
++            lanes,
++            constraint_profile,
++        )
++    }
++}
++
+ impl<SC> NpoAirBuilder<SC, 5> for Poseidon1AirBuilderForConfig<5>
+ where
+     SC: StarkGenericConfig + 'static + Send + Sync,
+diff --git a/circuit-prover/src/batch_stark_prover/recompose.rs b/circuit-prover/src/batch_stark_prover/recompose.rs
+index 7aa96bd..9c0f4cd 100644
+--- a/circuit-prover/src/batch_stark_prover/recompose.rs
++++ b/circuit-prover/src/batch_stark_prover/recompose.rs
+@@ -277,6 +277,12 @@ impl NpoPreprocessor<KoalaBear> for RecomposePreprocessor {
+         {
+             return recompose_preprocess_impl::<F, _, 5>(prep, split);
+         }
++        // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
++        if let Some(prep) =
++            preprocessed.downcast_mut::<PreprocessedColumns<BinomialExtensionField<F, 16>, 16>>()
++        {
++            return recompose_preprocess_impl::<F, _, 16>(prep, split);
++        }
+         if let Some(prep) = preprocessed.downcast_mut::<PreprocessedColumns<F, 1>>() {
+             return recompose_preprocess_impl::<F, _, 1>(prep, split);
+         }
+diff --git a/circuit-prover/src/batch_stark_prover/statement.rs b/circuit-prover/src/batch_stark_prover/statement.rs
+index cdc5808..e2b67ff 100644
+--- a/circuit-prover/src/batch_stark_prover/statement.rs
++++ b/circuit-prover/src/batch_stark_prover/statement.rs
+@@ -197,6 +197,8 @@ impl_statement_preprocessor!(
+         KoalaBear => 1,
+         BinomialExtensionField<KoalaBear, 4> => 4,
+         QuinticTrinomialExtensionField<KoalaBear> => 5,
++        // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
++        BinomialExtensionField<KoalaBear, 16> => 16,
+     ]
+ );
+ impl_statement_preprocessor!(
+diff --git a/circuit-prover/src/common.rs b/circuit-prover/src/common.rs
+index 954eacc..2896c45 100644
+--- a/circuit-prover/src/common.rs
++++ b/circuit-prover/src/common.rs
+@@ -359,7 +359,7 @@ impl<F: Copy> TrustedBuiltinArtifactRelation<F> {
+     ) -> Result<Self, ProofMetadataError> {
+         table_packing.validate()?;
+         rows.validate()?;
+-        if !matches!(ext_degree, 1 | 2 | 4 | 5 | 6 | 8) {
++        if !matches!(ext_degree, 1 | 2 | 4 | 5 | 6 | 8 | 16) {
+             return Err(ProofMetadataError::UnsupportedExtDegree(ext_degree));
+         }
+         let expected_instances = NUM_PRIMITIVE_TABLES
+diff --git a/poseidon1-circuit-air/src/public_types.rs b/poseidon1-circuit-air/src/public_types.rs
+index 233eb8a..1b76d39 100644
+--- a/poseidon1-circuit-air/src/public_types.rs
++++ b/poseidon1-circuit-air/src/public_types.rs
+@@ -399,6 +399,20 @@ impl KoalaBearD1Width24 {
+         )
+         .with_min_height(min_height)
+     }
++
++    /// The table with witness-bus keys padded to degree 16 (krado patch: KoalaBear `X^16 - 3`).
++    pub fn default_air_with_preprocessed_witness_bus16(
++        preprocessed: Vec<KoalaBear>,
++        min_height: usize,
++    ) -> Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16 {
++        let (full, partial) = Self::round_constants();
++        Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16::new_with_preprocessed(
++            full,
++            partial,
++            preprocessed,
++        )
++        .with_min_height(min_height)
++    }
+ }
+ 
+ /// KoalaBear, quartic extension, 16-element state.
+@@ -603,6 +617,22 @@ pub type Poseidon1CircuitAirKoalaBearD1Width24WitnessBus5 = Poseidon1CircuitAir<
+     5,
+ >;
+ 
++/// [`KoalaBearD1Width24`] with witness-bus keys padded to degree-16 width (krado patch: the
++/// KoalaBear extension `X^16 - 3` of the Q128 profile).
++pub type Poseidon1CircuitAirKoalaBearD1Width24WitnessBus16 = Poseidon1CircuitAir<
++    KoalaBear,
++    { KoalaBearD1Width24::D },
++    { KoalaBearD1Width24::WIDTH },
++    { KoalaBearD1Width24::WIDTH_EXT },
++    { KoalaBearD1Width24::RATE_EXT },
++    { KoalaBearD1Width24::CAPACITY_EXT },
++    { KoalaBearD1Width24::SBOX_DEGREE },
++    { KoalaBearD1Width24::SBOX_REGISTERS },
++    { KoalaBearD1Width24::HALF_FULL_ROUNDS },
++    { KoalaBearD1Width24::PARTIAL_ROUNDS },
++    16,
++>;
++
+ /// KoalaBear Poseidon1 circuit AIR with quartic extension and 16-element state.
+ pub type Poseidon1CircuitAirKoalaBearD4Width16 = Poseidon1CircuitAir<
+     KoalaBear,
+diff --git a/recursion/src/backend/transcript.rs b/recursion/src/backend/transcript.rs
+index f1a8c4a..e0c748d 100644
+--- a/recursion/src/backend/transcript.rs
++++ b/recursion/src/backend/transcript.rs
+@@ -95,6 +95,13 @@ where
+                 common_data,
+                 non_primitive_provers,
+             ),
++            // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
++            16 => replay_batch_layer_transcript::<SC, 16>(
++                config,
++                proof,
++                common_data,
++                non_primitive_provers,
++            ),
+             d => Err(VerificationError::InvalidProofShape(format!(
+                 "unsupported batch proof ext_degree {d}"
+             ))),

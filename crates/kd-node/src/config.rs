@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use clap::{Parser, ValueEnum};
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::params::{DEVNET_MIN_INITIAL_DIFFICULTY, Params, target_for_difficulty};
+use kd_core::field::ID_BYTES;
 use kd_p2p::AnonAddress;
 use kd_p2p::message::PeerAddr;
 
@@ -32,7 +33,7 @@ impl Network {
 
     /// The id of this network's preset genesis block (05 §5.11), without devnet overrides
     /// (see [`Config::genesis_id`]).
-    pub fn genesis_id(self) -> [u8; 32] {
+    pub fn genesis_id(self) -> [u8; ID_BYTES] {
         genesis_id(&self.params(), self.genesis_bitcoin_hash())
     }
 
@@ -44,7 +45,7 @@ impl Network {
 
     /// The P2P network id of this network with the genesis `genesis_id` (06 §6.7, D134):
     /// `KDF("network", name, genesis_id, 32)`.
-    pub fn network_id_for(self, genesis_id: &[u8; 32]) -> [u8; 32] {
+    pub fn network_id_for(self, genesis_id: &[u8; ID_BYTES]) -> [u8; 32] {
         kd_p2p::network_id(self.name(), genesis_id)
     }
 
@@ -92,7 +93,7 @@ impl Network {
 
 /// The `block_id` of the genesis block of `params` and the Bitcoin block hash `btc_hash`
 /// (05 §5.11). `T_A` (`params.initial_target`) is not part of it (D129).
-pub fn genesis_id(params: &Params, btc_hash: [u8; 32]) -> [u8; 32] {
+pub fn genesis_id(params: &Params, btc_hash: [u8; 32]) -> [u8; ID_BYTES] {
     let (header, _) = kd_consensus::state::genesis_block(params, &PoseidonCrypto, btc_hash);
     kd_core::ids::block_id(&header)
 }
@@ -222,10 +223,21 @@ pub struct Config {
     /// clearnet, so that other nodes find this node. Needs `--onion-bind` and `--tor-proxy`.
     #[arg(long, value_parser = parse_own_onion, requires_all = ["onion_bind", "tor_proxy"])]
     pub onion_address: Option<AnonAddress>,
-    /// SOCKS5 proxy for Tor (outbound connections and own transactions).
+    /// SOCKS5 proxy of a Tor client: connections to onion peers (the Tor zone, which carries
+    /// only stem transactions and addresses, 06 §6.8, D380) and, with `--tor-only`, to IP
+    /// addresses through exits.
     #[arg(long)]
     pub tor_proxy: Option<SocketAddr>,
-    /// Send own transactions only over Tor (`--tor-proxy`), never over clearnet.
+    /// Plain SOCKS5 proxy (no authentication) for the outbound clearnet connections: the proxy
+    /// connects to the peer's IP address and port, the peers see the proxy's address (06 §6.8,
+    /// D381). Clearnet rules apply in full; it is not anonymity: the proxy sees which peers the
+    /// node talks to and when (the content stays encrypted), and inbound connections still
+    /// show the node's IP. Not with `--tor-only`, and not the `--tor-proxy` address.
+    #[arg(long)]
+    pub proxy: Option<SocketAddr>,
+    /// Send own transactions only into the Tor zone (stem to onion peers of `--tor-proxy`),
+    /// never to a clearnet peer, not even after their embargo (they are re-sent over Tor until
+    /// seen in fluff or in a block; 06 §6.3, D380).
     #[arg(long, default_value_t = false)]
     pub tx_proxy_only: bool,
     /// Every outbound connection through `--tor-proxy` (onion peers, and clearnet peers through
@@ -247,7 +259,7 @@ pub struct Config {
     #[arg(long, default_value_t = false)]
     pub mine: bool,
     /// Payment destination for mining rewards: a full address (`kdf1…` / `kdft1…`) or its
-    /// `pd` (hex, 32 bytes).
+    /// `pd` (hex, 52 bytes).
     #[arg(long)]
     pub miner_pd: Option<String>,
     /// Mining threads.
@@ -261,6 +273,14 @@ pub struct Config {
     /// Use RandomX light mode for mining (no 2 GiB dataset).
     #[arg(long, default_value_t = false)]
     pub mining_light: bool,
+    /// Ceiling of the mempool capacity in weight units (D366). The mempool holds
+    /// `20 · M_L` weight units (the stem pool `4 · M_L`), never less than `20 · Z` (`4 · Z`)
+    /// and never more than this ceiling (the stem pool a fifth of it). Default `80 · Z` =
+    /// 320 000 000 units on mainnet: about 1.27 GB of Q128 transactions (~3.97 bytes per unit,
+    /// ~1 077 transactions), the stem pool about 0.25 GB more. Values below `20 · Z` act as
+    /// `20 · Z`.
+    #[arg(long)]
+    pub mempool_max_weight: Option<u64>,
     /// Keep all witnesses and epoch proofs (archival node, `ARCHIVE`); syncs with every
     /// witness instead of from a snapshot.
     #[arg(long, default_value_t = false, conflicts_with = "state_only")]
@@ -311,7 +331,7 @@ pub struct ArchiveAnchor {
     /// Positive height in the candidate.
     pub height: u64,
     /// Expected canonical block id.
-    pub id: [u8; 32],
+    pub id: [u8; ID_BYTES],
 }
 
 fn parse_archive_anchor(s: &str) -> Result<ArchiveAnchor, String> {
@@ -320,7 +340,10 @@ fn parse_archive_anchor(s: &str) -> Result<ArchiveAnchor, String> {
     if height == 0 || height.to_string() != h {
         return Err("anchor height must be a positive canonical integer".into());
     }
-    let decoded = parse_btc_hash(id).map_err(|_| "invalid anchor block id")?;
+    let decoded = hex::decode(id)
+        .ok()
+        .and_then(|b| <[u8; ID_BYTES]>::try_from(b.as_slice()).ok())
+        .ok_or("invalid anchor block id")?;
     if hex::encode(decoded) != id {
         return Err("anchor block id must be canonical lowercase hex".into());
     }
@@ -419,6 +442,23 @@ impl Config {
         }
         if self.tx_proxy_only && self.tor_proxy.is_none() {
             return Err("--tx-proxy-only requires --tor-proxy".into());
+        }
+        if let Some(px) = self.proxy {
+            if self.tor_only {
+                return Err(
+                    "--proxy contradicts --tor-only: a Tor-only node makes every \
+                            connection through --tor-proxy"
+                        .into(),
+                );
+            }
+            if self.tor_proxy == Some(px) {
+                return Err(
+                    "--proxy must not be the --tor-proxy address: blocks do not \
+                            travel over Tor (D380); use --tor-only to reach clearnet peers \
+                            through Tor exits"
+                        .into(),
+                );
+            }
         }
         if self.tor_only {
             if self.tor_proxy.is_none() {
@@ -601,7 +641,7 @@ impl Config {
     /// The id of the genesis block in effect (05 §5.11): the network's preset with the devnet
     /// overrides applied; the same block [`crate::node::NodeCore::open`] creates from
     /// [`Config::params`] and [`Config::genesis_bitcoin_hash`].
-    pub fn genesis_id(&self) -> [u8; 32] {
+    pub fn genesis_id(&self) -> [u8; ID_BYTES] {
         genesis_id(&self.params(), self.genesis_bitcoin_hash())
     }
 
@@ -629,8 +669,8 @@ impl Config {
             list,
             crate::seeds::Reach {
                 tor: self.tor_proxy.is_some(),
-                // A Tor-only node reaches clearnet seeds through Tor exits.
-                tx_proxy_only: self.tx_proxy_only && !self.tor_only,
+                // Clearnet seeds for every node, `--tx-proxy-only` too (D380: blocks come only
+                // from the clearnet zone); a Tor-only node reaches them through Tor exits.
                 allow_private: self.network == Network::Devnet,
             },
         )
@@ -691,7 +731,7 @@ mod tests {
 
     #[test]
     fn archive_anchor_requires_an_explicit_stopped_archive() {
-        let id = "ab".repeat(32);
+        let id = "ab".repeat(48);
         let input = format!("234:{id}");
         let common = ["kradod", "--devnet", "--inspect-archive-anchor", &input];
         assert!(Config::try_parse_from(common).is_err());
@@ -702,7 +742,7 @@ mod tests {
             config.inspect_archive_anchor,
             Some(ArchiveAnchor {
                 height: 234,
-                id: [0xab; 32]
+                id: [0xab; 48]
             })
         );
         args.push("--insecure-mock-proofs");
@@ -845,6 +885,38 @@ mod tests {
         assert!(c.check_anonymity().is_err());
     }
 
+    /// D381: `--proxy` is refused with `--tor-only` and as the `--tor-proxy` address, allowed
+    /// alone or next to a different `--tor-proxy`.
+    #[test]
+    fn plain_proxy_options() {
+        let p = |args: &[&str]| {
+            let mut v = vec!["kradod", "--devnet"];
+            v.extend_from_slice(args);
+            Config::parse_from(v)
+        };
+        let c = p(&["--proxy", "127.0.0.1:1080"]);
+        assert_eq!(c.check_anonymity(), Ok(()));
+        assert_eq!(crate::net::NetConfig::from_config(&c).proxy, c.proxy);
+        let c = p(&["--proxy", "127.0.0.1:1080", "--tor-proxy", "127.0.0.1:9050"]);
+        assert_eq!(c.check_anonymity(), Ok(()));
+        let c = p(&["--proxy", "127.0.0.1:9050", "--tor-proxy", "127.0.0.1:9050"]);
+        assert!(c.check_anonymity().is_err());
+        let c = p(&[
+            "--proxy",
+            "127.0.0.1:1080",
+            "--tor-proxy",
+            "127.0.0.1:9050",
+            "--tor-only",
+        ]);
+        assert!(c.check_anonymity().is_err());
+        // A plain proxy is not anonymity: --tx-proxy-only still needs Tor.
+        assert!(
+            p(&["--proxy", "127.0.0.1:1080", "--tx-proxy-only"])
+                .check_anonymity()
+                .is_err()
+        );
+    }
+
     /// D174: `--tor-only` needs `--tor-proxy`, allows no clearnet listener, implies
     /// `--tx-proxy-only` and keeps clearnet seeds (reached through Tor); D197: its outbound
     /// limits per zone.
@@ -890,18 +962,12 @@ mod tests {
             ]);
             assert!(c.check_anonymity().is_err(), "{bind}");
         }
-        // Clearnet seeds stay (through Tor); `--tx-proxy-only` alone drops them.
+        // Clearnet seeds stay (through Tor), and with `--tx-proxy-only` too: blocks come only
+        // from the clearnet zone (D380).
         let seeds = |args: &[&str]| {
-            let c = Config::parse_from(args);
-            crate::seeds::select(
-                &["192.0.2.1:28480"],
-                crate::seeds::Reach {
-                    tor: c.tor_proxy.is_some(),
-                    tx_proxy_only: c.tx_proxy_only && !c.tor_only,
-                    allow_private: true,
-                },
-            )
-            .len()
+            Config::parse_from(args)
+                .seeds_from(&["192.0.2.1:28480"])
+                .len()
         };
         assert_eq!(
             seeds(&[
@@ -921,7 +987,7 @@ mod tests {
                 "--tor-proxy",
                 "127.0.0.1:9050"
             ]),
-            0
+            1
         );
         // A clearnet public RPC endpoint is refused (the node is not on clearnet).
         let c = Config::parse_from([
@@ -1236,6 +1302,24 @@ mod tests {
         ] {
             assert!(Config::try_parse_from(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The help of `--miner-pd` names the length `parse_pd` requires (a wide digest).
+    #[test]
+    fn miner_pd_help_names_the_pd_length() {
+        use clap::CommandFactory as _;
+        let cmd = Config::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "miner_pd")
+            .expect("--miner-pd");
+        let help = arg
+            .get_long_help()
+            .or(arg.get_help())
+            .expect("help")
+            .to_string();
+        let want = format!("hex, {} bytes", kd_core::field::WIDE_BYTES);
+        assert!(help.contains(&want), "{help}");
     }
 
     /// `kradod --version`: the version and the commit it was built from.

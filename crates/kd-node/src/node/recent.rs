@@ -31,9 +31,9 @@ pub struct RecentTx {
     /// Its witness (verified when the block was connected).
     pub witness: Witness,
     /// Transaction id.
-    pub txid: [u8; 32],
+    pub txid: [u8; kd_core::field::ID_BYTES],
     /// Witness-transaction id.
-    pub wtxid: [u8; 32],
+    pub wtxid: [u8; kd_core::field::ID_BYTES],
     /// The statement its proof was verified against when the block was connected (`None` if
     /// unknown): a transaction returned by a reorganisation with the same statement is not
     /// verified again (audit L4).
@@ -96,7 +96,11 @@ impl RecentTxs {
 
     /// Whether a kept transaction with witness-transaction id `wtxid` was verified against
     /// `statement`.
-    pub fn verified(&self, wtxid: &[u8; 32], statement: &TxStatement) -> bool {
+    pub fn verified(
+        &self,
+        wtxid: &[u8; kd_core::field::ID_BYTES],
+        statement: &TxStatement,
+    ) -> bool {
         self.iter()
             .any(|r| r.wtxid == *wtxid && r.statement.as_ref() == Some(statement))
     }

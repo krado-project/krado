@@ -73,10 +73,16 @@ MAX_ROOTS_PAGE = 65536
 MAX_CHUNK_LEAVES = 65536
 MAX_CHAIN_PROOFS = 1
 MAX_STATE_FIELDS = 2000
-SIGMA_ELEMS = 40                 # 05 §5.3 (D132; 54 with the former registry fields of D105)
-SIGMA_LEN = 4 * SIGMA_ELEMS      # 160 bytes
-SIGMA_LIMBS = list(range(10, 14)) + list(range(24, 28))
-MAX_EPOCH_PROOF_OBJECT = ch.MAX_EPOCH_PROOF_OBJECT   # 2 004 082 B (06 §6.7, D83, D126, D145)
+# 05 §5.3 (D132, D344, D369): note_root (13) | note_count (4) | nf_root (13) | nf_count (4) | cbq_root (13)
+SIGMA_ELEMS = 47
+SIGMA_LEN = 4 * SIGMA_ELEMS      # 188 bytes
+SIGMA_LIMBS = list(range(13, 17)) + list(range(30, 34))
+ID_LEN = 48                      # txid, wtxid, block_id, epoch_proof_id: SHA3-384 (D340)
+FP_LEN = 32                      # RPC key fingerprint (06 §6.11, non-consensus, unchanged)
+WIDE_BYTES = 52                  # wide digest (D337, D369)
+DIGEST_BYTES = 36                # digest (D337)
+PROOF_DIGEST_BYTES = 52          # proof digest, 13 elements (D370)
+MAX_EPOCH_PROOF_OBJECT = ch.MAX_EPOCH_PROOF_OBJECT   # 2 005 606 B (06 §6.7, D83, D126, D145, D344)
 
 ADDR_IPV4, ADDR_IPV6, ADDR_ONION = 4, 6, 0x10
 # Kind 0x11 was the I2P destination, removed by D139: reserved, an invalid encoding.
@@ -103,8 +109,8 @@ def network_id(name, genesis_id):
     if name not in ("mainnet", "testnet", "devnet"):
         raise ValueError("unknown network %r" % (name,))
     genesis_id = bytes(genesis_id)
-    if len(genesis_id) != 32:
-        raise ValueError("genesis id must be 32 bytes")
+    if len(genesis_id) != ID_LEN:
+        raise ValueError("genesis id must be %d bytes" % ID_LEN)
     return kdf("network", [name.encode("ascii"), genesis_id], 32)
 
 
@@ -249,8 +255,8 @@ def _u64(x):
 
 def _id(s):
     b = ub(s)
-    if len(b) != 32:
-        raise ValueError("id must be 32 bytes")
+    if len(b) != ID_LEN:
+        raise ValueError("id must be %d bytes" % ID_LEN)
     return b
 
 
@@ -295,7 +301,7 @@ def _d_peers(r):
 def _d_rpc_endpoint(r):
     # D162: the endpoint and the 32-byte fingerprint of the RPC key serving it (06 §6.11)
     a = read_addr(r)
-    return {"addr": a, "fp": hx(r.take(32))}
+    return {"addr": a, "fp": hx(r.take(FP_LEN))}
 
 
 def _d_public_nodes(r):
@@ -303,7 +309,7 @@ def _d_public_nodes(r):
     out = []
     for _ in range(n):
         a = read_addr(r)
-        fp = hx(r.take(32))
+        fp = hx(r.take(FP_LEN))
         age = r.u8()
         if age > MAX_PUBLIC_NODE_AGE:
             raise DecodeError("public node age %d > %d" % (age, MAX_PUBLIC_NODE_AGE))
@@ -313,8 +319,8 @@ def _d_public_nodes(r):
 
 def _d_get_headers(r):
     n = _count(r, MAX_LOCATOR, "GetHeaders locator")
-    loc = [hx(r.take(32)) for _ in range(n)]
-    return {"locator": loc, "stop": hx(r.take(32))}
+    loc = [hx(r.take(ID_LEN)) for _ in range(n)]
+    return {"locator": loc, "stop": hx(r.take(ID_LEN))}
 
 
 def _d_headers(r):
@@ -324,7 +330,7 @@ def _d_headers(r):
 
 def _d_get_block_data(r):
     n = _count(r, MAX_GET_BLOCK_DATA, "GetBlockData")
-    return {"ids": [hx(r.take(32)) for _ in range(n)]}
+    return {"ids": [hx(r.take(ID_LEN)) for _ in range(n)]}
 
 
 def _d_block_not_found(r):
@@ -332,7 +338,7 @@ def _d_block_not_found(r):
     n = _count(r, MAX_BLOCK_NOT_FOUND, "BlockNotFound")
     if n == 0:
         raise DecodeError("BlockNotFound without ids")
-    return {"ids": [hx(r.take(32)) for _ in range(n)]}
+    return {"ids": [hx(r.take(ID_LEN)) for _ in range(n)]}
 
 
 def _d_block_data(r):
@@ -342,7 +348,7 @@ def _d_block_data(r):
 
 
 def _d_get_witness(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     start = r.varint()
     if start >= MAX_TXS:
         raise DecodeError("GetWitness start >= MAX_TXS")
@@ -350,7 +356,7 @@ def _d_get_witness(r):
 
 
 def _d_witness(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     start = r.varint()
     n = r.varint()
     if start + n > MAX_TXS:
@@ -374,7 +380,7 @@ def _d_compact_block(r):
 
 
 def _d_get_block_txs(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     n = _count(r, MAX_BLOCK_TXS, "GetBlockTxs")
     idx = []
     for _ in range(n):
@@ -388,7 +394,7 @@ def _d_get_block_txs(r):
 
 
 def _d_block_txs(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     n = _count(r, MAX_BLOCK_TXS, "BlockTxs")
     return {"block_id": hx(bid), "txs": [_tx_witness(r) for _ in range(n)]}
 
@@ -397,15 +403,15 @@ def _d_inv_tx(r):
     n = _count(r, MAX_INV_TX, "InvTx")
     items = []
     for _ in range(n):
-        t = r.take(32)
-        w = r.take(32)
+        t = r.take(ID_LEN)
+        w = r.take(ID_LEN)
         items.append({"txid": hx(t), "wtxid": hx(w)})
     return {"items": items}
 
 
 def _d_get_tx(r):
     n = _count(r, MAX_INV_TX, "GetTx")
-    return {"wtxids": [hx(r.take(32)) for _ in range(n)]}
+    return {"wtxids": [hx(r.take(ID_LEN)) for _ in range(n)]}
 
 
 def _d_epoch_items(r):
@@ -413,7 +419,7 @@ def _d_epoch_items(r):
     items = []
     for _ in range(n):
         e = r.varint()
-        items.append({"epoch": e, "id": hx(r.take(32))})
+        items.append({"epoch": e, "id": hx(r.take(ID_LEN))})
     return {"items": items}
 
 
@@ -431,11 +437,11 @@ def _chunk_index(r, what):
 
 
 def check_sigma(b):
-    """05 §5.3 (D132): 40 canonical 4-byte elements (160 B); the 8 limbs of note_count and
-    nf_count < 2^16."""
+    """05 §5.3 (D132, D344): 47 canonical 4-byte elements (188 B); the 8 limbs of note_count
+    and nf_count < 2^16."""
     b = bytes(b)
     if len(b) != SIGMA_LEN or not ch.is_canonical_digest(b):
-        raise DecodeError("sigma not 40 canonical elements")
+        raise DecodeError("sigma not %d canonical elements" % SIGMA_ELEMS)
     el = [int.from_bytes(b[4 * i:4 * i + 4], "little") for i in range(SIGMA_ELEMS)]
     for i in SIGMA_LIMBS:
         if el[i] >= 1 << 16:
@@ -449,8 +455,8 @@ def sigma_fields(b):
     b = bytes(b)
     el = [int.from_bytes(b[4 * i:4 * i + 4], "little") for i in range(SIGMA_ELEMS)]
     limbs = lambda xs: sum(x << (16 * k) for k, x in enumerate(xs))  # noqa: E731
-    return {"note_root": hx(b[0:40]), "note_count": limbs(el[10:14]), "nf_root": hx(b[56:96]),
-            "nf_count": limbs(el[24:28]), "cbq_root": hx(b[112:160])}
+    return {"note_root": hx(b[0:52]), "note_count": limbs(el[13:17]), "nf_root": hx(b[68:120]),
+            "nf_count": limbs(el[30:34]), "cbq_root": hx(b[136:188])}
 
 
 def _d_get_manifest(r):
@@ -460,7 +466,7 @@ def _d_get_manifest(r):
 
 def _d_manifest(r):
     epoch = r.varint()
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     start = _chunk_index(r, "start")
     n_chunks = r.varint()
     if n_chunks > MAX_N_CHUNKS:
@@ -468,7 +474,7 @@ def _d_manifest(r):
     f = {"epoch": epoch, "block_id": hx(bid), "start": start, "n_chunks": n_chunks,
          "state": None, "chunk_roots": []}
     if n_chunks == 0:
-        if bid != bytes(32):
+        if bid != bytes(ID_LEN):
             raise DecodeError("unavailable manifest must have block_id = 0")
         return f
     if start == 0:
@@ -476,17 +482,17 @@ def _d_manifest(r):
         n_f = r.u8()
         if n_f > MAX_FRONTIER:
             raise DecodeError("n_f > 32")
-        frontier = [hx(r.digest(40)) for _ in range(n_f)]
-        stale = [hx(r.digest(48)) for _ in range(N_STALE)]
+        frontier = [hx(r.digest(WIDE_BYTES)) for _ in range(n_f)]
+        stale = [hx(r.digest(PROOF_DIGEST_BYTES)) for _ in range(N_STALE)]
         queue = []
         for _ in range(N_QUEUE_LISTS):
             n = _count(r, MAX_QUEUE_LIST, "queue list")
-            queue.append([hx(r.digest(40)) for _ in range(n)])
+            queue.append([hx(r.digest(WIDE_BYTES)) for _ in range(n)])
         f["state"] = {"sigma": sigma, "frontier": frontier, "stale": stale, "queue": queue}
     n = _count(r, MAX_ROOTS_PAGE, "chunk roots")
     if start + n > n_chunks:
         raise DecodeError("start + n > n_chunks")
-    f["chunk_roots"] = [hx(r.digest(40)) for _ in range(n)]
+    f["chunk_roots"] = [hx(r.digest(WIDE_BYTES)) for _ in range(n)]
     return f
 
 
@@ -501,8 +507,8 @@ def _d_chunk(r):
     n = _count(r, MAX_CHUNK_LEAVES, "chunk leaves")
     leaves = []
     for _ in range(n):
-        v = r.digest(32)
-        u = r.digest(32)
+        v = r.digest(DIGEST_BYTES)
+        u = r.digest(DIGEST_BYTES)
         leaves.append({"value": hx(v), "next": hx(u)})
     return {"epoch": e, "index": i, "leaves": leaves}
 
@@ -526,12 +532,12 @@ def _d_chain_proof(r):
 
 
 def _d_get_state_fields(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     return {"block_id": hx(bid), "n": _count(r, MAX_STATE_FIELDS, "GetStateFields")}
 
 
 def _d_state_fields(r):
-    bid = r.take(32)
+    bid = r.take(ID_LEN)
     n = _count(r, MAX_STATE_FIELDS, "StateFields")
     return {"block_id": hx(bid), "sigmas": [check_sigma(r.take(SIGMA_LEN)) for _ in range(n)]}
 
@@ -569,11 +575,11 @@ def encode_message(name, f):
         for a in f["addrs"]:
             out += encode_addr(a)
     elif t == RPC_ENDPOINT:
-        out += encode_addr(f["addr"]) + _id(f["fp"])
+        out += encode_addr(f["addr"]) + _fixed_hex(f["fp"], FP_LEN)
     elif t == PUBLIC_NODES:
         out += varint_encode(len(f["nodes"]))
         for x in f["nodes"]:
-            out += encode_addr(x["addr"]) + _id(x["fp"]) + bytes([int(x["age"])])
+            out += encode_addr(x["addr"]) + _fixed_hex(x["fp"], FP_LEN) + bytes([int(x["age"])])
     elif t == GET_HEADERS:
         out += varint_encode(len(f["locator"]))
         for x in f["locator"]:
@@ -676,14 +682,15 @@ def max_payload(name):
         wit = 1 + ch.MAX_WITNESS_PROOFS * (1 + _vl(ch.MAX_PROOF_BYTES) + ch.MAX_PROOF_BYTES)
         return 1 + ch.MAX_TX_LEN + wit
     if name == "RpcEndpoint":
-        return 1 + 2 + 255 + 32
+        return 1 + 2 + 255 + FP_LEN
     if name == "PublicNodes":
-        return 1 + _vl(MAX_PUBLIC_NODES) + MAX_PUBLIC_NODES * (2 + 255 + 32 + 1)
+        return 1 + _vl(MAX_PUBLIC_NODES) + MAX_PUBLIC_NODES * (2 + 255 + FP_LEN + 1)
     if name == "StateFields":
-        return 1 + 32 + _vl(MAX_STATE_FIELDS) + MAX_STATE_FIELDS * SIGMA_LEN
+        return 1 + ID_LEN + _vl(MAX_STATE_FIELDS) + MAX_STATE_FIELDS * SIGMA_LEN
     if name == "SnapshotManifest":
         # the largest page is a first page (start = 0) with the state part (D85)
-        return (1 + U64_VARINT + 32 + _vl(0) + _vl(MAX_N_CHUNKS) + SIGMA_LEN + 1
-                + MAX_FRONTIER * 40 + N_STALE * 48 + N_QUEUE_LISTS * (_vl(MAX_QUEUE_LIST) + MAX_QUEUE_LIST * 40)
-                + _vl(MAX_ROOTS_PAGE) + MAX_ROOTS_PAGE * 40)
+        return (1 + U64_VARINT + ID_LEN + _vl(0) + _vl(MAX_N_CHUNKS) + SIGMA_LEN + 1
+                + MAX_FRONTIER * WIDE_BYTES + N_STALE * PROOF_DIGEST_BYTES
+                + N_QUEUE_LISTS * (_vl(MAX_QUEUE_LIST) + MAX_QUEUE_LIST * WIDE_BYTES)
+                + _vl(MAX_ROOTS_PAGE) + MAX_ROOTS_PAGE * WIDE_BYTES)
     raise KeyError(name)

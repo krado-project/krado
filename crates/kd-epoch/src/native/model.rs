@@ -136,13 +136,15 @@ pub(crate) struct Computed {
     pub fees: u128,
     pub cb_total: u128,
     pub w_prime: u64,
-    pub state_root: [u8; 48],
+    pub state_root: [u8; kd_core::field::PROOF_DIGEST_BYTES],
 }
 
-/// `|Tx::encode()|` of a transaction kind: `3 + 32·n_in + 112 + 1120·(fc_0 + fc_1)` (03 §3.5).
+/// `|Tx::encode()|` of a transaction kind: `3 + 36·n_in + 136 + KEM_CT_BYTES·(fc_0 + fc_1)`
+/// (03 §3.5; 36-byte nullifiers, D337; 68-byte plain outputs with 52-byte `cm`, D369).
 pub fn tx_len(n_in: usize, first_contact: [bool; 2]) -> u64 {
     let fc = u64::from(first_contact[0]) + u64::from(first_contact[1]);
-    3 + 32 * n_in as u64 + 112 + 1120 * fc
+    // The plain encoding (kd-core `Tx::encode`) plus one ciphertext per first-contact output.
+    crate::gadgets::items::plain_tx_len(n_in) + kd_core::types::KEM_CT_BYTES as u64 * fc
 }
 
 /// `nominal_weight(kind)` (05 §5.8, `kd_consensus::weight::nominal_weight`) with the consensus
@@ -454,7 +456,10 @@ impl<'a> Model<'a> {
         }
         let mut cbq = vec![ZERO; 2 * CBQ_SLOTS];
         for (s, slot) in cbq[CBQ_SLOTS..].iter_mut().enumerate() {
-            let q = st.queue.slot(s).unwrap_or([0; 48]);
+            let q = st
+                .queue
+                .slot(s)
+                .unwrap_or([0; kd_core::field::PROOF_DIGEST_BYTES]);
             *slot = elements_n(&q)
                 .ok_or_else(|| invalid(start_h, "start queue slot is not canonical"))?;
         }
@@ -626,7 +631,7 @@ impl<'a> Model<'a> {
         }
         let in_block = self.blk.as_ref().is_some_and(|b| b.spent.contains(v));
         self.ensure(false, Check::Nullifier, || {
-            if *v == [0; 32] {
+            if *v == [0; kd_core::field::DIGEST_BYTES] {
                 "zero nullifier".into()
             } else if in_block {
                 format!("duplicate nullifier within the block: {}", hex32(v))
@@ -837,7 +842,7 @@ impl<'a> Model<'a> {
         if !emit {
             return Ok(None);
         }
-        let proof = kd_circuit::codec::decode(&t.proof)
+        let proof = kd_circuit::codec::decode_as::<crate::leaf::TxProof>(&t.proof)
             .map_err(|e| invalid(h, format!("transaction proof does not decode: {e}")))?;
         Ok(Some(Box::new(TxW {
             proof: Arc::new(proof),
@@ -972,12 +977,12 @@ impl<'a> Model<'a> {
             let w = self
                 .params
                 .perm_mult
-                .checked_mul(32 + varint_len(v) as u64)
+                .checked_mul(kd_core::field::WIDE_BYTES as u64 + varint_len(v) as u64)
                 .and_then(|w| a.weight.checked_add(w))
                 .ok_or_else(|| invalid(h, "weight_acc ≥ 2^64"))?;
             a.weight = w;
         }
-        let pdf = dig8_of(h, &pd, "coinbase pd")?;
+        let pdf = wide_of(h, &pd, "coinbase pd")?;
         let k32 = u32::try_from(k).map_err(|_| invalid(h, "output index"))?;
         let cm = self.c.coinbase_cm(&pd, v, h, k32);
         let mut x = a.q_new.to_vec();

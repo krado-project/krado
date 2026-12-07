@@ -45,12 +45,14 @@ p3-commit e42c4f9a1d5cb79a948cfd991982bd2ae7d2c7378cc003750b981cafd050c342
 p3-fri 5375c6915178b6651823e9cd44dbea947a5c1029fd13d83c9904b54056d1a560
 p3-uni-stark d6649beb0478effe1007bd6070157a176bfc20b3b9419dcf9b15cd9e73382713
 p3-poseidon1-air 3b36f16f53deaf5b8d60a4fbbaf470d02b6d9c1c7e17f2c9002e72034ea70953
+p3-monty-31 aa494ffaf526118fe49f975babd5b5d9a7fff7d012a2d9e2b2511572a845a450
+p3-koala-bear 2d298600089b470d3236e48386776f0bc2391087a00c46be25db2598285588a6
 EOF
 for p in patches/plonky3/*.patch; do
   patch -s -p1 -d "$TMP/plonky3" < "$p"
   echo "applied $p"
 done
-for crate in p3-commit p3-fri p3-uni-stark p3-poseidon1-air; do
+for crate in p3-commit p3-fri p3-uni-stark p3-poseidon1-air p3-monty-31 p3-koala-bear; do
   diff -r --exclude=target "$TMP/plonky3/$crate" "plonky3/$crate"
 done
 echo "vendor/plonky3 = crates.io Plonky3 $P3_VERSION + patches/plonky3/: identical"

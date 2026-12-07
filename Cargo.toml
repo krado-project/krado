@@ -78,13 +78,17 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio
 base64 = "=0.22.1"
 
 # The vendored, patched Plonky3 0.9.0-rc.2 crates (`vendor/plonky3`, `vendor/README.md`): the
-# single-commitment layout of the zero-knowledge randomizer (D44, D49). Every `p3-*` dependent,
-# the vendored Plonky3-recursion included, resolves to these copies.
+# single-commitment layout of the zero-knowledge randomizer (D44, D49), the dense Poseidon1 MDS
+# (D191), and the degree-16 binomial extension of KoalaBear for the experimental Q128 proof
+# profile (`p3-monty-31`, `p3-koala-bear`, patch 0010; adds code only, V1 is unchanged). Every
+# `p3-*` dependent, the vendored Plonky3-recursion included, resolves to these copies.
 [patch.crates-io]
 p3-commit = { path = "vendor/plonky3/p3-commit" }
 p3-fri = { path = "vendor/plonky3/p3-fri" }
 p3-uni-stark = { path = "vendor/plonky3/p3-uni-stark" }
 p3-poseidon1-air = { path = "vendor/plonky3/p3-poseidon1-air" }
+p3-monty-31 = { path = "vendor/plonky3/p3-monty-31" }
+p3-koala-bear = { path = "vendor/plonky3/p3-koala-bear" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

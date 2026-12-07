@@ -37,20 +37,20 @@ fn elems_to_bytes<const N: usize>(e: &[u32]) -> [u8; N] {
     out
 }
 
-fn digest() -> impl Strategy<Value = [u8; 32]> {
-    proptest::array::uniform8(0..P).prop_map(|a| elems_to_bytes(&a))
+fn digest() -> impl Strategy<Value = [u8; 36]> {
+    proptest::array::uniform9(0..P).prop_map(|a| elems_to_bytes(&a))
 }
 
-fn wide() -> impl Strategy<Value = [u8; 40]> {
-    proptest::array::uniform10(0..P).prop_map(|a| elems_to_bytes(&a))
+fn wide() -> impl Strategy<Value = [u8; 52]> {
+    proptest::array::uniform13(0..P).prop_map(|a| elems_to_bytes(&a))
 }
 
-fn id() -> impl Strategy<Value = [u8; 32]> {
-    any::<[u8; 32]>()
+fn id() -> impl Strategy<Value = [u8; 48]> {
+    any::<[u8; 48]>()
 }
 
-fn proof_digest() -> impl Strategy<Value = [u8; 48]> {
-    proptest::array::uniform12(0..P).prop_map(|a| elems_to_bytes(&a))
+fn proof_digest() -> impl Strategy<Value = [u8; 52]> {
+    proptest::array::uniform13(0..P).prop_map(|a| elems_to_bytes(&a))
 }
 
 fn header() -> impl Strategy<Value = Header> {
@@ -138,7 +138,7 @@ fn coinbase() -> impl Strategy<Value = Coinbase> {
     (
         any::<u64>(),
         proptest::collection::vec(
-            (digest(), any::<u64>()).prop_map(|(pd, value)| CoinbaseOutput { pd, value }),
+            (wide(), any::<u64>()).prop_map(|(pd, value)| CoinbaseOutput { pd, value }),
             0..4,
         ),
         proptest::collection::vec(any::<u8>(), 0..=MAX_EXTRA_NONCE),
@@ -164,7 +164,7 @@ fn epoch_proof() -> impl Strategy<Value = EpochProof> {
         proof(),
     )
         .prop_flat_map(|(epoch, n_leaves, proof)| {
-            proptest::collection::vec(digest(), payee_count(n_leaves)).prop_map(move |payees| {
+            proptest::collection::vec(wide(), payee_count(n_leaves)).prop_map(move |payees| {
                 EpochProof {
                     epoch,
                     n_leaves,
@@ -266,9 +266,9 @@ fn snapshot_manifest() -> impl Strategy<Value = SnapshotManifest> {
                 // The state part travels exactly on the first page.
                 state: if start == 0 {
                     Some(Box::new(state.unwrap_or_else(|| SnapshotState {
-                        sigma: Sigma::from_bytes([0; 160]).unwrap(),
+                        sigma: Sigma::from_bytes([0; 188]).unwrap(),
                         frontier: vec![],
-                        stale: [[0; 48]; QUEUE_STALE],
+                        stale: [[0; 52]; QUEUE_STALE],
                         queue: std::array::from_fn(|_| vec![]),
                     })))
                 } else {
@@ -300,12 +300,15 @@ fn message() -> impl Strategy<Value = Message> {
         any::<u64>().prop_map(Message::Pong).boxed(),
         Just(Message::GetPeers).boxed(),
         vec(peer_addr(), 0..20).prop_map(Message::Peers).boxed(),
-        (peer_addr(), id())
+        (peer_addr(), any::<[u8; 32]>())
             .prop_map(|(a, fp)| Message::RpcEndpoint(a, fp))
             .boxed(),
-        vec((peer_addr(), id(), 0..=MAX_PUBLIC_NODE_AGE), 0..20)
-            .prop_map(Message::PublicNodes)
-            .boxed(),
+        vec(
+            (peer_addr(), any::<[u8; 32]>(), 0..=MAX_PUBLIC_NODE_AGE),
+            0..20,
+        )
+        .prop_map(Message::PublicNodes)
+        .boxed(),
         (vec(id(), 0..=MAX_LOCATOR_IDS), id())
             .prop_map(|(locator, stop)| Message::GetHeaders { locator, stop })
             .boxed(),
@@ -467,11 +470,11 @@ fn sample_header() -> Header {
     Header {
         height: 5,
         timestamp: 1_800_000_000,
-        prev_id: [1; 32],
-        tx_root: [2; 32],
-        witness_root: [3; 32],
-        state_root: [4; 48],
-        epoch_root: [5; 32],
+        prev_id: [1; 48],
+        tx_root: [2; 48],
+        witness_root: [3; 48],
+        state_root: [4; 52],
+        epoch_root: [5; 48],
         weight: 4_000,
         fees: 7,
         generated: 1 << 50,
@@ -486,16 +489,16 @@ fn sample_tx() -> TxWithWitness {
             shape: Shape::TwoToTwo,
             fee_tier: 1,
             anchor: 9,
-            nullifiers: vec![[7; 32], [8; 32]],
+            nullifiers: vec![[7; 36], [8; 36]],
             outputs: [
                 Output {
-                    cm: [9; 40],
+                    cm: [9; 52],
                     tag: [1; 8],
                     enc_v: [2; 8],
                     kem_ct: None,
                 },
                 Output {
-                    cm: [10; 40],
+                    cm: [10; 52],
                     tag: [3; 8],
                     enc_v: [4; 8],
                     kem_ct: None,
@@ -515,7 +518,7 @@ fn sample_coinbase() -> Coinbase {
     Coinbase {
         height: 5,
         outputs: vec![CoinbaseOutput {
-            pd: [11; 32],
+            pd: [11; 52],
             value: 1000,
         }],
         claims: vec![2],
@@ -527,7 +530,7 @@ fn sample_epoch_proof() -> EpochProof {
     EpochProof {
         epoch: 2,
         n_leaves: 1,
-        payees: vec![[12; 32]; payee_count(1)],
+        payees: vec![[12; 52]; payee_count(1)],
         proof: Proof {
             system_id: 2,
             bytes: vec![1, 2, 3],
@@ -573,7 +576,7 @@ fn trailing_bytes_rejected() {
             },
         })),
         Message::GetBlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             indexes: vec![1, 5],
         },
     ];
@@ -614,40 +617,40 @@ fn over_bound_counts_rejected() {
         Message::Peers(vec![ipv4.clone(); MAX_PEERS + 1]),
         Message::PublicNodes(vec![(ipv4.clone(), [0; 32], 0); MAX_PUBLIC_NODES + 1]),
         Message::GetHeaders {
-            locator: vec![[0; 32]; MAX_LOCATOR_IDS + 1],
-            stop: [0; 32],
+            locator: vec![[0; 48]; MAX_LOCATOR_IDS + 1],
+            stop: [0; 48],
         },
         Message::Headers(vec![sample_header(); MAX_HEADERS + 1]),
-        Message::GetBlockData(vec![[0; 32]; MAX_BLOCK_DATA_IDS + 1]),
-        Message::BlockNotFound(vec![[0; 32]; MAX_BLOCK_DATA_IDS + 1]),
+        Message::GetBlockData(vec![[0; 48]; MAX_BLOCK_DATA_IDS + 1]),
+        Message::BlockNotFound(vec![[0; 48]; MAX_BLOCK_DATA_IDS + 1]),
         Message::InvTx(vec![
             TxInv {
-                txid: [0; 32],
-                wtxid: [0; 32]
+                txid: [0; 48],
+                wtxid: [0; 48]
             };
             MAX_INV_TX + 1
         ]),
-        Message::GetTx(vec![[0; 32]; MAX_GET_TX + 1]),
+        Message::GetTx(vec![[0; 48]; MAX_GET_TX + 1]),
         Message::InvEpochProof(vec![
             EpochProofInv {
                 epoch: 0,
-                id: [0; 32]
+                id: [0; 48]
             };
             MAX_INV_EPOCH_PROOFS + 1
         ]),
         Message::GetEpochProof(vec![
             EpochProofInv {
                 epoch: 0,
-                id: [0; 32]
+                id: [0; 48]
             };
             MAX_INV_EPOCH_PROOFS + 1
         ]),
         Message::GetBlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             indexes: (0..=u32::try_from(MAX_BLOCK_TXS).unwrap()).collect(),
         },
         Message::BlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             txs: vec![sample_tx(); MAX_BLOCK_TXS + 1],
         },
         Message::CompactBlock(Box::new(CompactBlock {
@@ -658,16 +661,16 @@ fn over_bound_counts_rejected() {
             short_ids: vec![],
         })),
         Message::GetWitness {
-            block_id: [0; 32],
+            block_id: [0; 48],
             start: u32::try_from(MAX_TXS_PER_BLOCK).unwrap(),
         },
         Message::Witness {
-            block_id: [0; 32],
+            block_id: [0; 48],
             start: u32::try_from(MAX_TXS_PER_BLOCK).unwrap(),
             witnesses: vec![],
         },
         Message::GetBlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             indexes: vec![u32::try_from(MAX_TXS_PER_BLOCK).unwrap()],
         },
     ];
@@ -678,14 +681,14 @@ fn over_bound_counts_rejected() {
 
     // At the bound itself the same lists are accepted.
     let at = Message::GetHeaders {
-        locator: vec![[0; 32]; MAX_LOCATOR_IDS],
-        stop: [0; 32],
+        locator: vec![[0; 48]; MAX_LOCATOR_IDS],
+        stop: [0; 48],
     };
     assert_eq!(Message::decode(&at.encode()).as_ref(), Ok(&at));
 
     // Witness: start + count must stay within a block.
     let mut b = vec![MessageType::Witness.as_u8()];
-    b.extend_from_slice(&[0; 32]);
+    b.extend_from_slice(&[0; 48]);
     b.extend_from_slice(&[0x01]); // start = 1
     b.extend_from_slice(&[0xC0, 0x84, 0x3D]); // count = 1_000_000
     assert!(matches!(body_err(&b), WireError::TooLarge { .. }));
@@ -713,14 +716,14 @@ fn over_bound_counts_rejected() {
 fn block_tx_indexes_strictly_increasing() {
     for bad in [vec![3u32, 3], vec![5, 4], vec![0, 2, 1]] {
         let m = Message::GetBlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             indexes: bad,
         };
         assert!(matches!(body_err(&m.encode()), WireError::Invalid(_)));
     }
     // Non-canonical varint index.
     let mut b = vec![MessageType::GetBlockTxs.as_u8()];
-    b.extend_from_slice(&[0; 32]);
+    b.extend_from_slice(&[0; 48]);
     b.extend_from_slice(&[1, 0x80, 0x00]);
     assert_eq!(body_err(&b), WireError::Varint);
 }
@@ -728,23 +731,23 @@ fn block_tx_indexes_strictly_increasing() {
 #[test]
 fn non_canonical_embedded_values_rejected() {
     let p = P.to_le_bytes();
-    let mut bad_digest = [0u8; 32];
+    let mut bad_digest = [0u8; 36];
     bad_digest[..4].copy_from_slice(&p);
-    let mut bad_wide = [0u8; 40];
-    bad_wide[36..].copy_from_slice(&p);
+    let mut bad_wide = [0u8; 52];
+    bad_wide[48..].copy_from_slice(&p);
 
     let mut h = sample_header();
-    let mut bad_pdg = [0u8; 48];
-    bad_pdg[44..].copy_from_slice(&p);
+    let mut bad_pdg = [0u8; 52];
+    bad_pdg[48..].copy_from_slice(&p);
     h.state_root = bad_pdg;
     let mut t = sample_tx();
     t.tx.nullifiers[1] = bad_digest;
     let mut t_cm = sample_tx();
     t_cm.tx.outputs[1].cm = bad_wide;
     let mut cb = sample_coinbase();
-    cb.outputs[0].pd = bad_digest;
+    cb.outputs[0].pd = bad_wide;
     let mut ep = sample_epoch_proof();
-    ep.payees[0] = bad_digest;
+    ep.payees[0] = bad_wide;
 
     let compact = |header: Header, coinbase: Coinbase, eps: Vec<EpochProof>| {
         Message::CompactBlock(Box::new(CompactBlock {
@@ -767,7 +770,7 @@ fn non_canonical_embedded_values_rejected() {
         Message::Tx(Box::new(t.clone())),
         Message::StemTx(Box::new(t_cm.clone())),
         Message::BlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             txs: vec![sample_tx(), t.clone()],
         },
         Message::EpochProof(ep.clone()),
@@ -840,17 +843,17 @@ fn peer_address_rules() {
 
 #[test]
 fn short_id_vectors() {
-    // Independently computed with Python hashlib.sha3_256.
-    let mut wtxid = [0u8; 32];
+    // Independently computed with Python hashlib.sha3_384 (D340: a 6-byte prefix).
+    let mut wtxid = [0u8; 48];
     for (i, b) in wtxid.iter_mut().enumerate() {
         *b = u8::try_from(i).unwrap();
     }
     assert_eq!(
         short_id(0x0123_4567_89ab_cdef, &wtxid),
-        [0x65, 0xba, 0x37, 0x99, 0x69, 0x76]
+        [0xb7, 0xb3, 0x7d, 0xd4, 0x65, 0xcb]
     );
-    assert_eq!(short_id(0, &[0; 32]), [0xb9, 0x84, 0xb1, 0x10, 0x3c, 0x10]);
-    assert_ne!(short_id(1, &[0; 32]), short_id(0, &[0; 32]));
+    assert_eq!(short_id(0, &[0; 48]), [0x98, 0xf5, 0xaf, 0x2e, 0xc6, 0xaa]);
+    assert_ne!(short_id(1, &[0; 48]), short_id(0, &[0; 48]));
 }
 
 #[test]
@@ -866,12 +869,12 @@ fn wire_format_examples() {
         assert!(Message::decode(&[t, 0]).is_err());
     }
     let gw = Message::GetWitness {
-        block_id: [0xEE; 32],
+        block_id: [0xEE; 48],
         start: 300,
     }
     .encode();
     assert_eq!(gw[0], 0x14);
-    assert_eq!(&gw[33..], &[0xAC, 0x02]);
+    assert_eq!(&gw[49..], &[0xAC, 0x02]);
 }
 
 // ---------------------------------------------------------------------------
@@ -895,16 +898,16 @@ fn max_tx() -> Tx {
         shape: Shape::EightToTwo,
         fee_tier: 3,
         anchor: 255,
-        nullifiers: vec![[0; 32]; 8],
+        nullifiers: vec![[0; 36]; 8],
         outputs: [
             Output {
-                cm: [0; 40],
+                cm: [0; 52],
                 tag: [0; 8],
                 enc_v: [0; 8],
                 kem_ct: Some(Box::new([0; KEM_CT_BYTES])),
             },
             Output {
-                cm: [0; 40],
+                cm: [0; 52],
                 tag: [0; 8],
                 enc_v: [0; 8],
                 kem_ct: Some(Box::new([0; KEM_CT_BYTES])),
@@ -931,7 +934,7 @@ fn max_epoch_proof() -> EpochProof {
         n_leaves: MAX_LEAF_COUNT,
         payees: (0..payee_count(MAX_LEAF_COUNT))
             .map(|i| {
-                let mut pd = [0u8; 32];
+                let mut pd = [0u8; 52];
                 pd[..4].copy_from_slice(&u32::try_from(i).unwrap().to_le_bytes());
                 pd
             })
@@ -948,7 +951,7 @@ fn max_coinbase() -> Coinbase {
         height: u64::MAX,
         outputs: vec![
             CoinbaseOutput {
-                pd: [0; 32],
+                pd: [0; 52],
                 value: u64::MAX
             };
             usize::try_from(MAX_COINBASE_OUTPUTS).unwrap()
@@ -969,10 +972,10 @@ fn embedded_size_bounds_are_exact() {
     assert_eq!(max_coinbase().encode().len() as u64, MAX_COINBASE_LEN);
     assert_eq!(max_epoch_proof().encode().len() as u64, MAX_EPOCH_PROOF_LEN);
     assert_eq!(payee_count(MAX_LEAF_COUNT), MAX_EPOCH_PAYEES - 1);
-    assert_eq!(MAX_TX_LEN, 2611);
-    assert_eq!(MAX_HEADER_LEN, 263);
-    assert_eq!(MAX_COINBASE_LEN, 43_103);
-    assert_eq!(MAX_EPOCH_PROOF_LEN, 2_004_082);
+    assert_eq!(MAX_TX_LEN, 2667);
+    assert_eq!(MAX_HEADER_LEN, 331);
+    assert_eq!(MAX_COINBASE_LEN, 63_583);
+    assert_eq!(MAX_EPOCH_PROOF_LEN, 3_962_540);
 }
 
 /// The largest instance of every type that is not frame-bounded.
@@ -987,7 +990,7 @@ fn maximal(t: MessageType) -> Option<Message> {
     let epoch_inv = vec![
         EpochProofInv {
             epoch: u64::MAX,
-            id: [0; 32]
+            id: [0; 48]
         };
         MAX_INV_EPOCH_PROOFS
     ];
@@ -1006,24 +1009,24 @@ fn maximal(t: MessageType) -> Option<Message> {
             MAX_PUBLIC_NODES
         ]),
         MessageType::GetHeaders => Message::GetHeaders {
-            locator: vec![[0; 32]; MAX_LOCATOR_IDS],
-            stop: [0; 32],
+            locator: vec![[0; 48]; MAX_LOCATOR_IDS],
+            stop: [0; 48],
         },
         MessageType::Headers => Message::Headers(vec![max_header(); MAX_HEADERS]),
-        MessageType::GetBlockData => Message::GetBlockData(vec![[0; 32]; MAX_BLOCK_DATA_IDS]),
-        MessageType::BlockNotFound => Message::BlockNotFound(vec![[0; 32]; MAX_BLOCK_DATA_IDS]),
+        MessageType::GetBlockData => Message::GetBlockData(vec![[0; 48]; MAX_BLOCK_DATA_IDS]),
+        MessageType::BlockNotFound => Message::BlockNotFound(vec![[0; 48]; MAX_BLOCK_DATA_IDS]),
         MessageType::GetWitness => Message::GetWitness {
-            block_id: [0; 32],
+            block_id: [0; 48],
             start: u32::try_from(MAX_TXS_PER_BLOCK - 1).unwrap(),
         },
         MessageType::InvTx => Message::InvTx(vec![
             TxInv {
-                txid: [0; 32],
-                wtxid: [0; 32]
+                txid: [0; 48],
+                wtxid: [0; 48]
             };
             MAX_INV_TX
         ]),
-        MessageType::GetTx => Message::GetTx(vec![[0; 32]; MAX_GET_TX]),
+        MessageType::GetTx => Message::GetTx(vec![[0; 48]; MAX_GET_TX]),
         MessageType::Tx => Message::Tx(Box::new(TxWithWitness {
             tx: max_tx(),
             witness: max_witness(),
@@ -1036,7 +1039,7 @@ fn maximal(t: MessageType) -> Option<Message> {
         MessageType::GetEpochProof => Message::GetEpochProof(epoch_inv),
         MessageType::EpochProof => Message::EpochProof(max_epoch_proof()),
         MessageType::GetBlockTxs => Message::GetBlockTxs {
-            block_id: [0; 32],
+            block_id: [0; 48],
             indexes: (0..MAX_BLOCK_TXS).map(big_index).collect(),
         },
         MessageType::GetSnapshotManifest => Message::GetSnapshotManifest {
@@ -1047,16 +1050,16 @@ fn maximal(t: MessageType) -> Option<Message> {
             // The first page (start = 0) carries the state part and is the largest.
             Message::SnapshotManifest(Box::new(SnapshotManifest {
                 epoch: u64::MAX,
-                block_id: [0xff; 32],
+                block_id: [0xff; 48],
                 start: 0,
                 n_chunks: MAX_CHUNKS,
                 state: Some(Box::new(SnapshotState {
-                    sigma: Sigma::from_bytes([0; 160]).unwrap(),
-                    frontier: vec![[0; 40]; MAX_FRONTIER],
-                    stale: [[0; 48]; QUEUE_STALE],
-                    queue: std::array::from_fn(|_| vec![[0; 40]; MAX_QUEUE_LIST]),
+                    sigma: Sigma::from_bytes([0; 188]).unwrap(),
+                    frontier: vec![[0; 52]; MAX_FRONTIER],
+                    stale: [[0; 52]; QUEUE_STALE],
+                    queue: std::array::from_fn(|_| vec![[0; 52]; MAX_QUEUE_LIST]),
                 })),
-                chunk_roots: vec![[0; 40]; MAX_CHUNK_ROOTS_PER_PAGE],
+                chunk_roots: vec![[0; 52]; MAX_CHUNK_ROOTS_PER_PAGE],
             }))
         }
         MessageType::GetSnapshotChunk => Message::GetSnapshotChunk {
@@ -1068,8 +1071,8 @@ fn maximal(t: MessageType) -> Option<Message> {
             index: MAX_CHUNKS - 1,
             leaves: vec![
                 NfLeaf {
-                    value: [0; 32],
-                    next: [0; 32]
+                    value: [0; 36],
+                    next: [0; 36]
                 };
                 CHUNK_LEAVES
             ],
@@ -1080,14 +1083,14 @@ fn maximal(t: MessageType) -> Option<Message> {
             proof: Some(max_epoch_proof()),
         },
         MessageType::GetStateFields => Message::GetStateFields {
-            block_id: [0; 32],
+            block_id: [0; 48],
             n: u16::try_from(MAX_STATE_FIELDS).unwrap(),
         },
         MessageType::StateFields => Message::StateFields {
-            block_id: [0; 32],
-            sigmas: vec![Sigma::from_bytes([0; 160]).unwrap(); MAX_STATE_FIELDS],
+            block_id: [0; 48],
+            sigmas: vec![Sigma::from_bytes([0; 188]).unwrap(); MAX_STATE_FIELDS],
         },
-        // Since D126 (MAX_EPOCH_PROOF_BYTES = 2 000 000) a compact block with 16 maximal epoch
+        // Since D126 (MAX_EPOCH_PROOF_BYTES = 2 000 000; 3 955 917 since D395) a compact block with 16 maximal epoch
         // proofs exceeds a frame: see `compact_block_is_frame_bounded`.
         MessageType::BlockData
         | MessageType::CompactBlock
@@ -1137,16 +1140,17 @@ fn policy_limits_cover_maximal_messages() {
     // The snapshot-sync sizes of 06 §6.7 (D85).
     for (t, max) in [
         (MessageType::GetSnapshotManifest, 15),
-        (MessageType::SnapshotManifest, 5_080_844),
+        (MessageType::SnapshotManifest, 6_605_000),
         (MessageType::GetSnapshotChunk, 15),
-        (MessageType::SnapshotChunk, 4_194_322),
+        (MessageType::SnapshotChunk, 4_718_610),
         (MessageType::GetChainProof, 11),
-        (MessageType::ChainProof, 2_004_094),
-        (MessageType::EpochProof, 2_004_083),
-        (MessageType::GetStateFields, 35),
-        (MessageType::StateFields, 320_035),
-        (MessageType::Tx, 16_779_849),
-        (MessageType::StemTx, 16_779_849),
+        (MessageType::ChainProof, 3_962_552),
+        (MessageType::EpochProof, 3_962_541),
+        (MessageType::GetStateFields, 51),
+        (MessageType::StateFields, 376_051),
+        // A transaction plus 4 proofs of MAX_PROOF_BYTES = 1 MiB (D385; 16 779 905 with 4 MiB).
+        (MessageType::Tx, 4_196_989),
+        (MessageType::StemTx, 4_196_989),
     ] {
         assert_eq!(t.max_len(), max, "{t:?}");
     }
@@ -1161,13 +1165,13 @@ fn compact_block_is_frame_bounded() {
     // so `CompactBlock` is bounded by the frame limit alone ...
     assert_eq!(
         MessageType::CompactBlock.structural_max_len(),
-        1 + 263 + 43_103 + 1 + 16 * 2_004_082 + 8 + 3 + 6 * 1_000_000
+        1 + 331 + 63_583 + 1 + 16 * 3_962_540 + 8 + 3 + 6 * 1_000_000
     );
-    assert_eq!(MessageType::CompactBlock.structural_max_len(), 38_108_691);
+    assert_eq!(MessageType::CompactBlock.structural_max_len(), 69_464_567);
     assert!(MessageType::CompactBlock.is_frame_bounded());
     assert_eq!(MessageType::CompactBlock.max_len(), kd_p2p::MAX_FRAME_LEN);
     // ... while the compact block of a valid block (at most MAX_EPOCH_PROOFS_PER_BLOCK = 4
-    // epoch proofs) fits a frame: 14 059 706 B of body.
+    // epoch proofs) fits a frame: 21 914 086 B of body (D363, D395).
     let m = Message::CompactBlock(Box::new(CompactBlock {
         header: max_header(),
         coinbase: max_coinbase(),
@@ -1181,7 +1185,7 @@ fn compact_block_is_frame_bounded() {
             .collect(),
     }));
     let enc = m.encode();
-    assert_eq!(enc.len(), 1 + 14_059_706);
+    assert_eq!(enc.len(), 1 + 21_914_086);
     assert!(enc.len() as u64 <= u64::from(kd_p2p::MAX_FRAME_LEN));
     assert_eq!(Message::decode(&enc).as_ref(), Ok(&m));
 }
@@ -1236,11 +1240,11 @@ fn public_node_messages() {
 fn block_not_found_lists_at_least_one_id() {
     // 06 §6.7 (D116): `BlockNotFound` carries 1 … 128 block ids; an empty list is invalid.
     assert_eq!(MessageType::BlockNotFound.as_u8(), 0x19);
-    assert_eq!(MessageType::BlockNotFound.max_len(), 4_099);
+    assert_eq!(MessageType::BlockNotFound.max_len(), 6_147);
     assert!(Message::decode(&[0x19, 0x00]).is_err());
-    let m = Message::BlockNotFound(vec![[7; 32]]);
+    let m = Message::BlockNotFound(vec![[7; 48]]);
     let enc = m.encode();
-    assert_eq!(enc.len(), 34);
+    assert_eq!(enc.len(), 50);
     assert_eq!(&enc[..2], &[0x19, 0x01]);
     assert_eq!(Message::decode(&enc), Ok(m));
     assert!(!MessageType::BlockNotFound.is_data_request());

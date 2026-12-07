@@ -19,7 +19,7 @@ use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::state::{ChainState, EPOCH_SYSTEM_ID, genesis_block};
 use kd_core::types::{EpochProof, Proof, Tx, Witness, encode_witnesses};
 use kd_epoch::native::ChainTracker;
-use kd_epoch::statement::{Dig8, bytes_of, elements_n};
+use kd_epoch::statement::{PD, Pd, bytes_of, elements_n};
 use kd_epoch::{NoStore, ParamSet, Prover};
 use kd_fuzz::{Chain, MockVerifier, OfflineNode, PD_AGG, WALLET_PASSWORD};
 use kd_p2p::Message;
@@ -134,18 +134,6 @@ fn generate() {
         );
     }
 
-    // Honest authorization signatures of the fixture keys (`crypto_authsig`).
-    for (k, (_, sigs)) in kd_fuzz::AuthSigFixture::get().keys.iter().enumerate() {
-        for s in sigs {
-            put(
-                &root,
-                "crypto_authsig",
-                &format!("real_key{k}_h{}_q{}", s.h, s.q),
-                &s.to_bytes(),
-            );
-        }
-    }
-
     // Wallet header and wallet file.
     let params = kd_wallet::crypt::KdfParams::generate().expect("kdf params");
     let cipher = params.derive(WALLET_PASSWORD.as_bytes()).expect("derive");
@@ -219,7 +207,7 @@ fn real_epoch_proof() -> EpochProof {
         println!("keygen {} {:?}", g.id.name(), g.heights);
     })
     .expect("v1 key generation");
-    let pd: Dig8 = elements_n::<8>(&PD_AGG).expect("PD_AGG is canonical");
+    let pd: Pd = elements_n::<PD>(&PD_AGG).expect("PD_AGG is canonical");
     let out = prover
         .prove_epoch(&data, None, &pd, &mut NoStore, &mut |_| {})
         .expect("epoch 0 proves");
@@ -227,7 +215,7 @@ fn real_epoch_proof() -> EpochProof {
         .payees
         .iter()
         .map(|p| {
-            let mut b = [0u8; 32];
+            let mut b = [0u8; 52];
             b.copy_from_slice(&bytes_of(p));
             b
         })

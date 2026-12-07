@@ -4,16 +4,14 @@
 //! authors' reference instance for KoalaBear, D191) with its dense Cauchy matrix in the full
 //! rounds and the equivalent sparse form in the partial rounds.
 //!
-//! A quintic proof is verified with a D=1 table: each circuit wire is an extension
-//! element that carries one base-field value. Binary Merkle compression on such a table needs
-//! `rate = capacity = width / 2`, which is why proof-internal digests have 12 elements (D45).
-
-use core::marker::PhantomData;
+//! A degree-16 proof is verified with a D=1 table: each circuit wire is an extension element
+//! that carries one base-field value. The Q128 sponges (rate 11, 13-element digests) run on this
+//! table by feeding lane 11 themselves (vendored patches 0014, 0015; `docs/design/pq128-epoch.md`
+//! §2.2); the table's own Merkle mode (rate 12, 12-element digests, D45) is no longer used.
 
 use p3_circuit::CircuitBuilder;
 use p3_circuit::ops::{Poseidon1Config, generate_poseidon1_trace, generate_recompose_trace};
-use p3_field::extension::{QuinticTrinomialExtendable, QuinticTrinomialExtensionField};
-use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+use p3_field::BasedVectorSpace;
 use p3_symmetric::Permutation;
 
 use crate::config::{Challenge, F, Perm, WIDTH, perm};
@@ -23,41 +21,25 @@ pub type CircuitParams = p3_circuit::ops::poseidon1_perm::KoalaBearD1Width24;
 /// The permutation table configuration (Poseidon1, `π`).
 pub const PERM_CONFIG: Poseidon1Config = Poseidon1Config::KOALA_BEAR_D1_W24;
 
-/// Lifts a base-field permutation to quintic lanes (constant coefficient only), as the D=1
-/// permutation table expects.
+/// Lifts a base-field permutation to degree-16 lanes (constant coefficient only), as the D=1
+/// permutation table expects. The other coefficients of the inputs are ignored: the table's
+/// lookups bind every lane to the base field.
 #[derive(Clone, Debug)]
-pub struct LiftPermToQuintic<Base, P, const W: usize> {
+pub struct LiftPermToD16<P> {
     perm: P,
-    _base: PhantomData<Base>,
 }
 
-impl<Base, P, const W: usize> LiftPermToQuintic<Base, P, W> {
+impl<P> LiftPermToD16<P> {
     /// Wraps `perm`.
     pub const fn new(perm: P) -> Self {
-        Self {
-            perm,
-            _base: PhantomData,
-        }
+        Self { perm }
     }
 }
 
-impl<Base, P, const W: usize> Permutation<[QuinticTrinomialExtensionField<Base>; W]>
-    for LiftPermToQuintic<Base, P, W>
-where
-    Base: PrimeCharacteristicRing + QuinticTrinomialExtendable,
-    P: Permutation<[Base; W]>,
-{
-    fn permute(
-        &self,
-        input: [QuinticTrinomialExtensionField<Base>; W],
-    ) -> [QuinticTrinomialExtensionField<Base>; W] {
-        let bases: [Base; W] = core::array::from_fn(|i| {
-            <QuinticTrinomialExtensionField<Base> as BasedVectorSpace<Base>>::as_basis_coefficients_slice(&input[i])[0]
-        });
-        let out = self.perm.permute(bases);
-        out.map(|x| {
-            QuinticTrinomialExtensionField::new([x, Base::ZERO, Base::ZERO, Base::ZERO, Base::ZERO])
-        })
+impl<P: Permutation<[F; WIDTH]>> Permutation<[Challenge; WIDTH]> for LiftPermToD16<P> {
+    fn permute(&self, input: [Challenge; WIDTH]) -> [Challenge; WIDTH] {
+        let bases: [F; WIDTH] = input.map(|x| x.as_basis_coefficients_slice()[0]);
+        self.perm.permute(bases).map(Challenge::from)
     }
 }
 
@@ -66,7 +48,7 @@ where
 pub fn enable_ops(cb: &mut CircuitBuilder<Challenge>) {
     cb.enable_poseidon1_perm_base_width_24::<CircuitParams, _>(
         generate_poseidon1_trace::<Challenge, CircuitParams>,
-        LiftPermToQuintic::<F, Perm, WIDTH>::new(perm()),
+        LiftPermToD16::<Perm>::new(perm()),
     );
     cb.enable_recompose::<F>(generate_recompose_trace::<F, Challenge>);
     cb.set_recompose_coeff_ctl_for_decompose_links(true);

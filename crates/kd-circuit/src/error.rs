@@ -41,12 +41,6 @@ pub enum CircuitError {
         /// Constraint index within the row.
         constraint: usize,
     },
-    /// An input is authorized (owner type 1) but the witness carries no signature.
-    #[error("an authorized input needs the authorization signature")]
-    MissingSignature,
-    /// The authorization signature is malformed (height, leaf index or chain count).
-    #[error("malformed authorization signature")]
-    Signature,
     /// The operating system's CSPRNG failed.
     #[error("system randomness unavailable")]
     Randomness,

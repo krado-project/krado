@@ -1,0 +1,148 @@
+diff -ruN a/src/labrados/dachshund.c b/src/labrados/dachshund.c
+--- a/src/labrados/dachshund.c
++++ b/src/labrados/dachshund.c
+@@ -654,6 +654,13 @@
+   // Rank outer commitment
+ 
+   pp->kappa_outer = (pp->nexact > 0 || pp->nquad > 0) ? 1 : 0;
++  if(pp->kappa_outer){ // SISLOG
++    for(i=0;getenv("LAB_SISLOG") && i<pp->nincom;i++)
++      fprintf(stderr, "SISLOG dchinner i=%zu kappa=%zu lenw=%zu\n", i,
++              pp->kappa_inner[i], pp->incom_lenw[i]);
++    sislog_outer("dch_outer", N*pp->kappa_outer, (pp->kappa_middle*LOGQ + pp->randlen)*N,
++                 __FILE__, __LINE__);
++  }
+ 
+   // Compute offsets
+ 
+diff -ruN a/src/labrados/labrador_core.c b/src/labrados/labrador_core.c
+--- a/src/labrados/labrador_core.c
++++ b/src/labrados/labrador_core.c
+@@ -488,8 +488,10 @@
+     (*pp)->tail = tail;
+     (*pp)->randlen = zk ? 2048/N : 0;
+     decompose = compressed;
++    sislog_mute = 1;
+     ret = lab_params_gen_raw(*pp, &pib, &wtb, st, decompose,
+                               global_norm_check, slack_norm_check);
++    sislog_mute = 0;
+ 
+     if(!ret && pib + wtb < bestbits){
+       bestbits = pib + wtb;
+@@ -509,6 +511,21 @@
+     lab_params_init(outpp, (*bestpp)->r_old, (*bestpp)->r, (*bestpp)->r);
+     lab_params_copy(outpp, *bestpp);
+     ret = 0;
++    if(getenv("LAB_SISLOG")){ // SISLOG: re-derive the chosen parameters with logging on
++      size_t pib2, wtb2;
++      fprintf(stderr, "SISLOG labround compressed=%d tail=%d zk=%d r=%zu nmax=%zu\n",
++              compressed, tail, zk, outpp->r, outpp->nmax);
++      lab_params_gen_raw(outpp, &pib2, &wtb2, st, compressed, global_norm_check, slack_norm_check);
++      fprintf(stderr, "SISLOG labkappa k0=%zu k1=%zu k2=%zu len_z=%zu len_tgh=%zu\n", outpp->kappa[0],
++              outpp->kappa[1], outpp->kappa[2], outpp->len[LAB_Z]*N,
++              (outpp->len[LAB_INCOM]+outpp->len[LAB_QUADG]+outpp->len[LAB_LING])*N);
++      if(compressed){
++        sislog_outer("ldd_U1", SIS1_NCOEF*outpp->kappa[2], (outpp->len[LAB_U1]+outpp->len[LAB_RAND1])*N, __FILE__, __LINE__);
++        sislog_outer("ldd_Up", N*outpp->kappa[2], (outpp->len[LAB_PROJ]+outpp->len[LAB_RAND2])*N, __FILE__, __LINE__);
++        sislog_outer("ldd_Ub", SIS1_NCOEF*outpp->kappa[2], (outpp->len[LAB_LIFT]+outpp->len[LAB_RAND3])*N, __FILE__, __LINE__);
++        sislog_outer("ldd_U2", SIS1_NCOEF*outpp->kappa[2], (outpp->len[LAB_U2]+outpp->len[LAB_RAND4])*N, __FILE__, __LINE__);
++      }
++    }
+   }
+ 
+   lab_params_free(*pp);
+diff -ruN a/src/labrados/lnp.c b/src/labrados/lnp.c
+--- a/src/labrados/lnp.c
++++ b/src/labrados/lnp.c
+@@ -13,6 +13,8 @@
+ #include <assert.h>
+ #include <math.h>
+ #include <string.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ #if LOGQ >= 63 
+ #error "Q too large."
+@@ -1729,6 +1731,14 @@
+     outpp->xbinlen = xbinlen;
+ 
+     outpp->kappa_mlwe = kappa_mlwe;
++    if (getenv("LAB_SISLOG")) // SISLOG
++        fprintf(stderr, "SISLOG lnp logq=%d q=%llu N=%d kappa_mlwe=%zu mlwe_dim=%d rslen=%zu rvlen=%zu "
++                "kappa_linfmsis=%zu beta_linfmsis=%.6g kappa_l2msis1=%zu beta_l2msis1=%.6g "
++                "kappa_l2msis2=%zu beta_l2msis2=%.6g tshatlen=%zu tvhatlen=%zu\n", LOGQ,
++                (unsigned long long)Q, N, (size_t)kappa_mlwe, (int)LNP_MLWE_DIM, (size_t)rslen,
++                (size_t)rvlen, (size_t)kappa_linfmsis, (double)beta_linfmsis,
++                (size_t)kappa_l2msis1, (double)beta_l2msis1, (size_t)kappa_l2msis2,
++                (double)beta_l2msis2, (size_t)tshatlen, (size_t)tvhatlen);
+ 
+     outpp->kappa_linfmsis = kappa_linfmsis;
+     outpp->beta_linfmsis = beta_linfmsis;
+diff -ruN a/src/labrados/proofsystem.c b/src/labrados/proofsystem.c
+--- a/src/labrados/proofsystem.c
++++ b/src/labrados/proofsystem.c
+@@ -1,4 +1,6 @@
+ #include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+ #include <inttypes.h>
+@@ -100,15 +102,26 @@
+   free(wt->n);
+ }
+ 
+-int sis_secure(size_t rank, double norm){
++int sislog_mute = 0;
++
++int sis_secure_at(size_t rank, double norm, const char *file, int line){
+   double maxlog;
++  int ok;
+ 
+   maxlog = 2*sqrt(LOGQ*LOGDELTA*N)*sqrt(rank);
+   maxlog = MIN(LOGQ,maxlog);
+-  if(log2(norm) < maxlog)
+-    return 1;
+-  else
+-    return 0;
++  ok = log2(norm) < maxlog;
++  if(getenv("LAB_SISLOG") && !sislog_mute)
++    fprintf(stderr, "SISLOG msis logq=%d q=%llu N=%d rank=%zu norm=%.17g log2norm=%.4f "
++            "maxlog=%.4f ok=%d at=%s:%d\n", LOGQ, (unsigned long long)PS_Q, N, rank,
++            norm, log2(norm), maxlog, ok, file, line);
++  return ok;
++}
++
++void sislog_outer(const char *what, size_t ncoef, size_t mcoef, const char *file, int line){
++  if(getenv("LAB_SISLOG"))
++    fprintf(stderr, "SISLOG outer what=%s logq=%d q=%llu rows=%zu m=%zu linf=1 at=%s:%d\n",
++            what, LOGQ, (unsigned long long)PS_Q, ncoef, mcoef, file, line);
+ }
+ 
+ void update_hash_polz(uint8_t h[16], const polz *in, size_t len){
+diff -ruN a/src/labrados/proofsystem.h b/src/labrados/proofsystem.h
+--- a/src/labrados/proofsystem.h
++++ b/src/labrados/proofsystem.h
+@@ -4,6 +4,8 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include "constraints.h"
+ #include "poly.h"
+ #include "polx.h"
+@@ -73,7 +75,12 @@
+ void witness_copy(witness out, const witness in);
+ void witness_free(witness wt);
+ 
+-int sis_secure(size_t rank, double norm);
++int sis_secure_at(size_t rank, double norm, const char *file, int line);
++// SISLOG: with env LAB_SISLOG set, every MSIS check and the parameters of the
++// binary outer commitments are printed to stderr (for the lattice estimator).
++#define sis_secure(rank, norm) sis_secure_at(rank, norm, __FILE__, __LINE__)
++extern int sislog_mute;
++void sislog_outer(const char *what, size_t ncoef, size_t mcoef, const char *file, int line);
+ void update_hash_polz(uint8_t h[16], const polz *in, size_t len);
+ void commit(polxvec out, const polxvec in);
+ size_t commit_add(polxvec out, const polxvec in, size_t off_comkey);

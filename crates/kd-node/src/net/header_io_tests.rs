@@ -70,7 +70,7 @@ async fn failed_read_has_no_wire_verdict(corrupt: bool) {
     for request in [
         Message::GetHeaders {
             locator: vec![genesis],
-            stop: [0; 32],
+            stop: [0; 48],
         },
         Message::GetBlockData(vec![genesis]),
         Message::GetStateFields {
@@ -171,7 +171,7 @@ async fn fields_reply_verdict(case: FieldsCase) {
     let height = core.state().params().reorg_horizon() + 5;
     while core.state().tip().height < height {
         let block = core
-            .block_template([1; 32], core.state().tip().timestamp + 120, vec![1])
+            .block_template([1; 52], core.state().tip().timestamp + 120, vec![1])
             .expect("template");
         core.submit_block(block.0, block.1, block.2).expect("block");
     }
@@ -214,7 +214,7 @@ async fn fields_reply_verdict(case: FieldsCase) {
         FieldsCase::IoFailure => core.test_header_read_failure(false),
         FieldsCase::InactiveSync => core.end_header_sync(),
         FieldsCase::WrongRoot => sigmas[1] = sigmas[0],
-        FieldsCase::WrongBlockId => reply_id = [0x55; 32],
+        FieldsCase::WrongBlockId => reply_id = [0x55; 48],
         FieldsCase::ShortReply => {
             sigmas.pop();
         }
@@ -333,7 +333,7 @@ async fn snapshot_fields_genuine_mismatch_and_short_reply_keep_their_verdicts() 
 
 fn fixture_tx(node: &Core, salt: u8) -> (Tx, Witness) {
     let output = Output {
-        cm: [salt; 40],
+        cm: [salt; 52],
         tag: [1; 8],
         enc_v: [2; 8],
         kem_ct: None,
@@ -342,11 +342,11 @@ fn fixture_tx(node: &Core, salt: u8) -> (Tx, Witness) {
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor: 0,
-        nullifiers: vec![[salt; 32], [salt + 1; 32]],
+        nullifiers: vec![[salt; 36], [salt + 1; 36]],
         outputs: [
             output.clone(),
             Output {
-                cm: [salt + 1; 40],
+                cm: [salt + 1; 52],
                 ..output
             },
         ],
@@ -377,7 +377,7 @@ async fn optional_prefill_failure_preserves_copies_and_timing(all_local: bool) {
     // Positive mock-transaction fees still obey the native supply bound. Give both
     // nodes the same valid empty prefix before constructing the next-height proofs.
     let funding = source
-        .block_template([1; 32], source.state().tip().timestamp + 120, vec![1])
+        .block_template([1; 52], source.state().tip().timestamp + 120, vec![1])
         .expect("empty funding template");
     assert!(funding.1.txs.is_empty());
     source
@@ -410,7 +410,7 @@ async fn optional_prefill_failure_preserves_copies_and_timing(all_local: bool) {
         "funding covers chosen fees"
     );
     let block = source
-        .block_template([1; 32], source.state().tip().timestamp + 120, vec![1])
+        .block_template([1; 52], source.state().tip().timestamp + 120, vec![1])
         .expect("block");
     let id = ids::block_id(&block.0);
     let candidate_height = block.0.height;

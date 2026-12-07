@@ -40,7 +40,7 @@ pub const NETWORK_ID_LEN: usize = 32;
 /// (each length-prefixed, 01 §1.3): the network's ASCII name (`mainnet`, `testnet`, `devnet`)
 /// and the `block_id` of the genesis block in effect (05 §5.11, devnet overrides included),
 /// so that networks of different genesis refuse each other at the handshake.
-pub fn network_id(name: &str, genesis_id: &[u8; 32]) -> [u8; NETWORK_ID_LEN] {
+pub fn network_id(name: &str, genesis_id: &[u8; kd_core::field::ID_BYTES]) -> [u8; NETWORK_ID_LEN] {
     // Fails only for inputs longer than 4 GiB.
     kd_crypto::kdf::kdf_array::<NETWORK_ID_LEN>("network", &[name.as_bytes(), genesis_id])
         .unwrap_or([0; NETWORK_ID_LEN])
@@ -527,14 +527,14 @@ mod tests {
     /// the bytes are checked independently by the M9 vectors and the Python reference).
     #[test]
     fn network_id_covers_name_and_genesis() {
-        let g = [5u8; 32];
+        let g = [5u8; 48];
         let two =
             kd_crypto::kdf::kdf("network", &[b"testnet".as_slice(), g.as_slice()], 32).unwrap();
         let one = kd_crypto::kdf::kdf("network", &[&[b"testnet".as_slice(), &g].concat()], 32);
         assert_eq!(network_id("testnet", &g).to_vec(), two);
         assert_ne!(Some(two), one.ok());
         assert_ne!(network_id("testnet", &g), network_id("devnet", &g));
-        assert_ne!(network_id("devnet", &g), network_id("devnet", &[6; 32]));
+        assert_ne!(network_id("devnet", &g), network_id("devnet", &[6; 48]));
     }
 
     #[test]

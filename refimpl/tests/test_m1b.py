@@ -67,17 +67,28 @@ def test_round_constants_are_the_grain_output():
 
 
 def test_sponge_permutation_count():
-    # [ds, len] || x has 12 elements for len(x) = 10: exactly one permutation, no extra block.
+    # Rate 11 (D368): [ds, len] || x has 11 elements for len(x) = 9: exactly one absorbing
+    # permutation, no extra block; a 13-element output squeezes once more.
+    x = list(range(9))
+    st = [5, 9] + x + [0] * 13
+    one = p2.permute(st)
+    assert p2.sponge(5, x, 9) == one[:9]
+    assert p2.sponge(5, x, 13) == one[:11] + p2.permute(one)[:2]
+    # 10 elements: x[9] overwrites state[0] of the permuted state, a second permutation
     x = list(range(10))
-    st = [5, 10] + x + [0] * 12
-    assert p2.sponge(5, x, 10) == p2.permute(st)[:10]
-    # 11 elements: x[10] overwrites state[0] of the permuted state, a second permutation
-    x = list(range(11))
-    after = p2.permute([5, 11] + x[:10] + [0] * 12)
-    assert p2.sponge(5, x, 12) == p2.permute([x[10]] + after[1:])[:12]
+    after = p2.permute([5, 10] + x[:9] + [0] * 13)
+    two = p2.permute([x[9]] + after[1:])
+    assert p2.sponge(5, x, 13) == two[:11] + p2.permute(two)[:2]
     # empty input still permutes once
     st = [3, 0] + [0] * 22
-    assert p2.sponge(3, [], 8) == p2.permute(st)[:8]
+    assert p2.sponge(3, [], 9) == p2.permute(st)[:9]
+    for w in (8, 10):  # the pre-D337 widths are gone
+        try:
+            p2.sponge(3, [], w)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("width %d accepted" % w)
 
 
 def test_sponge12_overwrite_semantics():
@@ -98,14 +109,14 @@ def test_sponge12_overwrite_semantics():
 
 
 def test_statement_root_small_cases():
-    s1 = [7] * 12
-    z = [0] * 12
+    s1 = [7] * 13
+    z = [0] * 13
     node = pr.statement_node
     assert pr.statement_root([])[0] == z
     assert pr.statement_root([s1])[0] == s1
     assert pr.statement_root([s1, s1, s1])[0] == node(node(s1, s1), node(s1, z))
-    assert node(s1, z) == p2.sponge12([p2.DS_STMTNODE, 24] + s1 + z)
-    assert pr.statement_root([])[1] == p2.sponge12([p2.DS_STMTROOT, 13] + z + [0])
+    assert node(s1, z) == p2.sponge(p2.DS_STMTNODE, s1 + z, 13)
+    assert pr.statement_root([])[1] == p2.sponge(p2.DS_STMTROOT, z + [0], 13)
 
 
 def _run(path):
@@ -161,7 +172,8 @@ def test_checker_detects_mutations(tmp=None):
     mutations = {
         "permutation": lambda d: bump(d["permutation"][0]["output"]),
         "sponge": lambda d: bump(d["sponge"][5]["output"]),
-        "h2": lambda d: bump(d["h2"][1]["out"]),
+        "node": lambda d: bump(d["node"][1]["out"]),
+        "nf_leaf": lambda d: bump(d["nf_leaf"][1]["out"]),
         "sponge12": lambda d: bump(d["sponge12"][4]["output"]),
         "keys": lambda d: bump(d["keys"][0]["accounts"][1]["ok"]),
         "notes": lambda d: bump(d["notes"]["notes"][2]["nf"]),

@@ -2,34 +2,42 @@
 //! hashes they use, field encodings, and the shape of the canonical transition tree.
 //!
 //! ```text
-//! node statement   D_in (12) ‖ D_out (12) ‖ P (12) ‖ limbs16_u64(E) (4) ‖ Y (12) ‖ [c] ‖ [d] ‖ 0^2
-//! chain statement  limbs16_u64(E) (4) ‖ R (12) ‖ A (12) ‖ vk (12) ‖ Y (12) ‖ [n] ‖ [d] ‖ 0^2
+//! node statement   D_in (13) ‖ D_out (13) ‖ P (13) ‖ limbs16_u64(E) (4) ‖ Y (13) ‖ [c] ‖ [d]
+//! chain statement  limbs16_u64(E) (4) ‖ R (13) ‖ A (13) ‖ vk (13) ‖ Y (13) ‖ [n] ‖ [d]
 //! ```
 //!
-//! Every relation of the epoch circuit exports 56 elements in one of these layouts.
+//! Every relation of the epoch circuit exports 58 elements in one of these layouts (13-element
+//! proof digests, D370; no zero tail, D376: the `0^2` of the 12-element layout was the remainder
+//! of former zero elements, two of which became `[c] ‖ [d]` (D83); the recursion takes any
+//! public-value count).
 
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
-use p3_symmetric::CryptographicHasher;
 
-use kd_crypto::poseidon::DS_PAYEE;
+use kd_crypto::poseidon::{DS_PAYEE, Fe};
 
-use crate::config::{DIGEST, F, MerkleHash, perm};
+use crate::config::{DIGEST, F};
 
-/// A 12-element proof digest (spec 01 §1.1).
+/// A 13-element proof digest (spec 01 §1.1, D370).
 pub type Digest = [F; DIGEST];
-/// A wide digest (note commitments, note- and nullifier-tree nodes).
+/// A wide digest (note commitments, note- and nullifier-tree nodes, `pd`; 13 elements, D369).
 pub type Wide = [F; WIDE];
-/// A digest (nullifiers, `pd`, `rho`, `rcm`).
+/// A digest (nullifiers, `rho`, `rcm`; 9 elements). The name is historical.
 pub type Dig8 = [F; DIG8];
+/// A payment destination (a wide digest, D338).
+pub type Pd = Wide;
 
-/// Elements of a wide digest.
-pub const WIDE: usize = 10;
-/// Elements of a digest.
-pub const DIG8: usize = 8;
+/// Elements of a wide digest (13, D369).
+pub const WIDE: usize = kd_crypto::poseidon::WIDE_LEN;
+/// Elements of a digest (9, D337).
+pub const DIG8: usize = kd_crypto::poseidon::DIGEST_LEN;
+/// Elements of a payment destination.
+pub const PD: usize = WIDE;
 /// The zero proof digest.
 pub const ZERO: Digest = [F::ZERO; DIGEST];
-/// Length of every node and chain statement.
-pub const STATEMENT_LEN: usize = 56;
+/// Length of every node and chain statement (`4 · 13 + 4 + 2`, D376).
+pub const STATEMENT_LEN: usize = 4 * DIGEST + 4 + 2;
+const _: () =
+    assert!(STATEMENT_LEN == 58 && STATEMENT_LEN == kd_core::statement::CHAIN_STATEMENT_LEN);
 
 /// `MAX_DEPTH`: the highest inner relation `I_24` (04 §4.5.3).
 pub const MAX_DEPTH: u32 = 24;
@@ -40,78 +48,88 @@ pub const PAYEE_DEPTH: u32 = 6;
 
 /// Offsets of the node statement (transition relations: leaves and `I_k`).
 pub mod node {
+    use super::DIGEST;
     /// `D_in`.
     pub const D_IN: usize = 0;
     /// `D_out`.
-    pub const D_OUT: usize = 12;
+    pub const D_OUT: usize = DIGEST;
     /// `P` (the epoch's header-record root `P_E`).
-    pub const P: usize = 24;
+    pub const P: usize = 2 * DIGEST;
     /// `limbs16_u64(E)`.
-    pub const E: usize = 36;
+    pub const E: usize = 3 * DIGEST;
     /// The positional payee digest `Y`.
-    pub const Y: usize = 40;
+    pub const Y: usize = E + 4;
     /// `[c]`: leaves under the node.
-    pub const C: usize = 52;
+    pub const C: usize = Y + DIGEST;
     /// `[d]`: level of the root of the node's tree.
-    pub const D: usize = 53;
+    pub const D: usize = C + 1;
     /// Length.
-    pub const LEN: usize = 56;
+    pub const LEN: usize = D + 1;
+    const _: () = assert!(LEN == super::STATEMENT_LEN);
 }
 
 /// Offsets of the chain statement (`B`, `C`).
 pub mod chain {
+    use super::DIGEST;
     /// `limbs16_u64(E)`.
     pub const E: usize = 0;
     /// `R = R_{last(E)}`.
     pub const R: usize = 4;
     /// `A = A_E`.
-    pub const A: usize = 16;
+    pub const A: usize = R + DIGEST;
     /// `vk` (pinned to `VK_C` by the verifier).
-    pub const VK: usize = 28;
+    pub const VK: usize = A + DIGEST;
     /// `Y` (positional payee digest; the chain step bound to the root position's `pd`, D145).
-    pub const Y: usize = 40;
+    pub const Y: usize = VK + DIGEST;
     /// `[n]`: leaf count of the transition tree.
-    pub const N: usize = 52;
+    pub const N: usize = Y + DIGEST;
     /// `[d]`: root level of the transition tree.
-    pub const D: usize = 53;
+    pub const D: usize = N + 1;
     /// Length.
-    pub const LEN: usize = 56;
+    pub const LEN: usize = D + 1;
+    const _: () = assert!(LEN == super::STATEMENT_LEN);
 }
 
 // ---------------------------------------------------------------------------- native hashes
 
-fn sponge() -> MerkleHash {
-    MerkleHash::new(perm())
+fn fe(x: &[F]) -> Vec<Fe> {
+    x.iter()
+        .map(|v| Fe::reduce_u32(v.as_canonical_u32()))
+        .collect()
 }
 
-/// `Sponge12(x)` (01 §1.2).
-pub fn sponge12(input: &[F]) -> Digest {
-    sponge().hash_iter(input.iter().copied())
+fn of_fe<const N: usize>(x: &[Fe]) -> [F; N] {
+    core::array::from_fn(|i| F::from_u32(x[i].value()))
 }
 
-/// `H(ds, x) = first_w(Sponge12([ds, len(x)] ‖ x))` with a 12-element output (`S12`).
+/// `H(ds, x)` with a 13-element (proof-digest) output: `Sponge11([ds, len(x)] ‖ x)` and the
+/// squeeze (spec 01 §1.2, D368). The historical name `S12` of 04/05 now denotes this function.
 pub fn s12(ds: u32, x: &[F]) -> Digest {
-    let mut input = Vec::with_capacity(x.len() + 2);
-    input.push(F::from_u32(ds));
-    input.push(F::from_usize(x.len()));
-    input.extend_from_slice(x);
-    sponge12(&input)
+    let out = kd_crypto::poseidon::sponge_proof(ds, &fe(x))
+        .expect("protocol domain and input length below 2^24");
+    of_fe(&out)
 }
 
-/// `H(ds, x)` with output width `W ≤ 12`.
+/// `H(ds, x)` with output width `W ∈ {9, 13}` (spec 01 §1.2).
 pub fn h<const W: usize>(ds: u32, x: &[F]) -> [F; W] {
-    let full = s12(ds, x);
-    core::array::from_fn(|i| full[i])
+    let out = kd_crypto::poseidon::sponge(ds, &fe(x), W)
+        .expect("protocol domain, output width 9 or 13, input length below 2^24");
+    of_fe(&out)
 }
 
-/// `H2(a, b) = first10(π(a ‖ b ‖ 0^4) + (a ‖ b ‖ 0^4))` (01 §1.2).
+/// The MD2 tree node `node(a, b)` of two wide digests (spec 01 §1.2, D371): note-tree and
+/// nullifier-tree nodes.
 pub fn h2(a: &Wide, b: &Wide) -> Wide {
-    use p3_symmetric::Permutation;
-    let mut s = [F::ZERO; crate::config::WIDTH];
-    s[..WIDE].copy_from_slice(a);
-    s[WIDE..2 * WIDE].copy_from_slice(b);
-    let o = perm().permute(s);
-    core::array::from_fn(|i| o[i] + s[i])
+    let a: [Fe; WIDE] = fe(a).try_into().expect("13 elements");
+    let b: [Fe; WIDE] = fe(b).try_into().expect("13 elements");
+    of_fe(&kd_crypto::poseidon::node(&a, &b))
+}
+
+/// The nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (05 §5.3, D371).
+pub fn nf_leaf(v: &Dig8, u: &Dig8) -> Wide {
+    let v: [Fe; DIG8] = fe(v).try_into().expect("9 elements");
+    let u: [Fe; DIG8] = fe(u).try_into().expect("9 elements");
+    of_fe(&kd_crypto::poseidon::nf_leaf(&v, &u))
 }
 
 // ---------------------------------------------------------------------------- encodings
@@ -173,16 +191,16 @@ pub fn bytes_of(e: &[F]) -> Vec<u8> {
         .collect()
 }
 
-/// A proof digest as 48 bytes.
-pub fn digest_bytes(d: &Digest) -> [u8; 48] {
-    let mut out = [0u8; 48];
+/// A proof digest as 52 bytes.
+pub fn digest_bytes(d: &Digest) -> [u8; 4 * DIGEST] {
+    let mut out = [0u8; 4 * DIGEST];
     out.copy_from_slice(&bytes_of(d));
     out
 }
 
 // ---------------------------------------------------------------------------- statements
 
-/// The 56-element node statement of a transition relation (04 §4.5.3).
+/// The 58-element node statement of a transition relation (04 §4.5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeStatement {
     /// `D_in`.
@@ -202,7 +220,7 @@ pub struct NodeStatement {
 }
 
 impl NodeStatement {
-    /// The 56 elements.
+    /// The 58 elements.
     pub fn to_elements(&self) -> Vec<F> {
         let mut v = Vec::with_capacity(STATEMENT_LEN);
         v.extend_from_slice(&self.d_in);
@@ -212,13 +230,12 @@ impl NodeStatement {
         v.extend_from_slice(&self.y);
         v.push(F::from_u32(self.c));
         v.push(F::from_u32(self.d));
-        v.extend([F::ZERO; 2]);
         v
     }
 
-    /// Parses 56 elements (`None` unless the layout is canonical: limbs `< 2^16`, zero tail).
+    /// Parses 58 elements (`None` unless the layout is canonical: limbs `< 2^16`).
     pub fn from_elements(e: &[F]) -> Option<Self> {
-        if e.len() != STATEMENT_LEN || e[54] != F::ZERO || e[55] != F::ZERO {
+        if e.len() != STATEMENT_LEN {
             return None;
         }
         Some(Self {
@@ -233,7 +250,7 @@ impl NodeStatement {
     }
 }
 
-/// The 56-element chain statement of `B` and `C` (04 §4.5.4).
+/// The 58-element chain statement of `B` and `C` (04 §4.5.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainStmt {
     /// `E`.
@@ -253,7 +270,7 @@ pub struct ChainStmt {
 }
 
 impl ChainStmt {
-    /// The 56 elements.
+    /// The 58 elements.
     pub fn to_elements(&self) -> Vec<F> {
         let mut v = Vec::with_capacity(STATEMENT_LEN);
         v.extend_from_slice(&limbs16_u64(self.epoch));
@@ -263,13 +280,12 @@ impl ChainStmt {
         v.extend_from_slice(&self.y);
         v.push(F::from_u32(self.n));
         v.push(F::from_u32(self.d));
-        v.extend([F::ZERO; 2]);
         v
     }
 
-    /// Parses 56 elements (`None` unless the layout is canonical).
+    /// Parses 58 elements (`None` unless the layout is canonical).
     pub fn from_elements(e: &[F]) -> Option<Self> {
-        if e.len() != STATEMENT_LEN || e[54] != F::ZERO || e[55] != F::ZERO {
+        if e.len() != STATEMENT_LEN {
             return None;
         }
         Some(Self {
@@ -289,7 +305,7 @@ pub fn digest_at(st: &[F], off: usize) -> Option<Digest> {
     st.get(off..off + DIGEST)?.try_into().ok()
 }
 
-/// `A_E = S12(DS_HIST, A_{E−1} ‖ P_E ‖ limbs16_u64(E))`, `A_{−1} = 0^12`.
+/// `A_E = S12(DS_HIST, A_{E−1} ‖ P_E ‖ limbs16_u64(E))`, `A_{−1} = 0^13`.
 pub fn history(prev: &Digest, p: &Digest, epoch: u64) -> Digest {
     let mut x = prev.to_vec();
     x.extend_from_slice(p);
@@ -344,7 +360,7 @@ pub const fn valid_leaf_count(n: u64) -> bool {
 /// The class of a node of level `k` (leaves `k = 1`) in a tree of root level `d` (04 §4.5.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayeeClass {
-    /// Below the task level: `Y = 0^12`, `pd = 0^8`.
+    /// Below the task level: `Y = 0^13`, `pd = 0^13`.
     Below,
     /// A task position: `Y = S12(DS_PAYEE, pd)`.
     Task,
@@ -365,13 +381,13 @@ pub const fn payee_class(k: u32, d: u32) -> PayeeClass {
 }
 
 /// `Y` of a task position.
-pub fn y_task(pd: &Dig8) -> Digest {
+pub fn y_task(pd: &Pd) -> Digest {
     s12(DS_PAYEE, pd)
 }
 
 /// `Y` of an upper position: `S12(DS_PAYEE, pd ‖ L.Y ‖ R.Y)`, or `S12(DS_PAYEE, pd ‖ L.Y)` when
 /// the right child does not exist (`r = None`).
-pub fn y_upper(pd: &Dig8, l: &Digest, r: Option<&Digest>) -> Digest {
+pub fn y_upper(pd: &Pd, l: &Digest, r: Option<&Digest>) -> Digest {
     let mut x = pd.to_vec();
     x.extend_from_slice(l);
     if let Some(r) = r {
@@ -381,7 +397,7 @@ pub fn y_upper(pd: &Dig8, l: &Digest, r: Option<&Digest>) -> Digest {
 }
 
 /// `Y` of a chain statement: `S12(DS_PAYEE, pd ‖ t.Y)`.
-pub fn y_chain(pd: &Dig8, t_y: &Digest) -> Digest {
+pub fn y_chain(pd: &Pd, t_y: &Digest) -> Digest {
     let mut x = pd.to_vec();
     x.extend_from_slice(t_y);
     s12(DS_PAYEE, &x)
@@ -415,7 +431,7 @@ pub fn position_index(n: u64, k: u32, i: u64) -> Option<usize> {
 /// The chain statement's `Y` for `n` leaves and a positional list of `P(n)` payout
 /// destinations (04 §4.5.7, native computation): `y_chain` with the root position's `pd`, the
 /// list's last entry (D145). `None` if the list has the wrong length.
-pub fn positional_y(n: u64, pds: &[Dig8]) -> Option<Digest> {
+pub fn positional_y(n: u64, pds: &[Pd]) -> Option<Digest> {
     if !valid_leaf_count(n) || pds.len() != payee_count(n) {
         return None;
     }
@@ -495,17 +511,20 @@ mod tests {
     }
 
     #[test]
-    fn h2_matches_kd_crypto() {
-        use kd_crypto::poseidon::{Fe, h2 as h2_ref};
+    fn hashes_match_kd_crypto() {
+        use kd_crypto::poseidon::{Fe, node, sponge_wide};
         let a: Wide = core::array::from_fn(|i| F::from_usize(1000 + i));
         let b: Wide = core::array::from_fn(|i| F::from_usize(77 * i + 5));
-        let fe = |w: &Wide| -> [Fe; WIDE] {
+        let fe13 = |w: &Wide| -> [Fe; WIDE] {
             core::array::from_fn(|i| Fe::new(w[i].as_canonical_u32()).expect("canonical"))
         };
-        let r = h2_ref(&fe(&a), &fe(&b));
+        let r = node(&fe13(&a), &fe13(&b));
         let ours = h2(&a, &b);
+        let s = sponge_wide(DS_PAYEE, &fe13(&a)).expect("sponge");
+        let y = y_task(&a);
         for i in 0..WIDE {
             assert_eq!(r[i].value(), ours[i].as_canonical_u32());
+            assert_eq!(s[i].value(), y[i].as_canonical_u32());
         }
     }
 }

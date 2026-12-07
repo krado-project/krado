@@ -6,7 +6,7 @@ use kd_consensus::state::{ConsensusCrypto, ProofVerifier, TX_SYSTEM_ID};
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::Compress;
 use kd_core::types::{
-    Digest, EpochProof, Header, Output, Proof, ProofDigest, Shape, Tx, WideDigest, Witness,
+    EpochProof, Header, Output, Proof, ProofDigest, Shape, Tx, WideDigest, Witness,
 };
 use kd_crypto::kdf::{Sha3Label, sha3_labeled_parts};
 use kd_node::node::{NodeCore, PowHasher};
@@ -18,9 +18,9 @@ pub struct Mock;
 pub fn wide(parts: &[&[u8]]) -> WideDigest {
     let a = sha3_labeled_parts(Sha3Label::Node, parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 40];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..8]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&a);
+    out[48..].copy_from_slice(&b[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -30,9 +30,9 @@ pub fn wide(parts: &[&[u8]]) -> WideDigest {
 pub fn proof_digest(parts: &[&[u8]]) -> ProofDigest {
     let a = sha3_labeled_parts(Sha3Label::Node, parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 48];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..16]);
+    let mut out = [0u8; 52];
+    out[..26].copy_from_slice(&a[..26]);
+    out[26..].copy_from_slice(&b[..26]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -45,7 +45,7 @@ impl Compress for Mock {
     }
 }
 impl ConsensusCrypto for Mock {
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest {
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest {
         wide(&[
             b"cb",
             pd,
@@ -83,7 +83,10 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&h[..32]);
+        Ok(out)
     }
 }
 
@@ -103,9 +106,16 @@ pub fn node_with(store: Store) -> Node {
     n
 }
 
-pub fn solve_with(seed: [u8; 32], target: ruint::aliases::U256, mut header: Header) -> Header {
+/// Solves `header` on the RandomX key of the seed block `seed` (its first 32 bytes, 05 §5.5).
+/// `seed` is the seed block id (48 bytes) or already the 32-byte key.
+pub fn solve_with(
+    seed: impl AsRef<[u8]>,
+    target: ruint::aliases::U256,
+    mut header: Header,
+) -> Header {
+    let key = kd_pow::rx_key(seed.as_ref());
     loop {
-        let h = MockPow.pow_hash(&seed, &header.encode()).expect("mock");
+        let h = MockPow.pow_hash(&key, &header.encode()).expect("mock");
         if kd_consensus::asert::meets_target(&h, target) {
             return header;
         }
@@ -131,7 +141,7 @@ pub fn make_tx(
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor,
-        nullifiers: vec![[nfs[0]; 32], [nfs[1]; 32]],
+        nullifiers: vec![[nfs[0]; 36], [nfs[1]; 36]],
         outputs: [out, out2],
     };
     let _ = height_next;
@@ -145,10 +155,10 @@ pub fn make_tx(
     (tx, w)
 }
 
-/// A positional payee list for a tree of `n_leaves` leaves with `[pd; 32]` at every position
+/// A positional payee list for a tree of `n_leaves` leaves with `[pd; 52]` at every position
 /// (canonical for `pd < 0x7f`).
-pub fn payees(pd: u8, n_leaves: u64) -> Vec<Digest> {
-    vec![[pd; 32]; kd_consensus::payee::payee_count(n_leaves)]
+pub fn payees(pd: u8, n_leaves: u64) -> Vec<WideDigest> {
+    vec![[pd; 52]; kd_consensus::payee::payee_count(n_leaves)]
 }
 
 /// An epoch proof of `epoch` that `MockVerifier` accepts on the node's main chain (its bytes

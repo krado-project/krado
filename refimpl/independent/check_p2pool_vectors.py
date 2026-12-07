@@ -108,15 +108,15 @@ def num(x):
 def graph_of(shares):
     g = {}
     for s in shares:
-        sid = hx(s["id"], 32)
+        sid = hx(s["id"], R.ID_LEN)
         if sid in g:
             raise ValueError("duplicate share id %s" % s["id"])
-        node = {"parent": hx(s["parent"], 32), "side_height": num(s["side_height"]),
-                "uncles": [hx(u, 32) for u in s.get("uncles", [])]}
+        node = {"parent": hx(s["parent"], R.ID_LEN), "side_height": num(s["side_height"]),
+                "uncles": [hx(u, R.ID_LEN) for u in s.get("uncles", [])]}
         if "difficulty" in s:
             node["difficulty"] = num(s["difficulty"])
         if "pd" in s:
-            node["pd"] = hx(s["pd"], 32)
+            node["pd"] = hx(s["pd"], R.PD_LEN)
         if "timestamp" in s:
             node["timestamp"] = num(s["timestamp"])
         if "cum_difficulty" in s:
@@ -126,7 +126,7 @@ def graph_of(shares):
 
 
 def contributions_of(lst):
-    return [(hx(c["pd"], 32), num(c["weight"])) for c in lst]
+    return [(hx(c["pd"], R.PD_LEN), num(c["weight"])) for c in lst]
 
 
 # ------------------------------------------------------------ sections
@@ -157,9 +157,9 @@ def sec_side_data(lst, cases):
     for e in lst:
         c = Cmp(cases, e, SIDE_KEYS)
         mu = num(e.get("max_uncles", R.MAX_UNCLES_DECODE))
-        sd = R.SideData(hx(e["parent"], 32), [hx(u, 32) for u in e["uncles"]],
+        sd = R.SideData(hx(e["parent"], R.ID_LEN), [hx(u, R.ID_LEN) for u in e["uncles"]],
                         num(e["side_height"]), num(e["difficulty"]), num(e["cum_difficulty"]),
-                        hx(e["pd"], 32), hx(e["salt"], 16))
+                        hx(e["pd"], R.PD_LEN), hx(e["salt"], 16))
         if "hex" in e:
             c.run("encode", lambda: (R.encode_side(sd, mu).hex(), e["hex"]))
             c.run("decode", lambda: (R.decode_side(hx(e["hex"]), mu), sd))
@@ -198,7 +198,7 @@ def sec_share(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"header", "coinbase", "txids", "side", "hex", "share_id", "tx_root",
                            "consensus_id"})
-        txids = [hx(t, 32) for t in e["txids"]]
+        txids = [hx(t, R.ID_LEN) for t in e["txids"]]
         if "hex" in e:
             c.run("encode", lambda: (R.encode_share(hx(e["header"]), hx(e["coinbase"]), txids,
                                                     hx(e["side"])).hex(), e["hex"]))
@@ -230,8 +230,8 @@ def sec_share(lst, cases):
 def sec_split_seed(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"consensus_id", "prev_id", "parent", "seed"})
-        c.run("seed", lambda: (R.split_seed(hx(e["consensus_id"], 32), hx(e["prev_id"], 32),
-                                            hx(e["parent"], 32)).hex(), e["seed"]))
+        c.run("seed", lambda: (R.split_seed(hx(e["consensus_id"], 32), hx(e["prev_id"], R.ID_LEN),
+                                            hx(e["parent"], R.ID_LEN)).hex(), e["seed"]))
         c.done()
 
 
@@ -257,7 +257,7 @@ def sec_window(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"l", "w_max", "uncle_penalty", "s", "shares", "contributions"})
         c.run("contributions", lambda: (
-            [(pd.hex(), w) for pd, w in R.window(hx(e["s"], 32), graph_of(e["shares"]), num(e["l"]),
+            [(pd.hex(), w) for pd, w in R.window(hx(e["s"], R.ID_LEN), graph_of(e["shares"]), num(e["l"]),
                                                   num(e["w_max"]), num(e["uncle_penalty"]))],
             [(x["pd"], num(x["weight"])) for x in e["contributions"]]))
         c.done()
@@ -266,7 +266,7 @@ def sec_window(lst, cases):
 def sec_retarget(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"t_s", "w_max", "min_share_difficulty", "p", "shares", "difficulty"})
-        p = None if e["p"] is None else hx(e["p"], 32)
+        p = None if e["p"] is None else hx(e["p"], R.ID_LEN)
         c.run("difficulty", lambda: (
             R.retarget(p, graph_of(e["shares"]), num(e["t_s"]), num(e["w_max"]),
                        num(e["min_share_difficulty"])),
@@ -278,8 +278,8 @@ def sec_uncles(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"uncle_depth", "s_parent", "s_side_height", "uncle", "shares", "eligible"})
         try:
-            ok, why = R.uncle_eligible(num(e["uncle_depth"]), hx(e["s_parent"], 32),
-                                       num(e["s_side_height"]), hx(e["uncle"], 32),
+            ok, why = R.uncle_eligible(num(e["uncle_depth"]), hx(e["s_parent"], R.ID_LEN),
+                                       num(e["s_side_height"]), hx(e["uncle"], R.ID_LEN),
                                        graph_of(e["shares"]))
         except (R.P2PoolError, KeyError, ValueError) as ex:
             c.fail("eligible", "error: %r" % ex)
@@ -296,7 +296,7 @@ def sec_mining_key(lst, cases):
     for e in lst:
         c = Cmp(cases, e, {"view", "ok", "mine", "network", "encoded", "destinations"})
         net = e.get("network", "mainnet")
-        ok = hx(e["ok"], 32)
+        ok = hx(e["ok"], R.PD_LEN)
         if "mine" in e:
             c.run("mine", lambda: (R.mine_root(hx(e["view"], 32)).hex(), e["mine"]))
         mine = hx(e["mine"], 32) if "mine" in e else R.mine_root(hx(e["view"], 32))

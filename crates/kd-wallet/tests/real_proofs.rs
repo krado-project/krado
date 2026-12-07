@@ -35,7 +35,7 @@ fn real_node() -> RealNode {
     Arc::new(Mutex::new(n))
 }
 
-fn mine(node: &RealNode, pd: [u8; 32], count: usize) {
+fn mine(node: &RealNode, pd: [u8; 52], count: usize) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + 120;
@@ -43,7 +43,9 @@ fn mine(node: &RealNode, pd: [u8; 32], count: usize) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -56,7 +58,7 @@ fn mine(node: &RealNode, pd: [u8; 32], count: usize) {
 struct Client(RealNode);
 
 impl NodeClient for Client {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         let n = self.0.lock().unwrap();
         Ok((n.state().tip().height, n.state().tip().id))
     }
@@ -93,7 +95,7 @@ impl NodeClient for Client {
             .ok_or_else(|| WalletError::Node("outside window".into()))
     }
 
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         let mut n = self.0.lock().unwrap();
         n.submit_tx(tx.clone(), w.clone(), NOW)
             .map_err(|e| WalletError::Rejected(e.to_string()))?;
@@ -155,50 +157,6 @@ fn wallet_to_node_with_real_stark_proofs() {
     assert_eq!(b.balance().unwrap().total, u128::from(103 * COIN));
 }
 
-/// An authorized account (owner type 1, 02 §2.8) spends with a real proof: the software
-/// signer signs `txid`, the wallet proves with the signature in the slot (07 §7.14) and the
-/// node verifies with the real verifier; the recipient is credited. A forged signature (another
-/// key's) is refused locally before proving.
-#[test]
-fn authorized_account_spends_with_real_proofs() {
-    let node = real_node();
-    let mut c = cfg();
-    c.allow_insecure_prover = false;
-    let (mut a, _) = Wallet::create_authorized(
-        None,
-        "",
-        c,
-        Box::new(Client(node.clone())),
-        "",
-        Some(0),
-        0,
-        4,
-    )
-    .unwrap();
-    a.set_prover(Box::new(StarkProver::new()));
-    a.set_verifier(Box::new(StarkVerifier::new()));
-    let mut a = with_mock_pow(a);
-    let mut b = real_wallet(&node);
-    mine(&node, a.subaddress_pd(0).unwrap(), 80);
-    a.sync().unwrap();
-    let before = a.balance().unwrap().total;
-    let p = a
-        .build_transfer(&req(&b.address(1).unwrap(), 3 * COIN))
-        .unwrap();
-    assert!(a.sent(&p.txid).unwrap().unwrap().signed);
-    assert_eq!(a.signer_status().unwrap().unwrap().next_leaf, 1);
-    a.broadcast(&p.txid).unwrap();
-    mine(&node, BURN, 1);
-    assert_eq!(node.lock().unwrap().mempool().len(), 0, "mined");
-    b.sync().unwrap();
-    a.sync().unwrap();
-    assert_eq!(b.balance().unwrap().total, u128::from(3 * COIN));
-    assert_eq!(
-        a.balance().unwrap().total,
-        before - u128::from(3 * COIN) - u128::from(p.fee)
-    );
-}
-
 #[test]
 fn real_node_rejects_mock_proofs() {
     let node = real_node();
@@ -224,7 +182,9 @@ fn solved(node: &RealNode, mut h: Header, body: &BlockBody, w: &[Witness]) -> He
     let seed = n.next_seed_id();
     let target = n.next_target();
     while !kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;

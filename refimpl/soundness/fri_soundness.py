@@ -116,6 +116,9 @@ class Params:
     deep_bound: str = "ethstark"  # ethstark | habock
     constraint_batching: str = "powers"  # powers | independent
     fri_batching: str = "powers"         # powers | independent
+    # figure of merit when m is optimised and for --min-queries: "classical" = ethSTARK Cor. 3
+    # total (default), "quantum" = quantum_bits (CMS19 work-normalised, the pq128 target)
+    objective: str = "classical"
     bciks_denominator: float = 2.0  # 2: BCIKS20 Lemma 8.2/Thm 8.3, ethSTARK Eq.(10); 3: Thm 7.4 / ethSTARK Thm 5
     # lookups (optional)
     lookups: int = 0            # number of looked-up columns/expressions M
@@ -456,14 +459,20 @@ def analyse(P: Params) -> Tuple[Analysis, List[Analysis]]:
                 if P.m is not None:
                     raise ValueError(f"m={m} is too large for this trace length / rate")
                 continue
-            if best_j is None or an.total_bits > best_j.total_bits:
+            if best_j is None or score(an) > score(best_j):
                 best_j = an
         if best_j is not None:
             cands.append(best_j)
     if not cands:
         raise ValueError("no admissible regime")
-    best = max(cands, key=lambda a: a.total_bits)
+    best = max(cands, key=score)
     return best, cands
+
+
+def score(an: Analysis) -> float:
+    """The figure an analysis is ranked by: P.objective selects the classical total or the
+    quantum work-normalised bits."""
+    return quantum_bits(an) if an.params.objective == "quantum" else an.total_bits
 
 
 # ----------------------------------------------------------------------------
@@ -514,17 +523,25 @@ def min_queries(P: Params, target: Optional[float] = None, max_s: int = 5000):
             an = analyse_johnson(base, m)
             if an is not None:
                 cands.append(an)
+    quantum = P.objective == "quantum"
     for an in cands:
-        pre_bits = -an.log2_pre_query - 1.0
-        cap = min(pre_bits, an.lambda_hash)
+        if quantum:
+            # quantum_bits = min(-log2 eps_rbr / 2, kappa/3): the query term needs 2*target bits
+            pre_bits = -an.log2_pre_query / 2.0
+            cap = min(pre_bits, an.params.kappa / 3.0)
+            goal = 2.0 * target
+        else:
+            pre_bits = -an.log2_pre_query - 1.0
+            cap = min(pre_bits, an.lambda_hash)
+            goal = target + 1.0
         if ceiling is None or cap > ceiling[0]:
             ceiling = (cap, an)
         if cap < target:
             continue
         per_query = -math.log2(an.alpha)
-        need = target + 1.0 - P.grind_query
+        need = goal - P.grind_query
         s = max(0, math.ceil(need / per_query - 1e-12))
-        while s * per_query + P.grind_query + 1e-12 < target + 1.0:
+        while s * per_query + P.grind_query + 1e-12 < goal:
             s += 1
         if s > max_s:
             continue
@@ -717,6 +734,9 @@ def parse_args(argv=None):
     g.add_argument("--constraint-batching", choices=["powers", "independent"], default="powers")
     g.add_argument("--fri-batching", choices=["powers", "independent"], default="powers")
     g.add_argument("--bciks-denominator", type=float, default=2.0, choices=[2.0, 3.0])
+    g.add_argument("--objective", choices=["classical", "quantum"], default="classical",
+                   help="figure maximised over m and targeted by --min-queries: classical total"
+                        " (ethSTARK Cor. 3) or quantum work-normalised bits (CMS19)")
     g = ap.add_argument_group("hash / Fiat-Shamir")
     g.add_argument("--digest-elems", type=int, default=10)
     g.add_argument("--hash-bits", type=float, default=None, help="override Merkle digest size in bits")
@@ -754,7 +774,7 @@ def params_from_args(a) -> Params:
         grind_deep=a.grind_deep, grind_ali=a.grind_ali, grind_lookup=a.grind_lookup,
         m=a.m, regime=a.regime, gap_bound=a.gap_bound, deep_bound=a.deep_bound,
         constraint_batching=a.constraint_batching, fri_batching=a.fri_batching,
-        bciks_denominator=a.bciks_denominator, lookups=a.lookups,
+        bciks_denominator=a.bciks_denominator, objective=a.objective, lookups=a.lookups,
         lookup_table_rows=a.lookup_table_rows, lookup_tuple_width=a.lookup_tuple_width,
         digest_elems=a.digest_elems, hash_bits=a.hash_bits, budget_log=a.budget_log,
         quantum_budget_log=a.quantum_budget_log, target=a.target)

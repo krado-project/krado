@@ -58,11 +58,14 @@ const KNOWN_PER_PEER: usize = 4096;
 const MAX_REQUESTS: usize = 50_000;
 /// Recent verification durations kept for sampling (L8).
 const VERIFY_SAMPLES: usize = 32;
-/// Assumed verification time before any was measured (L8).
-const DEFAULT_VERIFY_TIME: Duration = Duration::from_millis(100);
+/// Assumed verification time before any was measured (L8): a Q128 transaction proof verifies
+/// in 87 / 110 ms (2→2 / 8→2, one thread, loaded 32-vCPU box) at the parameters of D384,
+/// 191 / 263 ms there at 285 queries (D350), V1 in ~20 ms; 150 ms stays a safe upper guess.
+const DEFAULT_VERIFY_TIME: Duration = Duration::from_millis(150);
 /// Maximum outstanding `GetEpochProof` entries per peer (06 §6.3, D181; M3).
 const MAX_EPOCH_REQUESTS_PER_PEER: usize = 16;
-/// Maximum outstanding `GetTx` entries per peer.
+/// Maximum outstanding `GetTx` entries per peer (fewer if one reply cannot carry them,
+/// [`max_tx_requests_per_peer`]).
 const MAX_TX_REQUESTS_PER_PEER: usize = 256;
 /// Proof verifications in flight per peer.
 const MAX_VERIFY_PER_PEER: usize = 2;
@@ -70,8 +73,22 @@ const MAX_VERIFY_PER_PEER: usize = 2;
 const MAX_VERIFY_QUEUE: usize = 32;
 /// Bytes of queued or launched relay proof inputs, all peers (D205).
 const VERIFY_QUEUE_BYTES: usize = 128 * 1024 * 1024;
-/// Blocks submitted to the node per blocking call.
-const SUBMIT_BATCH: usize = 16;
+/// Outstanding `GetTx` entries per peer: as many as one `GetTx` reply carries
+/// (`GET_TX_BUDGET` / largest `WITNESS_MAX`: 51 with Q128's 1.30 MB, 195 with V1's 0.34 MB),
+/// at most [`MAX_TX_REQUESTS_PER_PEER`]; the rest would only time out (D350).
+fn max_tx_requests_per_peer(witness_max: &[u64]) -> usize {
+    let w = witness_max.iter().copied().max().unwrap_or(1).max(1);
+    let n = u64::try_from(peer::GET_TX_BUDGET).unwrap_or(u64::MAX) / w;
+    usize::try_from(n)
+        .unwrap_or(usize::MAX)
+        .clamp(1, MAX_TX_REQUESTS_PER_PEER)
+}
+
+/// Blocks submitted to the node per blocking call (under the node lock). Transaction proofs of a
+/// block are verified one after another: a full block at the floor median (2·Z / 138 544 ≈ 57
+/// Q128 proofs × 70–120 ms, D392) takes 4–7 s, so 4 blocks hold the lock about as long as 16
+/// did with V1 (≈ 98 proofs × 20 ms each).
+const SUBMIT_BATCH: usize = 4;
 /// Longest chain extension announced block by block.
 const MAX_ANNOUNCE: u64 = 8;
 /// Minimum time between unsolicited header re-syncs with one peer.
@@ -192,13 +209,16 @@ pub(crate) enum Via {
     Direct,
     /// Through the Tor SOCKS5 proxy (onion and clearnet addresses).
     Tor,
+    /// Through the plain SOCKS5 proxy of [`NetConfig::proxy`] (clearnet addresses only; a
+    /// clearnet-zone connection under every clearnet rule, D381).
+    Proxy,
 }
 
 impl Via {
     /// The network a connection made this way runs over.
     fn kind(self) -> ConnKind {
         match self {
-            Via::Direct => ConnKind::Clearnet,
+            Via::Direct | Via::Proxy => ConnKind::Clearnet,
             Via::Tor => ConnKind::Tor,
         }
     }
@@ -206,8 +226,11 @@ impl Via {
     /// Whether `a` can be reached this way.
     fn reaches(self, a: &PeerAddr) -> bool {
         match (self, a) {
-            (Via::Direct, PeerAddr::Anon(_)) => false,
-            (Via::Direct | Via::Tor, PeerAddr::Ipv4 { .. } | PeerAddr::Ipv6 { .. })
+            (Via::Direct | Via::Proxy, PeerAddr::Anon(_)) => false,
+            (
+                Via::Direct | Via::Tor | Via::Proxy,
+                PeerAddr::Ipv4 { .. } | PeerAddr::Ipv6 { .. },
+            )
             | (Via::Tor, PeerAddr::Anon(_)) => true,
         }
     }
@@ -513,6 +536,11 @@ struct Manager<N: NetNode> {
     verify_times: VecDeque<Duration>,
     /// Matching fluffed copies whose simulated verification delay has not ended (L8).
     delayed_fluffs: Vec<(Instant, TxInv, PeerId)>,
+    /// Earliest time of the next "no clearnet-zone peer" warning (D380).
+    next_no_blocks_warn: Instant,
+    /// Own transactions of a `tx_proxy_only` node re-sent after their embargo expired, with
+    /// the Tor-zone relays that had them (06 §6.3, D380).
+    restemmed: HashMap<TxId, Vec<PeerId>>,
     /// Longest low-work header chain kept per peer.
     presync_max: usize,
     /// Deepest fork worth following (blocks below the tip).
@@ -645,6 +673,8 @@ pub(crate) fn spawn<N: NetNode>(s: Setup<N>) -> JoinHandle<()> {
         own: BoundedSet::new(10_000),
         verify_times: VecDeque::new(),
         delayed_fluffs: Vec::new(),
+        next_no_blocks_warn: Instant::now(),
+        restemmed: HashMap::new(),
         presync_max,
         horizon,
         start: Instant::now(),
@@ -795,6 +825,7 @@ async fn dial(
     transport: Transport,
     d: &Dial,
     tor_proxy: Option<SocketAddr>,
+    proxy: Option<SocketAddr>,
     default_port: u16,
 ) -> Result<PeerStream, TransportError> {
     if !d.via.reaches(&d.addr) {
@@ -828,6 +859,15 @@ async fn dial(
             };
             match (via, tor_proxy) {
                 (Via::Direct, _) => transport.connect(sa).await,
+                // The proxy is asked for the IP address and port: nothing is resolved locally.
+                (Via::Proxy, _) => match proxy {
+                    Some(px) => {
+                        transport
+                            .connect_via_socks5(px, (&sa.ip().to_string(), sa.port()))
+                            .await
+                    }
+                    None => Err(TransportError::InvalidTarget("no proxy configured")),
+                },
                 (Via::Tor, Some(px)) => {
                     transport
                         .connect_via_socks5_with_auth(
@@ -1008,15 +1048,20 @@ impl<N: NetNode> Manager<N> {
     /// service) it carries our own onion address (06 §6.8, D42, D140). The services are the
     /// zone's (D177): `ONION` only in the Tor zone, `PUBLIC_RPC` only where our endpoint may be
     /// advertised.
-    fn hello(&self, zone: Zone, kind: ConnKind) -> Hello {
+    fn hello(&self, zone: Zone, direct: bool) -> Hello {
         // Never on clearnet: it would tell every clearnet peer that the node runs Tor (L1).
         // The peer task samples dynamic HISTORY/ARCHIVE readiness with the height (D226).
         let mut services = Services(self.cfg.services.bits() & !Services::ONION.bits());
         if zone == Zone::Tor && self.cfg.tor_proxy.is_some() {
             services = services | Services::ONION;
         }
+        if zone == Zone::Tor {
+            // The Tor zone serves no snapshot, history or archive (D380).
+            let served = Services::SNAPSHOT | Services::HISTORY | Services::ARCHIVE;
+            services = Services(services.bits() & !served.bits());
+        }
         // `PUBLIC_RPC` only over the network of the advertised endpoint (06 §6.8, D42).
-        if self.advertises_rpc_on(zone, kind) {
+        if self.advertises_rpc_on(zone, direct) {
             services = services | Services::PUBLIC_RPC;
         }
         Hello {
@@ -1041,10 +1086,11 @@ impl<N: NetNode> Manager<N> {
     /// connection (a connection through a Tor exit is in the clearnet zone, but the node keeps
     /// such connections apart from its address, L2), an onion endpoint only to or from an
     /// onion service.
-    fn advertises_rpc_on(&self, zone: Zone, kind: ConnKind) -> bool {
-        self.cfg.public_rpc.as_ref().is_some_and(|a| {
-            Zone::of_addr(a) == zone && (zone == Zone::Tor || kind == ConnKind::Clearnet)
-        })
+    fn advertises_rpc_on(&self, zone: Zone, direct: bool) -> bool {
+        self.cfg
+            .public_rpc
+            .as_ref()
+            .is_some_and(|a| Zone::of_addr(a) == zone && (zone == Zone::Tor || direct))
     }
 
     /// Whether the public RPC endpoints of `zone` may be handed to wallets (`get_public_nodes`,
@@ -1105,7 +1151,8 @@ impl<N: NetNode> Manager<N> {
                     .map(|s| s.ip().to_string())
                     .unwrap_or_default(),
             ),
-            (a, Via::Direct) => prefix_key(
+            // Through the plain proxy the peer is still known by its IP address (D381).
+            (a, Via::Direct | Via::Proxy) => prefix_key(
                 socket_addr(a).map_or(IpAddr::from([0, 0, 0, 0]), |s| s.ip()),
                 self.cfg.ban_prefix_v4,
                 self.cfg.ban_prefix_v6,
@@ -1158,21 +1205,50 @@ impl<N: NetNode> Manager<N> {
         });
     }
 
+    /// Ready peers that carry blocks: those of the clearnet zone. The Tor zone carries only
+    /// stem transactions and its addresses (06 §6.8, D380): nothing about blocks, epoch proofs,
+    /// snapshots or history is sent to, requested from or synced with a Tor-zone peer.
     fn ready_peers(&self) -> Vec<PeerId> {
         self.peers
             .iter()
-            .filter(|(_, p)| p.ready)
+            .filter(|(_, p)| p.ready && p.zone == Zone::Clearnet)
             .map(|(id, _)| *id)
             .collect()
     }
 
-    /// Ready outbound peers; with `anon_only`, those over Tor only.
-    fn outbound(&self, anon_only: bool) -> Vec<PeerId> {
+    /// Logs (at most once a minute) that the node has ready Tor-zone peers but no ready
+    /// clearnet-zone peer: the Tor zone carries no blocks (D380), so it cannot sync.
+    fn warn_no_block_source(&mut self) {
+        let now = Instant::now();
+        if self.next_no_blocks_warn > now
+            || !self.ready_peers().is_empty()
+            || !self.peers.values().any(|p| p.ready && p.zone == Zone::Tor)
+        {
+            return;
+        }
+        self.next_no_blocks_warn = now + Duration::from_secs(60);
+        tracing::warn!(
+            "only Tor-zone peers: they carry no blocks (D380); the node cannot sync until a \
+             clearnet-zone connection (direct, through --proxy, or through Tor exits with \
+             --tor-only) is up"
+        );
+    }
+
+    /// Whether `peer` is a ready peer of the clearnet zone ([`Self::ready_peers`]).
+    fn carries_blocks(&self, peer: PeerId) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|p| p.ready && p.zone == Zone::Clearnet)
+    }
+
+    /// Ready outbound peers; with `tor_zone`, those of the Tor zone only (the stem relays of a
+    /// node that sends its own transactions only over Tor, 06 §6.3, D380).
+    fn outbound(&self, tor_zone: bool) -> Vec<PeerId> {
         let mut v: Vec<PeerId> = self
             .peers
             .iter()
             .filter(|(_, p)| p.ready && p.direction == Direction::Outbound && !p.feeler)
-            .filter(|(_, p)| !anon_only || p.kind != ConnKind::Clearnet)
+            .filter(|(_, p)| !tor_zone || p.zone == Zone::Tor)
             .map(|(id, _)| *id)
             .collect();
         v.sort_unstable();
@@ -1338,23 +1414,23 @@ impl<N: NetNode> Manager<N> {
             self.drop_alternates(&wtxid);
             return;
         }
+        let cap = max_tx_requests_per_peer(&self.params.witness_max);
         loop {
-            let mut best: Vec<(usize, (bool, u32, u64))> =
-                alts.iter()
-                    .enumerate()
-                    .filter_map(|(i, a)| {
-                        let p = self.peers.get(a)?;
-                        (p.ready && p.tx_requested < MAX_TX_REQUESTS_PER_PEER && !self.behind(*a))
-                            .then(|| {
-                                let rank = (
-                                    p.direction != Direction::Outbound,
-                                    p.tx_unanswered,
-                                    random_below(1 << 32),
-                                );
-                                (i, rank)
-                            })
+            let mut best: Vec<(usize, (bool, u32, u64))> = alts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let p = self.peers.get(a)?;
+                    (p.ready && p.tx_requested < cap && !self.behind(*a)).then(|| {
+                        let rank = (
+                            p.direction != Direction::Outbound,
+                            p.tx_unanswered,
+                            random_below(1 << 32),
+                        );
+                        (i, rank)
                     })
-                    .collect();
+                })
+                .collect();
             best.sort_by_key(|(_, r)| *r);
             let Some((i, _)) = best.first().copied() else {
                 break;
@@ -1663,6 +1739,7 @@ impl<N: NetNode> Manager<N> {
                 resume.push((*id, r));
             }
             if p.ready
+                && p.zone == Zone::Clearnet
                 && p.header_wire.is_none()
                 && p.headers_since.is_none()
                 && !p.headers_checking
@@ -1707,6 +1784,7 @@ impl<N: NetNode> Manager<N> {
         self.history_tick().await;
         self.tail_proofs_tick().await;
         self.dandelion_tick().await;
+        self.warn_no_block_source();
         self.flush_due_invs();
         self.fluff_delayed_copies(now).await;
         self.connect_more();
@@ -1916,8 +1994,15 @@ impl<N: NetNode> Manager<N> {
             Remote::Onion { circuit: Some(c) } => (BanKey::Circuit(*c), None),
             Remote::Onion { circuit: None } => (BanKey::Conn(id), None),
             Remote::Direct(sa) => (self.ban_key_of(&remote), Some(canonical_ip(sa.ip()))),
-            Remote::Socks5 { .. } => (self.ban_key_of(&remote), None),
+            Remote::Socks5 { .. } => match &dial {
+                Some(d) if d.via == Via::Proxy => (self.dial_ban_key(d), None),
+                _ => (self.ban_key_of(&remote), None),
+            },
         };
+        // A direct connection (not through Tor or the plain proxy): the only one over which
+        // the node's IP public RPC endpoint is advertised (L2, D381).
+        let direct =
+            kind == ConnKind::Clearnet && dial.as_ref().is_none_or(|d| d.via == Via::Direct);
         let traffic = self.stats.register(id, &remote, direction, kind);
         let (out, out_rx) = OutQueue::new(
             Arc::clone(&self.shared.out_total),
@@ -1929,8 +2014,9 @@ impl<N: NetNode> Manager<N> {
             node: Arc::clone(&self.node),
             events: self.events_tx.clone(),
             out: out.clone(),
-            hello: self.hello(zone, kind),
-            history_allowed: !self.cfg.state_only,
+            hello: self.hello(zone, direct),
+            history_allowed: !self.cfg.state_only && zone == Zone::Clearnet,
+            tor_zone: zone == Zone::Tor,
             kind,
             framing: self.cfg.framing.clone(),
             ping_interval: self.cfg.ping_interval,
@@ -1993,7 +2079,7 @@ impl<N: NetNode> Manager<N> {
                 got_peers: false,
                 answered_getpeers: false,
                 version: 0,
-                advertises_rpc: self.advertises_rpc_on(zone, kind),
+                advertises_rpc: self.advertises_rpc_on(zone, direct),
                 got_rpc_endpoint: false,
                 got_public_nodes: false,
                 verifying: 0,
@@ -2087,6 +2173,14 @@ impl<N: NetNode> Manager<N> {
         {
             p.getpeers_sent = true;
         }
+        if !self.carries_blocks(peer) {
+            // A Tor-zone peer: stem transactions and addresses only, no sync (D380).
+            if outbound {
+                self.retry_held().await;
+            }
+            self.warn_no_block_source();
+            return;
+        }
         if self.snap.active() {
             self.snap_on_ready(peer).await;
         } else {
@@ -2159,6 +2253,23 @@ impl<N: NetNode> Manager<N> {
             return;
         }
         if !p.ready {
+            return;
+        }
+        if p.zone == Zone::Tor
+            && matches!(
+                msg,
+                Message::CompactBlock(_) | Message::InvTx(_) | Message::InvEpochProof(_)
+            )
+        {
+            // The Tor zone carries stem transactions only (06 §6.8, D380): an announcement of a
+            // block, a fluff-phase transaction or an epoch proof is ignored without penalty, as
+            // messages of the other zone are (node policy: an older node may still send them).
+            // Replies were never requested here and stay unsolicited (scored below).
+            tracing::debug!(
+                peer,
+                "{:?} ignored on a Tor-zone connection",
+                msg.message_type()
+            );
             return;
         }
         match msg {
@@ -2520,6 +2631,7 @@ impl<N: NetNode> Manager<N> {
         match zone {
             Zone::Tor => self.cfg.tor_proxy.map(|_| Via::Tor),
             Zone::Clearnet if self.cfg.tor_only => Some(Via::Tor),
+            Zone::Clearnet if self.cfg.proxy.is_some() => Some(Via::Proxy),
             Zone::Clearnet => Some(Via::Direct),
         }
     }
@@ -2654,18 +2766,12 @@ impl<N: NetNode> Manager<N> {
             .filter(|(_, e)| e.persistent && e.next_try <= now)
             .map(|(a, _)| a.clone())
             .collect();
-        let mut vias = vec![via];
-        if zone == Zone::Clearnet && via == Via::Direct && self.cfg.tor_proxy.is_some() {
-            vias.push(Via::Tor);
-        }
+        // One way per zone: a configured clearnet peer is no longer also dialled through Tor
+        // (that connection is in the clearnet zone, which never carries own transactions of a
+        // `tx_proxy_only` node any more, D380).
         for a in configured {
-            for v in &vias {
-                if out.len() < n && usable(self, &out, &a, *v) {
-                    out.push(Dial {
-                        addr: a.clone(),
-                        via: *v,
-                    });
-                }
+            if out.len() < n && usable(self, &out, &a, via) {
+                out.push(Dial { addr: a, via });
             }
         }
         if exclusive {
@@ -2725,10 +2831,10 @@ impl<N: NetNode> Manager<N> {
         self.dialing.insert(d.clone());
         let transport = self.transport.clone();
         let events = self.events_tx.clone();
-        let tor_proxy = self.cfg.tor_proxy;
+        let (tor_proxy, proxy) = (self.cfg.tor_proxy, self.cfg.proxy);
         let port = self.cfg.default_port;
         tokio::spawn(async move {
-            let result = dial(transport, &d, tor_proxy, port)
+            let result = dial(transport, &d, tor_proxy, proxy, port)
                 .await
                 .map_err(|e| e.to_string());
             let _ = events.send(Event::Dialed { dial: d, result }).await;
@@ -2766,7 +2872,7 @@ impl<N: NetNode> Manager<N> {
             peer,
             Message::GetHeaders {
                 locator,
-                stop: [0; 32],
+                stop: [0; 48],
             },
         ) && let Some(p) = self.peers.get_mut(&peer)
         {
@@ -3337,6 +3443,7 @@ impl<N: NetNode> Manager<N> {
         };
         for txid in gone {
             self.stem.remove(&txid);
+            self.restemmed.remove(&txid);
             self.held.retain(|h| *h != txid);
             self.dandelion.seen_fluffed(&txid);
         }
@@ -3737,7 +3844,7 @@ impl<N: NetNode> Manager<N> {
         let targets: Vec<PeerId> = self
             .peers
             .iter()
-            .filter(|(_, p)| p.ready && !p.known_blocks.contains(&id))
+            .filter(|(_, p)| p.ready && p.zone == Zone::Clearnet && !p.known_blocks.contains(&id))
             .map(|(k, _)| *k)
             .collect();
         for peer in targets {
@@ -3845,10 +3952,8 @@ impl<N: NetNode> Manager<N> {
                 .map(|e| e as &dyn relay::PoolTx)
                 .chain(recent);
             let m = relay::match_pool(pool, nonce, &sids);
-            let stem_used = !stem_ok.is_empty()
-                && m.iter()
-                    .flatten()
-                    .any(|(t, _)| stem_ok.contains(&ids::txid(t)));
+            let stem_used =
+                !stem_ok.is_empty() && m.iter().flatten().any(|r| stem_ok.contains(&r.txid));
             (m, stem_used)
         })
         .await
@@ -3876,6 +3981,19 @@ impl<N: NetNode> Manager<N> {
                 partial
             };
             self.submit_compact(id, partial).await;
+            return;
+        }
+        if partial.missing_bound() > relay::PARTIAL_PER_PEER {
+            // The missing transactions alone could exceed what one peer may make us store
+            // (D364): download the block in full instead (`BlockData` + paged `GetWitness`,
+            // which takes the witnesses the pools hold and fetches only the rest).
+            tracing::debug!(
+                peer,
+                "compact block: missing part over budget, full download"
+            );
+            self.compact_late.insert((peer, id));
+            self.download.add(id, partial.header, peer, work, work);
+            self.schedule_downloads();
             return;
         }
         let indexes = partial.request();
@@ -3911,12 +4029,28 @@ impl<N: NetNode> Manager<N> {
         let from = partial.from;
         let work = partial.work;
         let header = partial.header.clone();
-        let Some((h, b, w)) = partial.into_block() else {
-            self.schedule_downloads();
+        // The matched pool transactions are taken from the pools only now (D364), under the
+        // same lock as the submission.
+        let Some(r) = with_node(&self.node, move |n| {
+            let block = partial.into_block(|r| {
+                relay::resolve_pool(n.mempool(), n.stem_pool(), n.recent_txs(), r)
+            })?;
+            let (h, b, w) = block;
+            Some(n.submit_block(h, b, w, Some(work)))
+        })
+        .await
+        else {
             return;
         };
-        let Some(r) = with_node(&self.node, move |n| n.submit_block(h, b, w, Some(work))).await
-        else {
+        let Some(r) = r else {
+            // A matched transaction left the pools meanwhile: download the block in full.
+            tracing::debug!(
+                peer = from,
+                "compact block: pool transaction gone, full download"
+            );
+            self.compact_late.insert((from, id));
+            self.download.add(id, header, from, work, work);
+            self.schedule_downloads();
             return;
         };
         if matches!(r, Err(NodeError::Orphan)) {
@@ -4070,7 +4204,9 @@ impl<N: NetNode> Manager<N> {
                 continue;
             }
             // (`contains_key`: a wtxid listed twice in one `InvTx` is requested once.)
-            if self.tx_requests.len() < MAX_REQUESTS && requested < MAX_TX_REQUESTS_PER_PEER {
+            if self.tx_requests.len() < MAX_REQUESTS
+                && requested < max_tx_requests_per_peer(&self.params.witness_max)
+            {
                 self.tx_wait.remove(&inv.wtxid);
                 self.tx_requests.insert(inv.wtxid, (peer, now));
                 requested += 1;
@@ -4348,16 +4484,22 @@ impl<N: NetNode> Manager<N> {
         self.verification_done(from, slot);
     }
 
-    /// Fluff phase: announce to every peer that does not know it. Own transactions of a
-    /// node with `tx_proxy_only` are announced over Tor connections only.
+    /// Fluff phase: announce to every clearnet-zone peer that does not know it (06 §6.3,
+    /// D380). Own transactions of a node with `tx_proxy_only` are never announced.
     fn fluff(&mut self, inv: TxInv, except: Option<PeerId>) {
         self.dandelion.seen_fluffed(&inv.txid);
-        let anon_only = self.cfg.tx_proxy_only && self.own.contains(&inv.txid);
+        // Never an own transaction of a node that sends them only over Tor: it re-stems them
+        // instead ([`Self::restem_own`]); this is the last line of defence.
+        if self.cfg.tx_proxy_only && self.own.contains(&inv.txid) {
+            tracing::debug!("own transaction not announced: tx-proxy-only (D380)");
+            return;
+        }
+        // Clearnet-zone peers only: the Tor zone carries no fluff (06 §6.8, D380).
         let targets: Vec<PeerId> = self
             .peers
             .iter()
             .filter(|(id, p)| p.ready && Some(**id) != except && !p.known_txs.contains(&inv.txid))
-            .filter(|(_, p)| !anon_only || p.kind != ConnKind::Clearnet)
+            .filter(|(_, p)| p.zone == Zone::Clearnet)
             .map(|(id, _)| *id)
             .collect();
         // Queued per peer and announced after a random delay (L4, Q2; 06 §6.3, D181).
@@ -4462,9 +4604,15 @@ impl<N: NetNode> Manager<N> {
             return;
         };
         self.stem.remove(&txid);
+        self.restemmed.remove(&txid);
         self.held.retain(|h| *h != txid);
         self.delayed_fluffs.retain(|(_, inv, _)| inv.txid != txid);
         self.dandelion.seen_fluffed(&txid);
+        if self.cfg.tx_proxy_only && self.own.contains(&txid) {
+            // Back in a clearnet fluff (or a block): its stem ends; the node itself still
+            // never announces it (06 §6.3, D380).
+            return;
+        }
         if let Some(wtxid) = result {
             self.fluff(TxInv { txid, wtxid }, except);
         }
@@ -4540,6 +4688,60 @@ impl<N: NetNode> Manager<N> {
         }
     }
 
+    /// The embargo of an own transaction of a `tx_proxy_only` node expired (06 §6.3, D380):
+    /// the Tor zone carries no fluff and the node never announces its own transactions on
+    /// clearnet, so it sends the transaction on the stem again, to a Tor-zone relay that has
+    /// not had it yet (else to one again), with a new embargo — until it comes back in a
+    /// clearnet fluff (identical copy, [`Self::fluff_stem`]) or in a block, or leaves the stem
+    /// pool ([`Self::sync_stem`]). Without a Tor-zone relay it is held.
+    async fn restem_own(&mut self, txid: TxId) {
+        let t = with_node(&self.node, move |n| n.stem_tx(&txid))
+            .await
+            .flatten();
+        let Some((tx, witness)) = t else {
+            self.held.retain(|h| *h != txid);
+            self.stem.remove(&txid);
+            self.restemmed.remove(&txid);
+            return;
+        };
+        let outbound = self.outbound(true);
+        let now = self.now_secs();
+        let mut tried = self.restemmed.remove(&txid).unwrap_or_default();
+        for p in self.stem.get(&txid).into_iter().flatten() {
+            if !tried.contains(p) {
+                tried.push(*p);
+            }
+        }
+        let route = self
+            .dandelion
+            .route_own_again(txid, now, &outbound, &tried, &mut OsRng);
+        let sent = match route {
+            Route::Stem(p) => {
+                let msg = Message::StemTx(Box::new(TxWithWitness { tx, witness }));
+                let ok = self.send(p, msg);
+                if ok {
+                    self.stem_knower(txid, p);
+                    if let Some(peer) = self.peers.get_mut(&p) {
+                        peer.known_txs.insert(txid);
+                    }
+                    if !tried.contains(&p) {
+                        tried.push(p);
+                    }
+                    tracing::debug!(peer = p, "embargo expired: own transaction re-stemmed");
+                } else {
+                    self.dandelion.own_not_sent(&txid);
+                }
+                ok
+            }
+            Route::Hold | Route::Fluff => false,
+        };
+        self.restemmed.insert(txid, tried);
+        if !sent && !self.held.contains(&txid) {
+            tracing::debug!("embargo expired, no Tor-zone relay: holding own transaction");
+            self.held.push(txid);
+        }
+    }
+
     async fn retry_held(&mut self) {
         for txid in self.held.clone() {
             self.route_own(txid).await;
@@ -4551,6 +4753,10 @@ impl<N: NetNode> Manager<N> {
         let mut due = self.dandelion.expired(now);
         due.retain(|t| self.stem.contains_key(t));
         for txid in due {
+            if self.cfg.tx_proxy_only && self.own.contains(&txid) {
+                self.restem_own(txid).await;
+                continue;
+            }
             tracing::debug!("embargo expired: fluffing");
             self.fluff_stem(txid, None, None).await;
         }

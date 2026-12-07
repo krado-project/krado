@@ -12,7 +12,7 @@ use std::time::Instant;
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::params::{BLOCK_TIME, COINBASE_MATURITY, Params};
 use kd_consensus::state::{ChainState, EPOCH_SYSTEM_ID};
-use kd_core::crypto::{digest_fe, wide_bytes};
+use kd_core::crypto::{wide_bytes, wide_fe};
 use kd_core::ids::{block_id, txid};
 use kd_core::note::coinbase_cm;
 use kd_core::types::{BlockBody, EpochProof, Header, Proof, Witness, decode_witnesses};
@@ -32,7 +32,7 @@ use kd_wallet::records::{Dest, NoteRec, Source};
 use kd_wallet::{TransferRequest, Wallet, WalletConfig};
 
 const BTC: [u8; 32] = [0xd7; 32];
-const BURN: [u8; 32] = [0; 32];
+const BURN: [u8; 52] = [0; 52];
 const PAYMENT: u64 = 2_000_000_000_000;
 const LOSING_DEPTH: u64 = 101;
 const NONCE_BUDGET: u64 = 1 << 16;
@@ -74,7 +74,7 @@ fn wallet(params: &Params, url: &str, tag: u8) -> Wallet {
     .expect("wallet with real STARKs and RandomX")
 }
 
-fn mine(node: &mut Node, miner: &Miner, pd: [u8; 32]) {
+fn mine(node: &mut Node, miner: &Miner, pd: [u8; 52]) {
     // Exact ASERT spacing keeps both sides at the unmodified devnet target. The timestamps
     // are in the past; no fake wall clock, future-time override or difficulty shortcut.
     let t = node.state().tip().timestamp + u64::try_from(BLOCK_TIME).expect("block time");
@@ -84,7 +84,7 @@ fn mine(node: &mut Node, miner: &Miner, pd: [u8; 32]) {
     let header = miner
         .solve(
             &header,
-            &node.next_seed_id(),
+            &kd_pow::rx_key(&node.next_seed_id()),
             target,
             &AtomicBool::new(false),
             NONCE_BUDGET,
@@ -145,7 +145,9 @@ fn prove_common_epoch(node: &Node, params: &Params) -> EpochProof {
     for h in 1..params.epoch_len {
         let (header, body, witnesses) = main_block(node, h);
         let seed = node.seed_id(h, &header.prev_id).expect("RandomX seed");
-        let hash = pow.pow_hash(&seed, &header.encode()).expect("RandomX hash");
+        let hash = pow
+            .pow_hash(&kd_pow::rx_key(&seed), &header.encode())
+            .expect("RandomX hash");
         tracker
             .apply(
                 &PoseidonCrypto,
@@ -234,11 +236,11 @@ fn assert_winning_coins(
     losing_notes: &[NoteRec],
     winner: &Node,
     heights: std::ops::RangeInclusive<u64>,
-    pd: [u8; 32],
+    pd: [u8; 52],
     sub: u32,
 ) -> u128 {
     let mut expected = BTreeMap::new();
-    let pd_fe = digest_fe(&pd).expect("canonical payout destination");
+    let pd_fe = wide_fe(&pd).expect("canonical payout destination");
     for h in heights {
         for (i, out) in main_block(winner, h).1.coinbase.outputs.iter().enumerate() {
             if out.pd == pd {

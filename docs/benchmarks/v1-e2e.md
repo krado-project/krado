@@ -7,6 +7,102 @@ PQ TLS 1.3 (`X25519MLKEM768`), devnet parameters (`epoch_len` 20, `EPOCH_MIN_DEP
 transaction proofs (wallets) and real epoch proofs (V1 relations, verified by every daemon with
 the pinned keys of `EpochVerifier::v1`). Nothing is mocked.
 
+## Run of 2026-12-06 at the parameters of D389: phases 1–5 pass, phases 6–8 not run
+
+**Scope (read first).** Only phases 1–5 ran (`KD_E2E_STOP_AFTER_PHASE=5`): payments, claims,
+pruning, fresh nodes 4/5, restore of B. Phases **6 (stall), 7 (reorganisation across an epoch
+boundary and below a snapshot base) and 8 (final agreement of seven nodes, manifests) did not
+run**; the full eight-phase test has not run on these parameters (estimate below). The run
+predates D390–D396 (transaction AIR without the signature slot, re-pinned epoch keys and `VK_C`):
+it is a record of the D389 tree, not of the current one; the run of the current tree follows.
+
+Parameters: the protocol state of D389 (BHT hashes, 13-element digests, transaction proofs
+rate 1/16 / 133 queries, node proofs `log_blowup` 3 / 162 queries, `MAX_EPOCH_PROOF_BYTES`
+3 951 412, `EPOCH_PROOF_WEIGHT` 1 200 000, D367 payouts). Machine: a 32-vCPU x86-64 box with
+256 GB, shared (load 16–33; another job held 66 GB beside the run). Release, generic x86-64,
+debug info off; `RAYON_NUM_THREADS=24` for every process, `krado-aggregator` with `--jobs 2` and
+`--payout-wallet-rpc`, `KD_E2E_DELAY_MS=20000` (miners pause 20 s after each own block so the
+aggregator, ≈ 400 s per one-leaf epoch, keeps up with 20-block epochs), key generation in the run.
+**Result: pass (exit 0), wall 3 h 02 min (10 937 s).** The figures below come from the run's
+`report.json` and logs; the raw output is not kept in the tree.
+
+| phase | time | result |
+|---|---|---|
+| 1 payments (first 80 blocks at the 20 s pause: 1 239 s) | 1 774 s | first contact, contact channel, second subaddress, deposit address, 8→2 mined at 84, 88, 92, 96, 100; balances exact |
+| 2 epochs 0…3 claimed | 5 427 s | key generation of the aggregator 5 214 s (shared box); claimed at 394, 424, 449, 464; payee outputs exact |
+| 3 pruning | 3 655 s | epoch 4 (6 leaves, claimed at 598) pruned on nodes 1, 2, kept on the archival node 3 |
+| 4 fresh nodes 4, 5 | 49 s | base epoch 7 (h 159), chain proof verified with the pinned keys; snapshot after 15 / 47 s, tip after 47 / 48 s; node 4's `HISTORY` replay complete, node 5 holds no old bodies |
+| 5 restore of B | 33 s | balance and transfers exact; payment proofs verify |
+
+Epochs 0–7 proved, submitted (`Accepted`) and claimed, every claim checked in the coinbase
+(leaf count, `P(n)` positions, `split(AGG − min(AGG, F_min · EPOCH_PROOF_WEIGHT), n)`); epoch 8/9
+work was running at the stop. One natural two-miner reorganisation (fork at 462, rewound to 459)
+was followed by the aggregator without loss.
+
+Epoch proofs (38 node proofs): submitted chain proofs 3 566 756 – 3 586 048 B (`MAX_EPOCH_PROOF_BYTES`
+3 951 412); node proofs 3 416 468 – 3 592 912 B. Per node proof, two jobs sharing 24 threads on
+the shared box: leaf 79–284 s (median 153 s, 16 proofs), inner level 2 253–425 s (median 382 s,
+11), levels 3–4 366–435 s (3), chain step 273–471 s (median 423 s, 8) — ≈ 2.3–2.7× the quiet-box
+single-job times of `epoch-q128.md` §6.4 (leaf 65 s, inner 162 s, chain 158 s). Start of an
+epoch's work to its submission once caught up: ≈ 400–440 s for one leaf, 1 093 s of leaves +
+2 185 s of inner nodes for epoch 4 (6 leaves). Peak RSS (VmHWM, sampled every 10 s):
+`krado-aggregator` with two jobs **120.9 GB**; each `kradod` ≤ 0.79 GB; `kd-wallet-cli` 0.37 GB.
+The cgroup reached 249 of 256 GB with the other job (no OOM kill). Bandwidth (`get_net_stats` at
+height 705, framed bytes, in / out): node 1 100.3 / 83.1 MB, node 2 114.6 / 64.0 MB, node 3
+(archival, aggregator's node) 92.2 / 140.3 MB, nodes 4 and 5 33.6 / 43.5 MB each. Data
+directories at the end 48–85 MB.
+
+**Estimate for the full eight phases on these parameters (not run).** Run I proved 177 leaves,
+191 inner nodes and 36 chain steps over ≈ 713 blocks; at the quiet-box single-job costs that is
+177 × 65 + 191 × 162 + 36 × 158 s ≈ 48 100 s ≈ 13.4 h of proving, and the 36 chain steps alone
+are sequential. The stall/catch-up of phase 6 and the re-claims of phase 7 also need the miners
+slowed (as here) so the aggregator can catch up. With one job (RAM: ≈ 58 GB per prover, 121 GB
+seen with two) ≈ 10–14 h; with two jobs on a less loaded box ≈ 7–9 h. Run it with
+`KD_E2E_DELAY_MS=20000` and `KD_E2E_AGG_JOBS` sized to free RAM.
+
+## Run of 2026-12-06 at the parameters of D396: phases 1–5 pass, phases 6–8 not run
+
+**Scope (read first).** This is the run of the current tree. Only phases 1–5 ran
+(`KD_E2E_STOP_AFTER_PHASE=5`): payments, claims, pruning, fresh nodes 4/5, restore of B. Phases
+**6 (stall), 7 (reorganisation across an epoch boundary and below a snapshot base) and 8 (final
+agreement of seven nodes, manifests) did not run**; `report.json` marks the run partial and lists
+them as not run. The full eight-phase test has not run on any Q128 parameters (estimate in
+the section above).
+
+Parameters: the protocol state of D396 — owner type 1 and the transaction proof's signature slot
+removed (D390–D392), epoch relations, keys and constants re-derived (D393–D396;
+`MAX_EPOCH_PROOF_BYTES` 3 955 917, `EPOCH_PROOF_WEIGHT` 1 200 000). Machine: a 32-vCPU x86-64 box
+with AVX-512 and 256 GB, shared: the run went beside the full `scripts/check.sh` gate of the same
+tree, load average 28–40 throughout, so **every time below was measured on a loaded shared box and
+is pessimistic**. Release build; 24 prover threads, `KD_E2E_AGG_JOBS=2` (`krado-aggregator`
+`--jobs 2`), `KD_E2E_DELAY_MS=20000`. **Result: pass (exit 0), wall 3 h 07 min (11 220 s).** The
+figures come from the run's `report.json` and `e2e.log`; the raw output is not kept in the tree.
+
+| phase | time | result |
+|---|---|---|
+| 1 payments (first 80 blocks at the 20 s pause: 1 167 s) | 1 628 s | first contact, contact channel, second subaddress, deposit address, 8→2 mined at 85, 89, 92, 96, 101; B's balance exact (110 000 000 000 000) |
+| 2 epochs 0…3 claimed | 5 905 s | claimed at 414, 444, 469, 487; payee outputs exact |
+| 3 pruning | 3 597 s | epochs 4–8 claimed at 614, 637, 653, 686, 709; epoch 4 (6 leaves) pruned on nodes 1, 2, kept on the archival node 3 |
+| 4 fresh nodes 4, 5 | 52 s | base epoch 8 (h 179), chain proof verified with the pinned keys (`ChainProof` message 3 569 266 B framed); snapshot after 16 / 51 s, tip after 51 / 51 s; node 4's `HISTORY` replay complete, node 5 holds no old bodies |
+| 5 restore of B | 35 s | balance and transfers exact on node 4; two payment proofs (3 and 4 · 10¹² units) verify |
+
+Epochs 0–8 proved, submitted (`Accepted`) and claimed: nine claims checked in the coinbase (leaf
+count, `P(n)` positions, `split(AGG − min(AGG, F_min · EPOCH_PROOF_WEIGHT), n)`), payouts exact.
+`report.json` holds no natural reorganisation record for this run.
+
+Epoch proofs (38 node proofs, 15 of them leaves): submitted chain proofs 3 562 336 – 3 582 564 B
+(`MAX_EPOCH_PROOF_BYTES` 3 955 917). Proving time per epoch from the aggregator's records, two jobs
+sharing 24 threads on the loaded box: one-leaf epochs (0–3, 6–8) leaf 53–249 s (median 203 s),
+inner node 227–445 s (median 377 s), chain step 209–447 s (median 334 s), 668–1 069 s in all;
+epoch 4 (6 leaves, 13 node proofs) 937 s of leaves + 2 075 s of inner nodes + 259 s of chain
+step; epoch 5 (2 leaves, 4 node proofs) 320 + 391 + 361 s. Start of an epoch's work to its
+submission 808–3 123 s, including the wait for a free job once epochs queued. Peak RSS (VmHWM):
+`krado-aggregator` with two jobs **115.8 GB** (115 762 160 kB); each `kradod` ≤ 0.75 GB;
+`kd-wallet-rpc` 17 MB. Bandwidth (`get_net_stats` at height 720, framed bytes, in / out): node 1
+117.5 / 75.4 MB, node 2 106.8 / 86.0 MB, node 3 (archival, aggregator's node) 96.3 / 146.7 MB,
+nodes 4 and 5 37.1 / 54.1 and 37.1 / 32.5 MB. Data directories at the end: nodes 1 and 2 59.2 MB,
+node 3 102.8 MB, nodes 4 and 5 71.6 MB. The aggregator's key generation time is not in the report.
+
 ## Latest validation attempt (2026-11-23, `historical-commit-067`)
 
 A frozen clean checkout of `historical-commit-067` completed phases
@@ -30,7 +126,7 @@ T3 remains open for a complete run on the final release candidate.
 Seven daemons, the eight phases of `v1_e2e.rs` (payments, claims, pruning, fresh nodes,
 restore, stall, reorganisation below a snapshot base, final agreement and manifests); the
 registry steps of the 2026-10-22 runs no longer exist (D132). Machine: the build server as it
-is now, **a 36-vCPU VM (Xeon E5-2695 v4), 23 GB RAM**, shared with other concurrent jobs (load
+is now, **a 36-vCPU x86-64 VM, 23 GB RAM**, shared with other concurrent jobs (load
 18–28 at times); the 2026-10-22 runs had a 54-core, 189 GB host. Release build with
 `RUSTFLAGS="-C target-cpu=native"` (target directory of its own), `RAYON_NUM_THREADS=32` for
 every process, `krado-aggregator` binary with `--jobs 2` and `--payout-wallet-rpc`, key
@@ -117,9 +213,9 @@ registry-snapshot and registry-bucket steps described in §1, §2 and §7 are no
 signature slot (D153), D145, Poseidon1 (D191, node proofs since its second step), D192 and D193,
 so the proof sizes and proving times below are those of the Poseidon2 circuits: transaction
 proofs are now ≈ 275 / 305 KB (`circuit-params.md` §4) and every node proof takes 1.5–1.6× as
-long to prove (`epoch-params.md` §"Poseidon1 node proofs"). The current runs are in §0.
+long to prove (`epoch-params.md` §"Poseidon1 node proofs"). The later runs are in §0.
 
-Machine: build server (Xeon E5-2695 v4, 54 cores, 189 GB), release build, `RAYON_NUM_THREADS=32`
+Machine: build server (x86-64, 54 cores, 189 GB), release build, `RAYON_NUM_THREADS=32`
 for every process (prover and daemons). The server is shared: the load average from other jobs
 was 4–18 during the runs (recorded per epoch in the harness run of §4).
 

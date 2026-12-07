@@ -26,7 +26,7 @@ use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::types::{BlockBody, EpochProof, Header, Proof, decode_witnesses};
 use kd_epoch::native::ChainTracker;
 use kd_epoch::prover::{NoStore, Progress, Prover};
-use kd_epoch::statement::{Dig8, bytes_of, elements_n};
+use kd_epoch::statement::{PD, Pd, bytes_of, elements_n};
 use kd_epoch::{Node, ParamSet};
 use serde_json::{Value, json};
 
@@ -339,7 +339,7 @@ pub struct AggConfig {
     /// Consensus parameters of the devnet.
     pub params: Params,
     /// Payout `pd` (32 bytes) of the harness, and of the binary without `payout_rpc`.
-    pub payout: [u8; 32],
+    pub payout: [u8; 52],
     /// Wallet RPC URL (with `user:pass@`) giving the binary a fresh payout subaddress per epoch.
     pub payout_rpc: Option<String>,
     /// Concurrent node proofs of the binary (`--jobs`).
@@ -485,7 +485,7 @@ impl Rpc {
         })
     }
 
-    fn blocks(&self, from: u64, count: u64) -> Result<Vec<([u8; 32], Header, BlockBody)>, String> {
+    fn blocks(&self, from: u64, count: u64) -> Result<Vec<([u8; 48], Header, BlockBody)>, String> {
         let v = self.call("get_blocks", json!({"from": from, "count": count}))?;
         let mut out = Vec::new();
         for b in v.as_array().ok_or("get_blocks: not an array")? {
@@ -493,7 +493,7 @@ impl Rpc {
                 hex::decode(b[k].as_str().ok_or(format!("get_blocks: {k}"))?)
                     .map_err(|e| e.to_string())
             };
-            let id: [u8; 32] = hx("id")?.try_into().map_err(|_| "id length")?;
+            let id: [u8; 48] = hx("id")?.try_into().map_err(|_| "id length")?;
             let header = Header::decode(&hx("header")?).map_err(|e| e.to_string())?;
             let body = BlockBody::decode(&hx("body")?).map_err(|e| e.to_string())?;
             out.push((id, header, body));
@@ -501,7 +501,7 @@ impl Rpc {
         Ok(out)
     }
 
-    fn id_at(&self, h: u64) -> Result<Option<[u8; 32]>, String> {
+    fn id_at(&self, h: u64) -> Result<Option<[u8; 48]>, String> {
         Ok(self.blocks(h, 1)?.pop().map(|b| b.0))
     }
 }
@@ -521,7 +521,7 @@ fn harness(cfg: &AggConfig, sh: &Mutex<Shared>, stop: &AtomicBool) -> Result<(),
             .build(&cfg.rpc)
             .map_err(|e| e.to_string())?,
     };
-    let pd: Dig8 = elements_n::<8>(&cfg.payout).ok_or("payout pd is not canonical")?;
+    let pd: Pd = elements_n::<PD>(&cfg.payout).ok_or("payout pd is not canonical")?;
     hlog(
         cfg,
         &format!("key generation (ParamSet::V1, {} threads)", cfg.threads),
@@ -544,7 +544,7 @@ fn harness(cfg: &AggConfig, sh: &Mutex<Shared>, stop: &AtomicBool) -> Result<(),
     let mut tracker = ChainTracker::from_genesis(state, &gh).map_err(|e| e.to_string())?;
     tracker.set_retain(u64::MAX);
     let genesis = tracker.clone();
-    let mut ids: Vec<[u8; 32]> = vec![gid];
+    let mut ids: Vec<[u8; 48]> = vec![gid];
     let mut checkpoints: BTreeMap<u64, ChainTracker> = BTreeMap::new();
     let mut own: BTreeMap<u64, (Node, EpochProof)> = BTreeMap::new();
 
@@ -553,7 +553,7 @@ fn harness(cfg: &AggConfig, sh: &Mutex<Shared>, stop: &AtomicBool) -> Result<(),
         let info = rpc.call("get_info", Value::Null)?;
         let node_h = info["height"].as_u64().ok_or("get_info height")?;
         let my_h = ids.len() as u64 - 1;
-        let id_of = |ids: &[[u8; 32]], h: u64| ids.get(usize::try_from(h).ok()?).copied();
+        let id_of = |ids: &[[u8; 48]], h: u64| ids.get(usize::try_from(h).ok()?).copied();
         if rpc.id_at(my_h)? != id_of(&ids, my_h) {
             let mut fork = my_h.min(node_h);
             while fork > 0 && rpc.id_at(fork)? != id_of(&ids, fork) {
@@ -699,11 +699,11 @@ fn harness(cfg: &AggConfig, sh: &Mutex<Shared>, stop: &AtomicBool) -> Result<(),
                 .map_err(|e| format!("epoch {next}: prove_epoch: {e}"))?;
             let secs = t.elapsed().as_secs_f64();
             lock(sh).proving = None;
-            let payees: Vec<[u8; 32]> = out
+            let payees: Vec<[u8; 52]> = out
                 .payees
                 .iter()
                 .map(|p| {
-                    let mut b = [0u8; 32];
+                    let mut b = [0u8; 52];
                     b.copy_from_slice(&bytes_of(p));
                     b
                 })

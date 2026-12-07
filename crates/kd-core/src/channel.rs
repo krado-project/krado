@@ -3,7 +3,7 @@
 //! ```text
 //! tag_n = KDF("tag", K, n, 8)
 //! mask  = KDF("out-mask", K, n, rho, 8)
-//! rcm   = KDF_F("out-rcm", K, n, rho, 8)
+//! rcm   = KDF_F("out-rcm", K, n, rho, 9)
 //! enc_v = v XOR mask                          (v as 8 bytes little-endian)
 //!
 //! eseed    = KDF("encaps", out_a, nf_0, j, SHA3-256(FullAddress), r, 64)
@@ -12,13 +12,13 @@
 //! ```
 //!
 //! `n` and `j` are 4-byte little-endian KDF inputs; `rho` and `nf_0` are given as their
-//! canonical 32-byte encodings; `SHA3-256(FullAddress)` is the plain (unlabelled) SHA3-256 of
-//! the 1248-byte full-address payload.
+//! canonical 36-byte encodings; `SHA3-256(FullAddress)` is the plain (unlabelled) SHA3-256 of
+//! the 1268-byte full-address payload (a KDF input, not a chain id: it stays SHA3-256, D340).
 
 use kd_crypto::address::FullAddress;
 use kd_crypto::kdf::{self, u32_input};
 use kd_crypto::kem::{SharedSecret, XWingCiphertext, XWingDecapsKey, XWingSecretKey};
-use kd_crypto::poseidon::DigestFe;
+use kd_crypto::poseidon::{DigestFe, WideFe};
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -86,7 +86,7 @@ pub fn mask(k: &ChannelKey, n: u32, rho: &DigestFe) -> Result<[u8; 8]> {
     )?)
 }
 
-/// `rcm = KDF_F("out-rcm", K, n, rho, 8)`.
+/// `rcm = KDF_F("out-rcm", K, n, rho, 9)`.
 pub fn rcm(k: &ChannelKey, n: u32, rho: &DigestFe) -> Result<DigestFe> {
     kdf_f(
         "out-rcm",
@@ -210,7 +210,7 @@ pub fn scan_first_contact_expanded(
     dk: &XWingDecapsKey,
     ct: &XWingCiphertext,
     out_tag: &[u8; 8],
-    pd: &DigestFe,
+    pd: &WideFe,
     rho: &DigestFe,
     enc: &[u8; 8],
     cm: &kd_crypto::poseidon::WideFe,
@@ -224,7 +224,7 @@ pub fn scan_first_contact_expanded(
 fn check_first_contact(
     ss: &SharedSecret,
     out_tag: &[u8; 8],
-    pd: &DigestFe,
+    pd: &WideFe,
     rho: &DigestFe,
     enc: &[u8; 8],
     cm: &kd_crypto::poseidon::WideFe,
@@ -244,7 +244,7 @@ pub fn scan_first_contact(
     sk: &XWingSecretKey,
     ct: &XWingCiphertext,
     out_tag: &[u8; 8],
-    pd: &DigestFe,
+    pd: &WideFe,
     rho: &DigestFe,
     enc: &[u8; 8],
     cm: &kd_crypto::poseidon::WideFe,
@@ -271,7 +271,7 @@ pub struct ChannelOutput {
 pub fn channel_output(
     k: &ChannelKey,
     n: u32,
-    pd: &DigestFe,
+    pd: &WideFe,
     v: u64,
     rho: &DigestFe,
 ) -> Result<ChannelOutput> {
@@ -293,7 +293,7 @@ pub fn channel_output(
 pub fn open_channel_output(
     k: &ChannelKey,
     n: u32,
-    pd: &DigestFe,
+    pd: &WideFe,
     rho: &DigestFe,
     enc: &[u8; 8],
     cm: &kd_crypto::poseidon::WideFe,
@@ -318,7 +318,7 @@ mod tests {
         let payer = SpendingKey::from_master(&[1u8; 64], 0).expect("payer");
         let recipient = SpendingKey::from_master(&[2u8; 64], 0).expect("recipient");
         let addr = recipient.ivk().full_address(3).expect("addr");
-        let nf0 = [Fe::reduce_u32(42); 8];
+        let nf0 = [Fe::reduce_u32(42); 9];
         let fc = first_contact_derand(payer.fvk().out(), &nf0, 1, &addr, &[9u8; 32]).expect("fc");
         let (sk3, _) = recipient.ivk().kem_keypair(3).expect("kp");
         assert_eq!(receive_first_contact(&sk3, &fc.ct), Ok(fc.key.clone()));

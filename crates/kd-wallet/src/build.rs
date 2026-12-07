@@ -14,10 +14,9 @@
 //!    reserved (persisted) before proving; gap limit `n < confirmed + W/2` (`W_self / 2 = 500`
 //!    for the self channel) — contact channels fall back to a new first contact, deposit and
 //!    self channels fail with [`WalletError::GapLimit`]; never a counter at or above
-//!    [`MAX_CHANNEL_COUNTER`] (2^20, D190) on a payment or on an authorized account's change —
-//!    a contact channel then makes a new first contact, a deposit or self channel fails with
-//!    [`WalletError::CounterLimit`]. An authorized account
-//!    pays a full address by first contact only (D183 as amended 2026-11-16). A reservation is released only for a
+//!    [`MAX_CHANNEL_COUNTER`] (2^20, D190) on a payment — a contact channel then makes a new
+//!    first contact, a deposit channel fails with [`WalletError::CounterLimit`]. A reservation
+//!    is released only for a
 //!    transaction that provably never reached the network (proving/verification failed, it
 //!    was abandoned before any broadcast attempt, or the node explicitly rejected the first
 //!    attempt); see [`SentRec::public`]. Before a deposit channel is first used in a session,
@@ -26,9 +25,8 @@
 //! 6. Witness, native constraint check, proof, local verification; broadcast separately.
 //!    The implied fee must not exceed [`crate::WalletConfig::max_fee`].
 //!
-//! Every built transaction carries the [`Summary`] a signer shows (07 §7.14: payments, change,
-//! fee tier, implied fee), computed by [`crate::signer::summarize`] from its signing request;
-//! an authorized account's signer must return the same one. Before anything is built,
+//! Every built transaction carries its [`Summary`] (07 §7.14: payments, change, fee tier,
+//! implied fee), computed by [`crate::summary::summarize`]. Before anything is built,
 //! [`Wallet::preview_transfer`] and [`Wallet::preview_consolidation`] give the same
 //! breakdown of every transaction ([`Breakdown`]) from the same planning and output functions
 //! as the build, for the send confirmation.
@@ -41,30 +39,27 @@ use kd_core::channel::{
     open_channel_output,
 };
 use kd_core::crypto::{digest_bytes, digest_fe, wide_bytes, wide_fe};
-use kd_core::ids;
+use kd_core::field::{DIGEST_BYTES, WIDE_BYTES};
+use kd_core::ids::{self, Id};
 use kd_core::keys::DepositAddress;
 use kd_core::note::{nullifier, output_rho};
 use kd_core::statement::TxStatement;
 use kd_core::tree::DEPTH;
-use kd_core::types::{Digest, KEM_CT_BYTES, Output, Shape, Tx, Witness};
+use kd_core::types::{Digest, KEM_CT_BYTES, Output, Shape, Tx, WideDigest, Witness};
 use kd_core::witness::{OutputNote, SpendInput, TxWitnessData};
 use kd_crypto::address::{self, AddressKind, FullAddress};
-use kd_crypto::authsig;
-use kd_crypto::poseidon::{self, DS_NK, DigestFe, Fe, P};
+use kd_crypto::poseidon::{self, DS_NK, DigestFe, Fe, P, WideFe};
 
 use crate::db::{Db, Get, T};
 use crate::error::{Result, WalletError};
 use crate::notetree::paths_at;
-use crate::prover::{check_witness, check_witness_unsigned};
+use crate::prover::check_witness;
 use crate::records::{
     ChannelRec, Dest, FcRef, NoteRec, OutChannelRec, OutKind, OutRole, SentOutput, SentRec,
     SentStatus, decode_tag_list, decode_u32, encode_u32,
 };
 use crate::scan::{batch_len, extend_out_tags};
-use crate::signer::{
-    Breakdown, OutputOpening, PaymentChannel, Pays, SigningRequest, Summary, implied_tx_fee,
-    summarize,
-};
+use crate::summary::{Breakdown, Pays, Summary, implied_tx_fee, summarize};
 use crate::wallet::{TIER_AUTO, TransferRequest, Wallet, block_rec, chain_tip, chan_id};
 use crate::{
     ANCHOR_CONFIRMATIONS, CHANNEL_WINDOW, COUNTER_GAP, MAX_CHANNEL_COUNTER, SELF_COUNTER_GAP,
@@ -83,7 +78,7 @@ pub enum Recipient {
 #[derive(Clone, Debug)]
 pub struct PendingTx {
     /// Transaction id.
-    pub txid: [u8; 32],
+    pub txid: Id,
     /// The transaction.
     pub tx: Tx,
     /// Its witness.
@@ -98,8 +93,7 @@ pub struct PendingTx {
     pub inputs: usize,
     /// Index of the payment output (the other one is change).
     pub payment_index: u8,
-    /// What a signer shows for it (07 §7.14): the summary [`crate::signer::summarize`] gives
-    /// for its signing request; an authorized account's signer returned the same.
+    /// What the send confirmation shows for it (07 §7.14), from [`crate::summary::summarize`].
     pub summary: Summary,
 }
 
@@ -119,7 +113,7 @@ fn rand_fe() -> Result<Fe> {
 }
 
 fn rand_digest() -> Result<DigestFe> {
-    let mut d = [Fe::ZERO; 8];
+    let mut d = [Fe::ZERO; poseidon::DIGEST_LEN];
     for x in &mut d {
         *x = rand_fe()?;
     }
@@ -161,7 +155,7 @@ fn deposit_counter(confirmed: Option<u32>, watermark: Option<u32>) -> Result<u32
 /// The exact checked history and its separate non-reuse watermark.
 #[derive(Clone, Copy)]
 pub(crate) struct DepositHistory {
-    tip: (u64, Digest),
+    tip: (u64, Id),
     confirmed: Option<u32>,
     observed: Option<u32>,
 }
@@ -187,9 +181,11 @@ fn confirmed_contact_counter(
     get_u32(r, T::OutSeen, cid)
 }
 
-/// Serialized size of a transaction (03 §3.5).
+/// Serialized size of a transaction (03 §3.5): a plain output is `cm (52) ‖ tag (8) ‖ enc_v (8)`.
 fn tx_len(n_in: usize, first_contacts: usize) -> u64 {
-    (3 + 32 * n_in + 2 * 56 + KEM_CT_BYTES * first_contacts) as u64
+    (3 + DIGEST_BYTES * n_in
+        + 2 * (kd_core::field::WIDE_BYTES + 16)
+        + KEM_CT_BYTES * first_contacts) as u64
 }
 
 /// Highest counters per channel and spent nullifiers seen in the mempool.
@@ -198,13 +194,13 @@ type MempoolView = (HashMap<[u8; 32], u32>, HashSet<Digest>);
 /// Tags `tag_n` of one channel for `n < end`, for finding its outputs in foreign transactions.
 struct TagWindow<'a> {
     k: &'a ChannelKey,
-    pd: &'a DigestFe,
+    pd: &'a WideFe,
     tags: HashMap<[u8; 8], u32>,
     end: u32,
 }
 
 impl<'a> TagWindow<'a> {
-    fn new(k: &'a ChannelKey, pd: &'a DigestFe, end: u32) -> Result<Self> {
+    fn new(k: &'a ChannelKey, pd: &'a WideFe, end: u32) -> Result<Self> {
         let mut w = Self {
             k,
             pd,
@@ -272,7 +268,7 @@ struct Spec {
     tier: u8,
     inputs: Option<Vec<Digest>>,
     /// The breakdown the user confirmed: the transaction must have exactly this one (checked
-    /// before anything is reserved or signed), else [`WalletError::SummaryChanged`].
+    /// before anything is reserved), else [`WalletError::SummaryChanged`].
     expect: Option<Breakdown>,
 }
 
@@ -296,10 +292,9 @@ fn dummy_input() -> Result<(SpendInput, Digest)> {
             value: 0,
             rho: digest_bytes(&rho),
             rcm: digest_bytes(&rcm),
-            path: vec![[0u8; 40]; DEPTH],
+            path: vec![[0u8; WIDE_BYTES]; DEPTH],
             position: 0,
             dummy: true,
-            authorized: false,
         },
         nf,
     ))
@@ -353,7 +348,7 @@ fn shape_fees(
     if usize::from(tier) >= params.fee_tiers.len() {
         return Err(WalletError::Invalid("fee tier must be 0..=3".into()));
     }
-    // The signer's fee function (07 §7.14), so the fee it shows is the one built with.
+    // The fee function of the summary (07 §7.14), so the fee it shows is the one built with.
     let fee_for = |n_in: usize, shape: Shape| -> Result<u64> {
         implied_tx_fee(params, tier, fmin, tx_len(n_in, n_fc), shape)
             .ok_or(WalletError::Invalid("fee overflow".into()))
@@ -394,17 +389,17 @@ fn part_amounts(total_in: u128, amount: u64, fee: u64, up_to: bool) -> Result<(u
 }
 
 /// The `pd` a payment to `r` goes to (the address as given; 07 §7.14).
-fn recipient_pd(r: &Recipient) -> Digest {
+fn recipient_pd(r: &Recipient) -> WideDigest {
     match r {
         Recipient::Full(a) => a.pd,
-        Recipient::Deposit(d) => digest_bytes(&d.pd),
+        Recipient::Deposit(d) => wide_bytes(&d.pd),
     }
 }
 
 /// What the two outputs of a transaction pay, with their values, payment output first: the
 /// recipient's `pd` and `amount`, or for a self-payment (`None`: a consolidation) a zero-value
 /// note to the account's own change on self counter `n_self + 1`; then the change on
-/// `n_self` (D173). The openings of the signing request (07 §7.14) and the send preview both
+/// `n_self` (D173). The summary of a built transaction (07 §7.14) and the send preview both
 /// come from this (the preview, before counters are chosen, passes 0: the counters are not
 /// part of a [`Breakdown`]).
 fn tx_outputs(
@@ -422,7 +417,7 @@ fn tx_outputs(
     [(pay, amount), (Pays::Change { n: n_self }, change)]
 }
 
-/// The breakdown of one planned transaction (what its signer will show).
+/// The breakdown of one planned transaction (what the send confirmation shows).
 fn planned_breakdown(
     recipient: Option<&Recipient>,
     amount: u64,
@@ -593,7 +588,7 @@ pub struct FeeQuote {
 
 /// A payment as the send confirmation shows it before anything is built
 /// ([`Wallet::preview_transfer`]): the fee quote and, for every transaction in the order they
-/// would be built, what its signer will show ([`Breakdown`]: the [`Summary`] without `txid`
+/// would be built, what the send confirmation shows ([`Breakdown`]: the [`Summary`] without `txid`
 /// and output order).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendPreview {
@@ -1030,7 +1025,7 @@ impl Wallet {
 
     /// The send confirmation of a payment (07 §7.14): [`Wallet::estimate_fee_split`] and,
     /// for each transaction [`Wallet::build_transfer_split`] would build at the current synced
-    /// height, the breakdown its signer will show — the payment, the change, the fee tier and
+    /// height, the breakdown the send confirmation shows — the payment, the change, the fee tier and
     /// the implied fee, from the same planning and output functions as the build. Nothing is
     /// reserved, proved or broadcast. A payment that fits one transaction previews
     /// [`Wallet::build_transfer`] as well.
@@ -1049,7 +1044,6 @@ impl Wallet {
             fee8,
             exact,
         )?;
-        self.check_signing_capacity(parts.len())?;
         let first = parts.first().ok_or(WalletError::InsufficientFunds {
             need: u128::from(fee2) + 1,
             have: sum_values(&pool),
@@ -1094,7 +1088,6 @@ impl Wallet {
         }
         let ctx = self.spend_ctx(None, tier)?;
         let plan = plan_consolidation(&ctx.free, ctx.fee2, ctx.fee8, opts);
-        self.check_signing_capacity(plan.len())?;
         plan.iter()
             .map(|notes| {
                 let fee = if notes.len() <= 2 { ctx.fee2 } else { ctx.fee8 };
@@ -1160,7 +1153,7 @@ impl Wallet {
                     None => OutChannelRec {
                         kind: OutKind::Deposit,
                         key: k,
-                        pd: digest_bytes(&dep.pd),
+                        pd: wide_bytes(&dep.pd),
                         address: dep.to_bytes().to_vec(),
                         fc: None,
                         tags_end: 0,
@@ -1190,7 +1183,7 @@ impl Wallet {
     }
 
     /// Build, prove and broadcast a payment. Returns the txid.
-    pub fn transfer(&mut self, req: &TransferRequest) -> Result<[u8; 32]> {
+    pub fn transfer(&mut self, req: &TransferRequest) -> Result<Id> {
         let p = self.build_transfer(req)?;
         self.broadcast(&p.txid)
     }
@@ -1228,8 +1221,8 @@ impl Wallet {
     /// [`Wallet::build_transfer_split`] of a payment whose preview the user confirmed
     /// ([`Wallet::preview_transfer`], 07 §7.14): after the sync the preview is computed again
     /// and must equal `confirmed` before anything is built, and every transaction must have its
-    /// confirmed breakdown before it is reserved or signed. On a difference (the chain, the fee
-    /// rule or the spendable notes changed since the preview) nothing is signed for it, the
+    /// confirmed breakdown before it is reserved. On a difference (the chain, the fee
+    /// rule or the spendable notes changed since the preview) nothing is built for it, the
     /// ones built already are abandoned and the error is [`WalletError::SummaryChanged`]:
     /// preview again.
     pub fn build_transfer_split_confirmed(
@@ -1266,18 +1259,6 @@ impl Wallet {
         self.finish_batch(res, built)
     }
 
-    fn check_signing_capacity(&self, needed: usize) -> Result<()> {
-        if let Some(status) = self.signer_spend_status()?
-            && u64::try_from(needed).map_or(true, |n| n > status.remaining)
-        {
-            return Err(WalletError::SigningCapacity {
-                needed,
-                remaining: status.remaining,
-            });
-        }
-        Ok(())
-    }
-
     /// Build the transactions of a split payment one by one into `built`, re-planning the
     /// rest before each (the fee rule and the spendable notes may change while proving).
     fn build_split_parts(
@@ -1300,9 +1281,6 @@ impl Wallet {
             exact,
         )?;
         let planned = plan.len();
-        // Do not spend the last leaves on a prefix of a plan we cannot finish.
-        // A failed build may abandon those transactions, but cannot reclaim their leaves.
-        self.check_signing_capacity(planned)?;
         let mut rem = total_pay(&plan);
         let mut next = plan.into_iter().next();
         while rem > 0 && !(send_max && built.len() >= planned) {
@@ -1422,7 +1400,7 @@ impl Wallet {
     }
 
     /// Submit a built transaction to the node.
-    pub fn broadcast(&mut self, txid: &[u8; 32]) -> Result<[u8; 32]> {
+    pub fn broadcast(&mut self, txid: &Id) -> Result<Id> {
         let r = self.db.read()?;
         let mut s = SentRec::decode(
             &r.get(T::Sent, txid)?
@@ -1482,7 +1460,7 @@ impl Wallet {
 
     /// Give up a transaction with no broadcast attempt (07 §7.3, D219). Potentially public
     /// transactions stay locked until processed on chain or their anchor expires.
-    pub fn abandon(&mut self, txid: &[u8; 32]) -> Result<()> {
+    pub fn abandon(&mut self, txid: &Id) -> Result<()> {
         let mut w = self.db.write()?;
         let mut s = SentRec::decode(
             &w.get(T::Sent, txid)?
@@ -1526,7 +1504,7 @@ impl Wallet {
                             let c = OutChannelRec::decode(&b)?;
                             (c.key.clone(), c.pd)
                         };
-                        let pd = digest_fe(&pd)?;
+                        let pd = wide_fe(&pd)?;
                         if open_channel_output(&key, n, &pd, &rho, &o.enc_v, &cm)?.is_some() {
                             let e = seen.entry(cid).or_insert(n);
                             *e = (*e).max(n);
@@ -1600,16 +1578,6 @@ impl Wallet {
     ) -> Result<Plan> {
         match recipient {
             Recipient::Full(addr) => {
-                // An authorized account pays a full address by first contact only, never over
-                // an existing contact channel (07 §7.14, D183 as amended 2026-11-16): its signer
-                // then checks the payment completely (the payee decapsulates `kem_ct` with the
-                // key of the shown address).
-                if matches!(
-                    self.keys.material,
-                    crate::keystore::KeyMaterial::Authorized { .. }
-                ) {
-                    return Ok(Plan::FirstContact(addr.clone()));
-                }
                 let bytes = addr.to_bytes();
                 for (k, v) in r.all(T::OutChannels)? {
                     let rec = OutChannelRec::decode(&v)?;
@@ -1655,7 +1623,7 @@ impl Wallet {
                         OutChannelRec {
                             kind: OutKind::Deposit,
                             key: k.clone(),
-                            pd: digest_bytes(&dep.pd),
+                            pd: wide_bytes(&dep.pd),
                             address: dep.to_bytes().to_vec(),
                             fc: None,
                             tags_end: 0,
@@ -1716,7 +1684,7 @@ impl Wallet {
     }
 
     /// On open there is no active builder, so only a private write-ahead record
-    /// without a witness can be retired. A signing request might have used a leaf.
+    /// without a witness can be retired.
     pub(crate) fn recover_unproved_sends(db: &Db) -> Result<()> {
         let mut interrupted = Vec::new();
         db.read()?.visit(T::Sent, |id, value| {
@@ -1744,27 +1712,21 @@ impl Wallet {
 
     #[allow(clippy::too_many_lines)]
     fn build(&mut self, spec: Spec) -> Result<PendingTx> {
-        // The input secret: `sk` of a type-0 account, `nsk` of an authorized one (02 §2.8),
-        // whose transactions also need the signer's signature (07 §7.14).
-        let (fvk, input_sk, authorized) = self
+        // The input secret `sk` (02 §2.3).
+        let (fvk, input_sk) = self
             .keys
             .material
             .spend_parts()
-            .map(|(f, sk, a)| (f.clone(), sk, a))
+            .map(|(f, sk)| (f.clone(), sk))
             .ok_or(WalletError::ViewOnly("spending"))?;
         if self.insecure_prover && !self.cfg.mock_prover_allowed() {
             return Err(WalletError::Prover(
                 "refusing to spend with the INSECURE mock prover outside devnet".into(),
             ));
         }
-        let account = match &self.keys.material {
-            crate::keystore::KeyMaterial::Authorized { account, .. } => *account,
-            _ => 0,
-        };
         let params = self.cfg.params.clone();
         self.check_tier(spec.tier)?;
-        let (_, complete) = self.sync_with_completion()?;
-        self.check_signer_recovery(complete.as_ref())?;
+        self.sync()?;
         if let Some((Recipient::Deposit(dep), _, _)) = &spec.payment {
             self.deposit_history(dep)?;
         }
@@ -1795,19 +1757,8 @@ impl Wallet {
             mp_seen.get(&self_cid).copied(),
             get_u32(&r, T::Reserved, &self_cid)?,
         ]);
-        // The signer signs once per self counter (07 §7.13, D173): never below its mark.
-        let n_self = if authorized {
-            n_self.max(self.signer_self_mark()?)
-        } else {
-            n_self
-        };
         let self_needed: u32 = if matches!(plan, Plan::SelfNote) { 2 } else { 1 };
         let n_self_last = n_self.saturating_add(self_needed - 1);
-        // The counter bound (07 §7.3, D190) on the change of an authorized account, whose
-        // signer refuses it (a type-0 account's change follows the gap limit alone).
-        if authorized && n_self_last >= MAX_CHANNEL_COUNTER {
-            return Err(WalletError::CounterLimit("self"));
-        }
         if n_self_last
             >= self_ch
                 .max_seen
@@ -1866,7 +1817,6 @@ impl Wallet {
                     path,
                     position: n.position.unwrap_or(0),
                     dummy: false,
-                    authorized,
                 },
                 n.nf.ok_or(WalletError::Corrupt("nullifier"))?,
             ));
@@ -1896,47 +1846,26 @@ impl Wallet {
                     kem_ct: ct,
                 },
                 OutputNote {
-                    pd: digest_bytes(&co.note.pd),
+                    pd: wide_bytes(&co.note.pd),
                     value: co.note.v,
                     rcm: digest_bytes(&co.note.rcm),
                 },
             ))
         };
         let mut fc_made = None;
-        // The payment's channel as the signing request carries it (07 §7.14, D183).
-        let mut pay_channel = None;
         let pay_out = match &plan {
             Plan::FirstContact(addr) => {
-                // Fresh randomness `r` from the OS CSPRNG (03 §3.3); the signer of an
-                // authorized account recomputes the first contact from it.
+                // Fresh randomness `r` from the OS CSPRNG (03 §3.3).
                 let r = zeroize::Zeroizing::new(rand_bytes::<FIRST_CONTACT_RANDOMNESS_BYTES>()?);
                 let fc = first_contact_derand(fvk.out(), &nf0, u32::from(pay_j), addr, &r)?;
-                let pd = digest_fe(&addr.pd)?;
+                let pd = wide_fe(&addr.pd)?;
                 let co = channel_output(&fc.key, 0, &pd, amount, &rho_of(pay_j)?)?;
                 let o = mk(co, Some(Box::new(*fc.ct.as_bytes())))?;
                 fc_made = Some(fc);
-                pay_channel = Some(PaymentChannel::FirstContact {
-                    address: addr.clone(),
-                    r,
-                });
                 o
             }
             Plan::Channel { rec, n, .. } => {
-                let pd = digest_fe(&rec.pd)?;
-                pay_channel = match rec.kind {
-                    OutKind::Deposit => Some(PaymentChannel::Deposit {
-                        address: DepositAddress::from_bytes(&rec.address)?,
-                        n: *n,
-                    }),
-                    OutKind::Contact => match &rec.fc {
-                        Some(fc) => Some(PaymentChannel::Contact {
-                            address: Box::new(FullAddress::from_bytes(&rec.address, P)?),
-                            eseed: zeroize::Zeroizing::new(fc.eseed),
-                            n: *n,
-                        }),
-                        None => None,
-                    },
-                };
+                let pd = wide_fe(&rec.pd)?;
                 mk(
                     channel_output(&rec.key, *n, &pd, amount, &rho_of(pay_j)?)?,
                     None,
@@ -1988,44 +1917,30 @@ impl Wallet {
             fee,
             txid,
         };
-        let mut wdata = TxWitnessData {
+        let wdata = TxWitnessData {
             inputs: inputs.into_iter().map(|(i, _)| i).collect(),
             outputs: [o0.1, o1.1],
-            auth: None,
         };
-        let auth_root = fvk.auth_root().copied();
-        match &auth_root {
-            Some(a) => check_witness_unsigned(&statement, &wdata, a),
-            None => check_witness(&statement, &wdata),
-        }
-        .map_err(WalletError::LocalVerification)?;
-        // The signing request (07 §7.14; only an authorized account sends it) and its summary:
-        // what each output pays (as planned) with its opening. The summary must be the planned
+        check_witness(&statement, &wdata).map_err(WalletError::LocalVerification)?;
+        // The summary (07 §7.14): what each output pays (as planned). It must be the planned
         // breakdown, and every payment output must go to the recipient's `pd`.
-        let req = SigningRequest {
-            account,
-            tx: encoded.clone(),
-            f_min: u64::try_from(fmin).unwrap_or(u64::MAX),
-            outputs: [0u8, 1].map(|j| {
+        let pays: Vec<(Pays, u64)> = [0u8, 1]
+            .iter()
+            .map(|&j| {
                 let o = &wdata.outputs[usize::from(j)];
-                OutputOpening {
-                    pd: o.pd,
-                    value: o.value,
-                    rcm: o.rcm,
-                    pays: planned[usize::from(j != pay_j)].0.clone(),
-                    channel: if j == pay_j {
-                        pay_channel.clone()
-                    } else {
-                        None
-                    },
-                }
-            }),
-        };
-        let summary =
-            summarize(&req, &params).map_err(|e| WalletError::LocalVerification(e.to_string()))?;
+                (planned[usize::from(j != pay_j)].0.clone(), o.value)
+            })
+            .collect();
+        let summary = summarize(
+            &encoded,
+            u64::try_from(fmin).unwrap_or(u64::MAX),
+            &pays,
+            &params,
+        )
+        .map_err(WalletError::LocalVerification)?;
         let consistent = summary.txid == txid
             && Some(summary.breakdown()) == Breakdown::of(&planned, tier, fee)
-            && req.outputs.iter().all(|o| match &o.pays {
+            && pays.iter().zip(&wdata.outputs).all(|((p, _), o)| match p {
                 Pays::Recipient(pd) => *pd == o.pd,
                 Pays::Change { .. } => true,
             });
@@ -2041,13 +1956,7 @@ impl Wallet {
         {
             return Err(WalletError::SummaryChanged);
         }
-        let self_max_seen = self_ch.max_seen;
         drop(r);
-        if authorized {
-            // The signer (key generation on first use) and, after a restore from seed, its
-            // restore floor from the scan just done (07 §7.13) — before anything is reserved.
-            self.prepare_signer(complete.as_ref(), self_max_seen)?;
-        }
 
         // Reserve counters, store the contact list entry and the sent record — before proving.
         let mut outputs_meta = Vec::new();
@@ -2143,73 +2052,17 @@ impl Wallet {
             outputs: outputs_meta,
             status: SentStatus::Built,
             public: false,
-            // Write-ahead: the signing request may use a leaf, so from here on the counters
-            // are never released (07 §7.13).
-            signed: authorized,
         };
         w.put_raw(T::Sent, &txid, &sent.encode())?;
         w.commit()?;
 
-        // Authorized account: the signer checks the request and signs `txid` (07 §7.14); the
-        // signature is verified against the account's auth root before it is proved with.
-        if let Some(a) = auth_root {
-            let signed = self
-                .signer()
-                .and_then(|s| s.sign(&req).map_err(WalletError::from))
-                .and_then(|(shown, sig)| {
-                    if shown != summary {
-                        Err(WalletError::LocalVerification(
-                            "the signer's summary differs from the transaction's".into(),
-                        ))
-                    } else if authsig::verify(&a, &txid, &sig) {
-                        Ok(sig)
-                    } else {
-                        Err(WalletError::LocalVerification(
-                            "the signer's signature does not verify".into(),
-                        ))
-                    }
-                });
-            // Never lower the wallet's copy, including after an uncertain signer response.
-            if let Err(mirror) = self.mirror_signer_marks() {
-                // No witness was published. Keep the write-ahead signed flag even if the
-                // signer reported a refusal: this path cannot confirm the mirror is durable.
-                let cleanup = self.abandon(&txid);
-                let id = hex::encode(txid);
-                return Err(WalletError::Db(match cleanup {
-                    Ok(()) => format!(
-                        "could not record signer marks; abandoned unproved transaction {id}: {mirror}"
-                    ),
-                    Err(error) => format!(
-                        "could not record signer marks; cannot unlock unproved transaction {id} until cleanup on reopen: {error}; signer mirror: {mirror}"
-                    ),
-                }));
-            }
-            match signed {
-                Ok(sig) => wdata.auth = Some(sig),
-                Err(e) => {
-                    // Abandoned. The counters stay reserved unless the signer provably
-                    // released no signature.
-                    if let WalletError::Signer(se) = &e
-                        && se.released_nothing()
-                    {
-                        sent.signed = false;
-                    }
-                    sent.status = SentStatus::Abandoned;
-                    let mut w = self.db.write()?;
-                    w.put_raw(T::Sent, &txid, &sent.encode())?;
-                    Self::release_reservations(&mut w, &sent)?;
-                    w.commit()?;
-                    return Err(e);
-                }
-            }
-        }
-
         // Prove, check, verify locally. On failure the transaction was provably never
         // broadcast: its inputs are unlocked and its counters released.
         let proven = (|| -> Result<Witness> {
-            if wdata.auth.is_some() {
-                check_witness(&statement, &wdata).map_err(WalletError::LocalVerification)?;
-            }
+            // Q128 at rate 1/16 (D384): 0.59 / 0.64 MB proof; on a loaded 32-vCPU box 2.7 /
+            // 4.0 s on 12 threads, 26 / 57 s on one (1.1× / 1.7× the 285-query set), peak RSS
+            // 401 / 749 MB on 12 threads and 347 / 653 MB on one (≈ 1.9× before): an 8→2 proof
+            // needs ≈ 0.65 GB free (2→2 / 8→2, `docs/benchmarks/q128.md` §8).
             let proof = self
                 .prover
                 .prove(&statement, &wdata)
@@ -2236,8 +2089,7 @@ impl Wallet {
         let witness = match proven {
             Ok(w) => w,
             Err(e) => {
-                // Never handed to the node: the counters are released (07 §7.3), unless it
-                // was signed (07 §7.13).
+                // Never handed to the node: the counters are released (07 §7.3).
                 sent.status = SentStatus::Abandoned;
                 let mut w = self.db.write()?;
                 w.put_raw(T::Sent, &txid, &sent.encode())?;
@@ -2292,7 +2144,7 @@ mod tests {
         let db = Db::in_memory().expect("wallet db");
         let cid = [1; 32];
         let fc = FcRef {
-            txid: [2; 32],
+            txid: [2; 48],
             index: 1,
             eseed: [0; 64],
         };
@@ -2316,7 +2168,7 @@ mod tests {
         other.index = 0;
         assert_eq!(checked(&other), None);
         other.index = fc.index;
-        other.txid = [3; 32];
+        other.txid = [3; 48];
         assert_eq!(checked(&other), None);
 
         let mut w = db.write().expect("write");
@@ -2332,21 +2184,21 @@ mod tests {
         let db = Db::in_memory().expect("wallet db");
         let mut w = db.write().expect("write");
         let cases = [
-            // id, channel, counter, signed, public, complete, abandon on reopen
-            (1, 1, 20, false, false, false, true),
-            (2, 1, 10, true, false, false, true),
-            (3, 2, 30, false, false, false, true),
-            (4, 3, 40, false, false, true, false),
-            (5, 4, 50, false, true, false, false),
+            // id, channel, counter, public, complete, abandon on reopen
+            (1, 1, 20, false, false, true),
+            (2, 1, 10, false, false, true),
+            (3, 2, 30, false, false, true),
+            (4, 3, 40, false, true, false),
+            (5, 4, 50, true, false, false),
         ];
-        for (id, channel, n, signed, public, complete, _) in cases {
+        for (id, channel, n, public, complete, _) in cases {
             let channel = [channel; 32];
             let record = SentRec {
                 tx: vec![id],
                 witness: if complete { vec![1] } else { Vec::new() },
                 anchor: 0,
-                anchor_root: [0; 40],
-                inputs: vec![[id; 32]],
+                anchor_root: [0; 52],
+                inputs: vec![[id; 36]],
                 fee: 0,
                 outputs: vec![SentOutput {
                     index: 0,
@@ -2358,9 +2210,8 @@ mod tests {
                 }],
                 status: SentStatus::Built,
                 public,
-                signed,
             };
-            w.put_raw(T::Sent, &[id; 32], &record.encode())
+            w.put_raw(T::Sent, &[id; 48], &record.encode())
                 .expect("sent");
             let top = get_u32(&w, T::Reserved, &channel)
                 .expect("top")
@@ -2372,17 +2223,16 @@ mod tests {
         Wallet::recover_unproved_sends(&db).expect("repair on open");
         Wallet::recover_unproved_sends(&db).expect("repair again");
         let r = db.read().expect("read");
-        for (id, _, _, signed, public, _, abandoned) in cases {
+        for (id, _, _, public, _, abandoned) in cases {
             let raw = r
-                .get(T::Sent, &[id; 32])
+                .get(T::Sent, &[id; 48])
                 .expect("sent table")
                 .expect("kept record");
             let sent = SentRec::decode(&raw).expect("record");
             assert_eq!(sent.status == SentStatus::Abandoned, abandoned);
-            assert_eq!(sent.signed, signed);
             assert_eq!(sent.public, public);
         }
-        for (channel, reserved) in [(1, Some(10)), (2, None), (3, Some(40)), (4, Some(50))] {
+        for (channel, reserved) in [(1, None), (2, None), (3, Some(40)), (4, Some(50))] {
             assert_eq!(
                 get_u32(&r, T::Reserved, &[channel; 32]).expect("counter"),
                 reserved
@@ -2393,10 +2243,10 @@ mod tests {
     fn note(v: u64, tag: u8) -> NoteRec {
         NoteRec {
             value: v,
-            pd: [0; 32],
-            rho: [tag; 32],
-            rcm: [0; 32],
-            cm: [0; 40],
+            pd: [0; 52],
+            rho: [tag; 36],
+            rcm: [0; 36],
+            cm: [0; 52],
             dest: Dest::Sub(0),
             source: Source::Coinbase {
                 height: 1,
@@ -2404,7 +2254,7 @@ mod tests {
             },
             height: 1,
             position: Some(u64::from(tag)),
-            nf: Some([tag; 32]),
+            nf: Some([tag; 36]),
             spent: None,
         }
     }
@@ -2654,10 +2504,10 @@ mod tests {
     fn counters_and_sizes() {
         assert_eq!(next_counter(&[None, None, None]), 0);
         assert_eq!(next_counter(&[Some(3), None, Some(7)]), 8);
-        assert_eq!(tx_len(2, 0), 179);
-        assert_eq!(tx_len(2, 1), 1_299);
-        assert_eq!(tx_len(8, 0), 371);
-        assert_eq!(tx_len(8, 2), 2_611);
+        assert_eq!(tx_len(2, 0), 211);
+        assert_eq!(tx_len(2, 1), 1_331);
+        assert_eq!(tx_len(8, 0), 427);
+        assert_eq!(tx_len(8, 2), 2_667);
         for n in [1usize, 2, 7, 255] {
             assert!(rand_below(n).expect("rand") < n);
         }

@@ -1,7 +1,7 @@
 """Address / key string encoding (spec 01 §1.6, 02 §2.4-2.5; D103, D108, D132).
 
 Every kind is a long encoding (payload > 48 bytes: full address, deposit address, IVK, FVK):
-    chk     = SHA3-256("krado/v1/addr-checksum" || u8(len(hrp)) || hrp || x)[0..8]
+    chk     = SHA3-384("krado/v1/addr-checksum" || u8(len(hrp)) || hrp || x)[0..8]
     encoded = bech32m(hrp, F4Jumble(x || chk))
 (The jumble threshold is kept: the rule of 01 §1.6 is stated for payloads > 48 bytes.)
 The short address (HRP kds/kdst) was removed by D132; those HRPs are unknown.
@@ -25,11 +25,11 @@ NETWORKS = (MAINNET, TESTNET)
 
 # kind -> (base HRP, exact payload length)
 KINDS = {
-    "full": ("kdf", 1248),
-    "deposit": ("kdd", 64),
-    "ivk": ("kdv", 64),
-    "fvk": ("kdx", 129),
-    "mining": ("kdm", 64),
+    "full": ("kdf", 1268),  # pd (52, wide, D338, D369) || X-Wing pk (1216)
+    "deposit": ("kdd", 84),  # pd' (52) || dep (32)
+    "ivk": ("kdv", 84),  # view (32) || ok (52)
+    "fvk": ("kdx", 137),  # [t] || view (32) || out (32) || X (36) || nk (36), D172, D337
+    "mining": ("kdm", 84),  # ok (52) || mine (32)
 }
 
 
@@ -47,7 +47,7 @@ def is_long(n):
 
 
 def addr_checksum(hrp, payload):
-    """chk = SHA3-256("krado/v1/addr-checksum" || u8(len(hrp)) || hrp || x)[0..8]."""
+    """chk = SHA3-384("krado/v1/addr-checksum" || u8(len(hrp)) || hrp || x)[0..8]."""
     if isinstance(hrp, str):
         try:
             hb = hrp.encode("ascii")

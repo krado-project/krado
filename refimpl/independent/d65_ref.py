@@ -16,7 +16,7 @@ Covered:
   * proven state σ_h and state_root R_h (05 §5.3), genesis R_0
   * note tree, nullifier indexed Merkle tree (insertion, non-membership proofs),
     coinbase-maturity queue (q_j chaining, cbq_root)
-  * the 40-element σ (160 B), R_h over 44 elements, D(ρ) over 97 elements (the registry
+  * the 47-element σ (188 B), R_h over 51 elements, D(ρ) over 106 elements (the registry
     tree of D102/D105 and its σ fields were removed by D132)
   * header-derived economics (05 §5.7-5.8): G, base, medians, penalty, F_min,
     agg, AGG[E], incl_i, payout_i, miner_cap, cb_total, W'_h, header rules 2-5
@@ -88,9 +88,9 @@ DS_PRECNODE = 28
 DS_RUNSTATE = 29  # D82: D(ρ) has its own constant (was DS_STATE)
 DS_REGLEAF = 30  # retired by D132 (was the registry-tree leaf of D105), reserved; unused here
 
-ZERO8 = (0,) * 8
-ZERO10 = (0,) * 10
-ZERO12 = (0,) * 12
+ZERO8 = (0,) * 9  # zero digest, 9 elements (D337; name kept)
+ZERO10 = (0,) * 13  # zero wide digest (D337, D369; name kept)
+ZERO12 = (0,) * 13  # zero proof digest (D370; name kept)
 
 # ---------------------------------------------------------------- parameters (05 §5.1)
 
@@ -111,8 +111,8 @@ MAINNET = {
     "epoch_len": 720,
     "epoch_min_depth": 60,
     "max_epoch_proofs_per_block": 4,
-    "max_epoch_proof_bytes": 2_000_000,
-    "epoch_proof_weight": 2_100_000,
+    "max_epoch_proof_bytes": 3_955_917,
+    "epoch_proof_weight": 1_200_000,
     "max_epoch_payees": 128,
     "payee_depth": 6,
     "u_leaf": 2,
@@ -120,7 +120,7 @@ MAINNET = {
     "u_chain": 5,
     "max_epoch_leaves": 12_000_000,
     "prune_depth": 1440,
-    "witness_max": [315_392, 342_426],
+    "witness_max": [540_672, 653_312],  # D392 (D385: 657 818 / 720 896; D374: 1 180 468 / 1 297 613)
     "perm_mult": 16,
     "witness_discount": 4,
     "z": 4_000_000,
@@ -174,7 +174,7 @@ MAIN = Params.make()
 COINBASE_MATURITY = MAIN.coinbase_maturity
 CBQ_SLOTS = MAIN.cbq_slots
 MAX_EPOCH_PAYEES = MAIN.max_epoch_payees
-VK_C_PLACEHOLDER = (0,) * 12  # VK_C until the chain relation exists after P0 (04 §4.5.4, D82 B15)
+VK_C_PLACEHOLDER = (0,) * 13  # VK_C until the chain relation exists after P0 (04 §4.5.4, D82 B15)
 
 
 class DecodeError(ValueError):
@@ -285,8 +285,8 @@ class Reader:
         return v
 
     def digest(self):
-        raw = self.take(32)
-        return felts_from_bytes(raw, 8)
+        raw = self.take(52)  # a pd: wide digest (D338, D369)
+        return felts_from_bytes(raw, 13)
 
     def end(self):
         if self.pos != len(self.b):
@@ -297,35 +297,55 @@ class Reader:
 
 
 def H(ds, x, w):
-    """H(ds, x) = first_w(Sponge12([ds, len(x)] ‖ x)) (D64)."""
+    """H(ds, x) = Sponge11_w([ds, len(x)] ‖ x) (D64, D368): rate 11, overwrite absorption, the
+    squeeze (one more permutation, 2 elements) for w = 13."""
     x = list(x)
     check_felts(x)
-    if len(x) >= 2**24 or w not in (8, 10, 12):
+    if len(x) >= 2**24 or w not in (9, 13):
         raise ValueError("H input")
     if H_LOG is not None:
         H_LOG.append((ds, len(x), w))
-    return tuple(sponge12([ds, len(x)] + x)[:w])
+    e = [ds, len(x)] + x
+    st = [0] * 24
+    for k in range(0, len(e), 11):
+        c = e[k:k + 11]
+        st[:len(c)] = c
+        st = PERMUTE(st)
+    if w <= 11:
+        return tuple(st[:w])
+    return tuple(st[:11] + PERMUTE(st)[:w - 11])
 
 
 H_LOG = None  # self-tests: set to a list to record every (ds, len(x), w) use of H
 
 
 def S12(ds, x):
-    return H(ds, x, 12)
+    return H(ds, x, 13)
+
+
+def F(s):
+    """f(x) = first13(π(x) + x) on 24 elements (01 §1.2, D371)."""
+    s = list(s)
+    if len(s) != 24:
+        raise ValueError("f takes 24 elements")
+    check_felts(s)
+    out = PERMUTE(s)
+    return tuple((out[i] + s[i]) % P for i in range(13))
+
+
+DS_NODE = 33  # D371
 
 
 def H2(a, b):
-    """H2(a, b) = first10(π(a ‖ b ‖ 0^4) + (a ‖ b ‖ 0^4)), a, b wide digests."""
-    if len(a) != 10 or len(b) != 10:
-        raise ValueError("H2 takes wide digests")
-    s = list(a) + list(b) + [0] * 4
-    check_felts(s)
-    out = PERMUTE(s)
-    return tuple((out[i] + s[i]) % P for i in range(10))
+    """The MD2 tree node (01 §1.2, D371): f(f(a ‖ b[0..11]) ‖ b[11..13] ‖ [DS_NODE] ‖ 0^8)."""
+    if len(a) != 13 or len(b) != 13:
+        raise ValueError("node takes wide digests")
+    h1 = F(list(a) + list(b[:11]))
+    return F(list(h1) + list(b[11:]) + [DS_NODE] + [0] * 8)
 
 
 def sha3_labeled(label, data):
-    return hashlib.sha3_256(b"krado/v1/" + label + data).digest()
+    return hashlib.sha3_384(b"krado/v1/" + label + data).digest()
 
 
 def merkle_leaf(x):
@@ -335,11 +355,11 @@ def merkle_leaf(x):
 def merkle_root(items):
     """root(list) of 05 §5.2 over already-computed leaf hashes."""
     n = len(items)
-    level = list(items) if items else [bytes(32)]
+    level = list(items) if items else [bytes(48)]
     size = 1
     while size < len(level):
         size *= 2
-    level += [bytes(32)] * (size - len(level))
+    level += [bytes(48)] * (size - len(level))
     while len(level) > 1:
         level = [sha3_labeled(b"node", level[i] + level[i + 1]) for i in range(0, len(level), 2)]
     return sha3_labeled(b"root", n.to_bytes(8, "little") + level[0])
@@ -349,8 +369,8 @@ def merkle_root(items):
 
 
 def digest_key(d):
-    """Lexicographic, element 7 most significant."""
-    if len(d) != 8:
+    """Lexicographic, element 8 (the last) most significant."""
+    if len(d) != 9:
         raise ValueError("digest")
     return tuple(reversed(d))
 
@@ -371,7 +391,7 @@ def encode_header(h):
     out += write_varint(_u(h["timestamp"], 64))
     for k in ("prev_id", "tx_root", "witness_root"):
         out += _b32(h[k])
-    out += felts_to_bytes(_n(h["state_root"], 12))
+    out += felts_to_bytes(_n(h["state_root"], 13))
     out += _b32(h["epoch_root"])
     out += write_varint(_u(h["weight"], 64))
     out += write_varint(_u(h["fees"], 128))
@@ -389,11 +409,11 @@ def decode_header(b):
         raise DecodeError("version")
     h["height"] = r.varint(64)
     h["timestamp"] = r.varint(64)
-    h["prev_id"] = r.take(32)
-    h["tx_root"] = r.take(32)
-    h["witness_root"] = r.take(32)
-    h["state_root"] = felts_from_bytes(r.take(48), 12)
-    h["epoch_root"] = r.take(32)
+    h["prev_id"] = r.take(48)
+    h["tx_root"] = r.take(48)
+    h["witness_root"] = r.take(48)
+    h["state_root"] = felts_from_bytes(r.take(52), 13)
+    h["epoch_root"] = r.take(48)
     h["weight"] = r.varint(64)
     h["fees"] = r.varint(128)
     h["generated"] = r.varint(128)
@@ -414,8 +434,8 @@ def _u(v, bits):
 
 
 def _b32(x):
-    if len(x) != 32:
-        raise ValueError("expected 32 bytes")
+    if len(x) != 48:
+        raise ValueError("expected 48 bytes")
     return bytes(x)
 
 
@@ -548,7 +568,7 @@ def total_units(n, params=MAIN):
 
 
 def check_payee_list(n, pds, params=MAIN):
-    """A positional list: exactly P(n) canonical 8-element digests (entries may repeat).
+    """A positional list: exactly P(n) canonical 11-element wide digests (entries may repeat).
     Violations make the EpochProof malformed (DecodeError, 05 §5.10)."""
     check_leaf_count(n)
     want = payee_count(n, params)
@@ -557,7 +577,7 @@ def check_payee_list(n, pds, params=MAIN):
     if len(pds) != want:
         raise DecodeError("positional list length != P(n)")
     for pd in pds:
-        if len(pd) != 8 or any(not (isinstance(x, int) and 0 <= x < P) for x in pd):
+        if len(pd) != 13 or any(not (isinstance(x, int) and 0 <= x < P) for x in pd):
             raise DecodeError("pd is not a canonical digest")
     return want
 
@@ -628,7 +648,7 @@ def payee_section_size(cb, params=MAIN):
     present are counted (B21)."""
     size = len(encode_claims(cb["claims"]))
     for _, v in cb["outputs"][:n_payee_outputs(cb, params)]:
-        size += 32 + varint_len(v)
+        size += 52 + varint_len(v)
     return size
 
 
@@ -834,9 +854,9 @@ def decode_coinbase(b, params=MAIN):
 
 
 def coinbase_body_weight_part(cb, params=MAIN):
-    """PERM_MULT · (varint_len(n_out) + Σ_miner (32 + varint_len(v)) + |extra_nonce|) (05 §5.8)."""
+    """PERM_MULT · (varint_len(n_out) + Σ_miner (52 + varint_len(v)) + |extra_nonce|) (05 §5.8)."""
     miner = cb["outputs"][n_payee_outputs(cb, params):]
-    return params.perm_mult * (varint_len(len(cb["outputs"])) + sum(32 + varint_len(v) for _, v in miner)
+    return params.perm_mult * (varint_len(len(cb["outputs"])) + sum(52 + varint_len(v) for _, v in miner)
                                + len(cb["extra_nonce"]))
 
 
@@ -853,17 +873,17 @@ def block_weight(header_size, cb, tx_nominal_weights, k_h, params=MAIN):
 
 
 def nullifier_from_bytes(b):
-    """A 32-byte nullifier enters the tree as its 8 canonical elements (05 §5.3, D82 B14)."""
-    return felts_from_bytes(bytes(b), 8)
+    """A 36-byte nullifier enters the tree as its 9 canonical elements (05 §5.3, D82 B14)."""
+    return felts_from_bytes(bytes(b), 9)
 
 
 # ---------------------------------------------------------------- notes, coinbase commitments (03 §3.1, §3.6)
 
 
 def coinbase_cm(pd, v, h, k):
-    rho = H(DS_CBRHO, limbs16_u64(h) + [k], 8)
-    rcm = H(DS_CBRCM, limbs16_u64(h) + [k], 8)
-    return H(DS_CM, list(pd) + limbs16_u64(v) + list(rho) + list(rcm), 10)
+    rho = H(DS_CBRHO, limbs16_u64(h) + [k], 9)
+    rcm = H(DS_CBRCM, limbs16_u64(h) + [k], 9)
+    return H(DS_CM, list(pd) + limbs16_u64(v) + list(rho) + list(rcm), 13)
 
 
 # ---------------------------------------------------------------- Merkle trees
@@ -942,7 +962,7 @@ class NoteTree:
         self.params = params
 
     def append(self, cm):
-        if len(cm) != 10:
+        if len(cm) != 13:
             raise ValueError("cm is a wide digest")
         if self.count >= 2**self.params.note_tree_depth:
             raise ValueError("note tree full")
@@ -964,7 +984,7 @@ def empty_roots(depth):
 
 
 def nf_leaf(v, u):
-    return H2(tuple(v) + (DS_NFLEAF, 0), tuple(u) + (0, 0))
+    return F(list(v) + [DS_NFLEAF] + list(u) + [0] * 5)
 
 
 class NullifierTree:
@@ -1013,7 +1033,7 @@ class NullifierTree:
     def insert(self, v):
         v = tuple(v)
         check_felts(v)
-        if len(v) != 8:
+        if len(v) != 9:
             raise ValueError("nullifier is a digest")
         n = self.count
         if n >= 2**self.depth:
@@ -1110,8 +1130,8 @@ class CoinbaseQueue:
 # ---------------------------------------------------------------- state (05 §5.3)
 
 
-SIGMA_LEN = 40  # elements (D132: the registry fields of D105 removed)
-SIGMA_LIMBS = list(range(10, 14)) + list(range(24, 28))
+SIGMA_LEN = 47  # elements (D132; 13-element digests, D369, D370)
+SIGMA_LIMBS = list(range(13, 17)) + list(range(30, 34))
 
 
 def sigma_vector(note_root, note_count, nf_root, nf_count, cbq_root):
@@ -1122,7 +1142,7 @@ def sigma_vector(note_root, note_count, nf_root, nf_count, cbq_root):
 
 def state_root(h, sigma):
     if len(sigma) != SIGMA_LEN:
-        raise ValueError("σ has 40 elements")
+        raise ValueError("σ has 47 elements")
     return S12(DS_STATE, limbs16_u64(h) + list(sigma))
 
 
@@ -1131,7 +1151,7 @@ def sigma_to_bytes(sigma):
 
 
 def sigma_from_bytes(b):
-    """160 bytes: 40 canonical elements, every limb < 2^16 (05 §5.3)."""
+    """188 bytes: 47 canonical elements, every limb < 2^16 (05 §5.3)."""
     s = felts_from_bytes(b, SIGMA_LEN)
     for i in SIGMA_LIMBS:
         if s[i] >= 2**16:
@@ -1310,7 +1330,7 @@ class Economics:
         F_min = max(1, -(-(p.fee_num * base_full * p.z) // (p.fee_den * M_L * M_L)))
         # base' is only defined for W <= 2·M_S (rule 2 comes before any reward); base(0) = 0.
         base_p = penalty(base, W, M_S) if (W <= 2 * M_S or h == 0) else None
-        agg = (base_p // 100 + fees // 4) if base_p is not None else None
+        agg = (3 * base_p // 100 + fees // 2) if base_p is not None else None  # 05 §5.7 (D367)
         if h == 0:
             agg = 0
         k_h = hd["epochs_proven"] - ep_prev if h else 0  # k_0 = 0
@@ -1408,7 +1428,7 @@ def economics_naive(header_list, params=MAIN):
 
 
 def header_record(h, bid, R_h, F_min, W_prime, fees, cb_total, k_h, payouts):
-    """rec_h (72 elements absorbed)."""
+    """rec_h (78 elements absorbed)."""
     if k_h > 4 or len(payouts) != k_h:
         raise ValueError("k_h / payouts")
     pay = list(payouts) + [0] * (4 - k_h)
@@ -1416,7 +1436,7 @@ def header_record(h, bid, R_h, F_min, W_prime, fees, cb_total, k_h, payouts):
          + limbs16_u128(fees) + limbs16_u128(cb_total) + [k_h])
     for v in pay:
         x += limbs16_u64(v)
-    assert len(x) == 72
+    assert len(x) == 78
     return S12(DS_PREC, x)
 
 
@@ -1468,22 +1488,23 @@ def accumulators(recs, last_epoch, params=MAIN):
 
 
 def chain_statement(E, R, A, vk, Y, n):
-    """limbs16_u64(E) ‖ R ‖ A ‖ vk ‖ Y ‖ [n] ‖ [d(n)] ‖ 0^2 (04 §4.5.4, 05 §5.10), n = n_leaves."""
+    """limbs16_u64(E) ‖ R ‖ A ‖ vk ‖ Y ‖ [n] ‖ [d(n)] (04 §4.5.4, 05 §5.10; 58 elements, D372)."""
     check_leaf_count(n)
-    st = limbs16_u64(E) + list(R) + list(A) + list(vk) + list(Y) + [n, tree_depth(n), 0, 0]
-    if len(st) != 56:
+    st = limbs16_u64(E) + list(R) + list(A) + list(vk) + list(Y) + [n, tree_depth(n)]
+    if len(st) != 58:
         raise ValueError("chain statement layout")
     check_felts(st)
     return st
 
 
 def node_statement(D_in, D_out, P_root, E, Y, c, d):
-    """D_in ‖ D_out ‖ P ‖ limbs16_u64(E) ‖ Y ‖ [c] ‖ [d] ‖ 0^2 (04 §4.5.3): c leaves under the node,
+    """D_in ‖ D_out ‖ P ‖ limbs16_u64(E) ‖ Y ‖ [c] ‖ [d] (04 §4.5.3; 58 elements, D372, D376):
+    c leaves under the node,
     d the level of its tree's root (2 <= d <= MAX_DEPTH, 1 <= c <= 2^(d-1))."""
     if not (2 <= d <= MAX_DEPTH and 1 <= c <= 2 ** (d - 1)):
         raise ValueError("c / d")
-    st = list(D_in) + list(D_out) + list(P_root) + limbs16_u64(E) + list(Y) + [c, d, 0, 0]
-    if len(st) != 56:
+    st = list(D_in) + list(D_out) + list(P_root) + limbs16_u64(E) + list(Y) + [c, d]
+    if len(st) != 58:
         raise ValueError("node statement layout")
     check_felts(st)
     return st
@@ -1491,17 +1512,17 @@ def node_statement(D_in, D_out, P_root, E, Y, c, d):
 
 def running_state_digest(h, sigma, acc=None):
     """D(ρ) (04 §4.5.3): R_h when closed (acc None), else S12(DS_RUNSTATE, …) over the
-    97 elements with the 40-element σ (D132; own domain constant since D82 B5)."""
+    106 elements with the 47-element σ (D132, D369; own domain constant since D82 B5)."""
     if acc is None:
         return state_root(h, sigma)
     a = (limbs16_u128(acc["fees_acc"]) + limbs16_u64(acc["weight_acc"]) + limbs16_u128(acc["cb_acc"])
          + [acc["out_index"], acc["phase"]] + list(acc["q_new"]) + list(acc["q_mat"])
          + [acc["matured_left"], acc["grp"], acc["grp_n"]] + limbs16_u64(acc["grp_acc"]))
-    assert len(a) == 53
+    assert len(a) == 55
     if len(sigma) != SIGMA_LEN:
-        raise ValueError("σ has 40 elements")
+        raise ValueError("σ has 47 elements")
     x = limbs16_u64(h) + list(sigma) + a
-    assert len(x) == 97
+    assert len(x) == 106
     return S12(DS_RUNSTATE, x)
 
 
@@ -1562,7 +1583,7 @@ def raises(fn, *a):
     return False
 
 
-def rand_digest(rng, n=8):
+def rand_digest(rng, n=9):
     return tuple(rng.randrange(P) for _ in range(n))
 
 
@@ -1601,18 +1622,18 @@ def test_varint_and_header():
     cases.append(("2^64 rejected as u64", raises(read_varint, write_varint(2**64), 0, 64), ""))
     cases.append(("2^128 rejected as u128", raises(read_varint, write_varint(2**128), 0, 128), ""))
     cases.append(("11-byte u64 rejected", raises(read_varint, b"\xff" * 10 + b"\x00", 0, 64), ""))
-    hmax = {"version": 1, "height": 2**64 - 1, "timestamp": 2**64 - 1, "prev_id": b"\xff" * 32,
-            "tx_root": b"\x11" * 32, "witness_root": b"\x22" * 32, "state_root": (P - 1,) * 12,
-            "epoch_root": b"\x33" * 32, "weight": 2**64 - 1, "fees": 2**128 - 1, "generated": 2**128 - 1,
+    hmax = {"version": 1, "height": 2**64 - 1, "timestamp": 2**64 - 1, "prev_id": b"\xff" * 48,
+            "tx_root": b"\x11" * 48, "witness_root": b"\x22" * 48, "state_root": (P - 1,) * 13,
+            "epoch_root": b"\x33" * 48, "weight": 2**64 - 1, "fees": 2**128 - 1, "generated": 2**128 - 1,
             "epochs_proven": 2**64 - 1, "nonce": 2**64 - 1}
     b = encode_header(hmax)
-    cases.append(("max header 263 bytes", len(b) == 263, "got %d" % len(b)))
+    cases.append(("max header 331 bytes", len(b) == 331, "got %d" % len(b)))
     cases.append(("max header round trip", decode_header(b) == hmax, ""))
     cases.append(("nonce is last 8 bytes", b[-8:] == b"\xff" * 8, ""))
     for _ in range(20):
         hd = {"version": 1, "height": rng.randrange(2**20), "timestamp": rng.randrange(2**40),
-              "prev_id": rng.randbytes(32), "tx_root": rng.randbytes(32), "witness_root": rng.randbytes(32),
-              "state_root": rand_digest(rng, 12), "epoch_root": rng.randbytes(32), "weight": rng.randrange(2**30),
+              "prev_id": rng.randbytes(48), "tx_root": rng.randbytes(48), "witness_root": rng.randbytes(48),
+              "state_root": rand_digest(rng, 13), "epoch_root": rng.randbytes(48), "weight": rng.randrange(2**30),
               "fees": rng.randrange(2**70), "generated": rng.randrange(2**64), "epochs_proven": rng.randrange(1000),
               "nonce": rng.randrange(2**64)}
         enc = encode_header(hd)
@@ -1621,14 +1642,14 @@ def test_varint_and_header():
             break
     else:
         cases.append(("random header round trips", True, ""))
-    # Field offsets: state_root at 1 + |height| + |timestamp| + 96.
+    # Field offsets: state_root at 1 + |height| + |timestamp| + 144.
     hmin = dict(hmax, height=0, timestamp=0, weight=0, fees=0, generated=0, epochs_proven=0, nonce=0)
     bmin = encode_header(hmin)
-    cases.append(("min header 191 bytes", len(bmin) == 1 + 1 + 1 + 96 + 48 + 32 + 4 + 8, ""))
-    cases.append(("state_root offset", bmin[99:147] == felts_to_bytes(hmax["state_root"]), ""))
+    cases.append(("min header 259 bytes", len(bmin) == 1 + 1 + 1 + 144 + 52 + 48 + 4 + 8, ""))
+    cases.append(("state_root offset", bmin[147:199] == felts_to_bytes(hmax["state_root"]), ""))
     # Invalid encodings.
     bad_sr = bytearray(bmin)
-    bad_sr[99:103] = P.to_bytes(4, "little")
+    bad_sr[147:151] = P.to_bytes(4, "little")
     cases.append(("non-canonical state_root element rejected", raises(decode_header, bytes(bad_sr)), ""))
     cases.append(("trailing byte rejected", raises(decode_header, bmin + b"\0"), ""))
     cases.append(("truncated rejected", raises(decode_header, bmin[:-1]), ""))
@@ -1639,7 +1660,7 @@ def test_varint_and_header():
     big_fees = bmin[:i_fees] + write_varint(2**128) + bmin[i_fees + 1:]
     cases.append(("fees >= 2^128 rejected", raises(decode_header, big_fees), ""))
     cases.append(("block_id = SHA3(label ‖ header)",
-                  block_id(bmin) == hashlib.sha3_256(b"krado/v1/block" + bmin).digest(), ""))
+                  block_id(bmin) == hashlib.sha3_384(b"krado/v1/block" + bmin).digest(), ""))
     report("header", cases)
 
 
@@ -1650,7 +1671,7 @@ def test_note_tree():
     cms = []
     ok = True
     for i in range(37):
-        cm = rand_digest(rng, 10)
+        cm = rand_digest(rng, 13)
         cms.append(cm)
         t.append(cm)
         if i in (0, 1, 2, 7, 15, 16, 36) and t.root() != dense_root(cms, 32, H2, ZERO10):
@@ -1672,8 +1693,8 @@ def test_nullifier_tree():
     vals = []
     ok_inc = ok_proof = True
     # Values chosen to exercise the order: equal high elements, differing low ones.
-    crafted = [(5, 0, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 0, 2), (9, 0, 0, 0, 0, 0, 0, 1),
-               (0, 0, 0, 0, 0, 0, 0, 1), (P - 1, 0, 0, 0, 0, 0, 0, 0), (1,) + (0,) * 7]
+    crafted = [(5, 0, 0, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 0, 0, 2), (9, 0, 0, 0, 0, 0, 0, 0, 1),
+               (0, 0, 0, 0, 0, 0, 0, 0, 1), (P - 1, 0, 0, 0, 0, 0, 0, 0, 0), (1,) + (0,) * 8]
     stream = crafted + [rand_digest(rng) for _ in range(24)]
     for v in stream:
         before, cnt = t.root(), t.count
@@ -1688,7 +1709,7 @@ def test_nullifier_tree():
             ok_inc = False
     cases.append(("incremental root == root from set and insertion order", ok_inc and t.root() == nf_root_from_set(vals), ""))
     cases.append(("every insertion proof verifies (old root -> new root)", ok_proof, ""))
-    # Linked list sorted with element 7 most significant.
+    # Linked list sorted with element 8 most significant.
     by_key = sorted([ZERO8] + vals, key=digest_key)
     nxt = {by_key[i]: by_key[i + 1] for i in range(len(by_key) - 1)}
     nxt[by_key[-1]] = ZERO8
@@ -1698,7 +1719,7 @@ def test_nullifier_tree():
     cases.append(("order: (P-1,0..0) < (0,..,0,1)", digest_lt(crafted[4], crafted[3]), ""))
     # Failures: duplicate, zero.
     cases.append(("duplicate rejected", raises(t.insert, vals[3]), ""))
-    cases.append(("0^8 rejected", raises(t.insert, ZERO8), ""))
+    cases.append(("0^9 rejected", raises(t.insert, ZERO8), ""))
     cases.append(("failed insertions leave the tree unchanged", t.count == len(vals) + 1 and t.root() == nf_root_from_set(vals), ""))
     # A forged proof (wrong low leaf) is rejected.
     v_new = rand_digest(rng)
@@ -1707,16 +1728,16 @@ def test_nullifier_tree():
     cases.append(("proof with a wrong low leaf rejected", raises(verify_nf_insertion, t.root(), t.count, v_new, fake), ""))
     member = vals[7]
     cases.append(("contains", t.contains(member) and not t.contains(v_new) and not t.contains(ZERO8), ""))
-    # nf_leaf structure: H2(v ‖ [20, 0], u ‖ [0, 0]).
+    # nf_leaf structure: f(v ‖ [20] ‖ u ‖ 0^5) (D371).
     v, u = rand_digest(rng), rand_digest(rng)
-    cases.append(("nf_leaf tag", nf_leaf(v, u) == H2(v + (20, 0), u + (0, 0)) != H2(v + (0, 0), u + (0, 0)), ""))
+    cases.append(("nf_leaf tag", nf_leaf(v, u) == F(list(v) + [20] + list(u) + [0] * 5) != F(list(v) + [0] + list(u) + [0] * 5), ""))
     report("nullifier_tree", cases)
 
 
 def test_cbq():
     cases = []
     rng = random.Random(4)
-    outs = [(rand_digest(rng), rng.randrange(2**40)) for _ in range(3)]
+    outs = [(rand_digest(rng, 13), rng.randrange(2**40)) for _ in range(3)]
     cms = [coinbase_cm(pd, v, 77, k) for k, (pd, v) in enumerate(outs)]
     q = S12(21, limbs16_u64(77) + [3])
     for cm in cms:
@@ -1747,19 +1768,19 @@ def test_state_and_genesis():
     e32 = empty_roots(32)[32]
     sig = list(e32) + [0, 0, 0, 0] + list(nf0) + [1, 0, 0, 0] + list(cbq0)
     R0 = S12(DS_STATE, [0, 0, 0, 0] + sig)
-    cases.append(("σ_0 by hand (40 elements, D132)", len(sig) == 40 and g["sigma"] == sig, ""))
+    cases.append(("σ_0 by hand (47 elements, D132, D369)", len(sig) == 47 and g["sigma"] == sig, ""))
     cases.append(("genesis constants have no registry fields (D132)", "reg_root" not in g and "reg_count" not in g, ""))
-    cases.append(("R_0 by hand (44 absorbed elements, 4 permutations)", g["R_0"] == R0
-                  and -(-(2 + 4 + len(sig)) // 12) == 4, ""))
-    cases.append(("σ byte round trip (160 B)", len(sigma_to_bytes(sig)) == 160
+    cases.append(("R_0 by hand (51 absorbed elements, 6 permutations)", g["R_0"] == R0
+                  and -(-(2 + 4 + len(sig)) // 11) + 1 == 6, ""))
+    cases.append(("σ byte round trip (188 B)", len(sigma_to_bytes(sig)) == 188
                   and sigma_from_bytes(sigma_to_bytes(sig)) == tuple(sig), ""))
     lim_ok = True
-    for i in (10, 13, 24, 27):
+    for i in (13, 16, 30, 33):
         bad = list(sig)
         bad[i] = 2**16
         lim_ok &= raises(sigma_from_bytes, sigma_to_bytes(bad))
     bad = list(sig)
-    bad[30] = 2**16  # cbq_root element: not a limb
+    bad[36] = 2**16  # cbq_root element: not a limb
     cases.append(("σ limb >= 2^16 rejected (note, nf counts); root elements are not limbs",
                   lim_ok and sigma_from_bytes(sigma_to_bytes(bad)) == tuple(bad), ""))
     old = sig + [0] * 14  # the former 54-element σ of D105 (216 B)
@@ -1777,11 +1798,11 @@ def test_state_and_genesis():
         txs = []
         for t in range(h % 3):
             nfs = [rand_digest(rng) for _ in range(2 if h % 2 else 8)]
-            cmo = (rand_digest(rng, 10), rand_digest(rng, 10))
+            cmo = (rand_digest(rng, 13), rand_digest(rng, 13))
             txs.append((nfs, cmo))
             all_nfs += nfs
             appended += list(cmo)
-        outs = [(rand_digest(rng), rng.randrange(10**6, 10**9)) for _ in range(h % 4)]
+        outs = [(rand_digest(rng, 13), rng.randrange(10**6, 10**9)) for _ in range(h % 4)]
         pending[h] = [coinbase_cm(pd, v, h, k) for k, (pd, v) in enumerate(outs)]
         R = st.apply_block(h, txs, outs)
     exp_sigma = (list(dense_root(appended, 32, H2, ZERO10)) + limbs16_u64(len(appended))
@@ -1789,7 +1810,7 @@ def test_state_and_genesis():
     slots = {}
     for j in range(0, 12):
         slots[j % 64] = cbq_digest(j, pending[j]) if j in pending else None
-    cases.append(("chain σ notes and nullifiers (independent path)", st.sigma()[:28] == exp_sigma, ""))
+    cases.append(("chain σ notes and nullifiers (independent path)", st.sigma()[:34] == exp_sigma, ""))
     cases.append(("chain R_h = S12(DS_STATE, limbs(h) ‖ σ)", R == state_root(11, st.sigma()), ""))
     # Duplicate nullifier within a block makes apply fail.
     st2 = State.genesis(p)
@@ -1821,9 +1842,9 @@ def make_chain(params, n_blocks, claim_plan, rng, weights=None):
         k = claim_plan.get(h, 0) if h else 0
         G = eco.headers[h - 1]["generated"] if h else 0
         hd = {"version": 1, "height": h, "timestamp": 1000 + 120 * h,
-              "prev_id": block_id(hdrs[-1]) if h else bytes(32),
-              "tx_root": rng.randbytes(32), "witness_root": rng.randbytes(32), "state_root": rand_digest(rng, 12),
-              "epoch_root": rng.randbytes(32), "weight": weights[h] if weights else 0,
+              "prev_id": block_id(hdrs[-1]) if h else bytes(48),
+              "tx_root": rng.randbytes(48), "witness_root": rng.randbytes(48), "state_root": rand_digest(rng, 13),
+              "epoch_root": rng.randbytes(48), "weight": weights[h] if weights else 0,
               "fees": rng.randrange(0, min(G, 10**9) + 1) if h else 0,  # header rule 4: fees_h <= G(h)
               "generated": G, "epochs_proven": ep + k,
               "nonce": rng.randrange(2**64)}
@@ -1836,14 +1857,14 @@ def make_chain(params, n_blocks, claim_plan, rng, weights=None):
                 pay_lists = []
                 for _c in row["claims"]:
                     n = rng.choice([1, 2, 3, 7, rng.randrange(1, 400)])
-                    pool = [rand_digest(rng) for _ in range(3)]  # positions may share a pd
+                    pool = [rand_digest(rng, 13) for _ in range(3)]  # positions may share a pd
                     pay_lists.append((n, [rng.choice(pool) for _ in range(payee_count(n, params))]))
             outputs = []
             for c, (n, pds) in zip(row["claims"], pay_lists):
                 outputs += list(zip(pds, split_for(n, c["payout"], params)))
             miner_total = row["cb_total"] - sum(v for _, v in outputs)
             if miner_total:
-                outputs.append((rand_digest(rng), miner_total))
+                outputs.append((rand_digest(rng, 13), miner_total))
             cb = {"height": h, "outputs": outputs, "claims": [n for n, _ in pay_lists],
                   "extra_nonce": bytes(8)}
             proofs = [{"n_leaves": n, "payees": pds} for n, pds in pay_lists]
@@ -1944,8 +1965,8 @@ def test_economics():
     # Mainnet constants at G = 0: base_full = (2^64-1) >> 19, F_min(0) with M_L = Z and
     # FEE_NUM/FEE_DEN = 10/1000 (D148).
     e = Economics(MAIN)
-    g = {"version": 1, "height": 0, "timestamp": 0, "prev_id": bytes(32), "tx_root": bytes(32),
-         "witness_root": bytes(32), "state_root": ZERO12, "epoch_root": bytes(32), "weight": 4000,
+    g = {"version": 1, "height": 0, "timestamp": 0, "prev_id": bytes(48), "tx_root": bytes(48),
+         "witness_root": bytes(48), "state_root": ZERO12, "epoch_root": bytes(48), "weight": 4000,
          "fees": 0, "generated": 0, "epochs_proven": 0, "nonce": 0}
     r = e.add(encode_header(g))
     bf = (2**64 - 1) >> 19
@@ -1956,8 +1977,8 @@ def test_economics():
     # fees_h <= G(h), so the chain is rejected at its first block.
     eco3 = Economics(small_params())
     for h in range(9):
-        hd = {"version": 1, "height": h, "timestamp": h, "prev_id": bytes(32), "tx_root": bytes(32),
-              "witness_root": bytes(32), "state_root": ZERO12, "epoch_root": bytes(32), "weight": 5000,
+        hd = {"version": 1, "height": h, "timestamp": h, "prev_id": bytes(48), "tx_root": bytes(48),
+              "witness_root": bytes(48), "state_root": ZERO12, "epoch_root": bytes(48), "weight": 5000,
               "fees": 2**128 - 1 if h else 0, "generated": 0, "epochs_proven": 0, "nonce": 0}
         G = eco3.headers[h - 1]["generated"] if h else 0
         _, r = eco3.peek(encode_header(hd))
@@ -1973,8 +1994,8 @@ def test_economics():
     ok_edge = True
     for h in range(40):
         G = eco4.headers[h - 1]["generated"] if h else 0
-        hd = {"version": 1, "height": h, "timestamp": h, "prev_id": bytes(32), "tx_root": bytes(32),
-              "witness_root": bytes(32), "state_root": ZERO12, "epoch_root": bytes(32), "weight": 5000,
+        hd = {"version": 1, "height": h, "timestamp": h, "prev_id": bytes(48), "tx_root": bytes(48),
+              "witness_root": bytes(48), "state_root": ZERO12, "epoch_root": bytes(48), "weight": 5000,
               "fees": G, "generated": G, "epochs_proven": 0, "nonce": 0}
         _, r = eco4.peek(encode_header(hd))
         hd["generated"] = G + r["base_p"] if h else 0
@@ -2179,7 +2200,7 @@ def test_payee_digest():
     rng = random.Random(84)
     global H_LOG
     for n in (1, 2, 3, 5, 8, 33, 64, 65, 100, 129, 300, 2**12 + 3):
-        pds = [rand_digest(rng) for _ in range(payee_count(n))]
+        pds = [rand_digest(rng, 13) for _ in range(payee_count(n))]
         Y, nodes = payee_digest_nodes(n, pds)
         Yb, memo = brute_payee_digest(n, pds)
         K = task_level(n)
@@ -2188,23 +2209,23 @@ def test_payee_digest():
         cases.append(("n=%d: native Y == circuit-rule Y over the brute-force tree" % n, ok, ""))
     # Hand computation, n = 3: tasks (1,0..2), (2,0) = pd ‖ Y10 ‖ Y11, (2,1) padded = pd ‖ Y12, root.
     # The chain statement reuses the root's pd (D145).
-    pds = [rand_digest(rng) for _ in range(6)]
+    pds = [rand_digest(rng, 13) for _ in range(6)]
     y10, y11, y12 = (S12(24, list(pds[j])) for j in range(3))
     y20 = S12(24, list(pds[3]) + list(y10) + list(y11))
     y21 = S12(24, list(pds[4]) + list(y12))
     y30 = S12(24, list(pds[5]) + list(y20) + list(y21))
     cases.append(("n=3 by hand", payee_digest(3, pds) == S12(24, list(pds[5]) + list(y30)), ""))
-    pds1 = [rand_digest(rng) for _ in range(2)]
+    pds1 = [rand_digest(rng, 13) for _ in range(2)]
     cases.append(("n=1 by hand (root padded)", payee_digest(1, pds1)
                   == S12(24, list(pds1[1]) + list(S12(24, list(pds1[1]) + list(S12(24, list(pds1[0])))))), ""))
-    other = rand_digest(rng)
+    other = rand_digest(rng, 13)
     cases.append(("a chain step under another pd than the root's matches no list (D145)",
                   all(payee_digest(1, [pds1[0], q]) != S12(24, list(other) + list(S12(24, list(pds1[1]) + list(S12(24, list(pds1[0]))))))
                       for q in (pds1[1], other)) and decode_error(payee_digest, 1, pds1 + [other]), ""))
     # Sensitivity: any pd change, a swap, the leaf count.
     bad = []
     for n in (1, 3, 6, 9, 17, 64, 65, 100):
-        pds = [rand_digest(rng) for _ in range(payee_count(n))]
+        pds = [rand_digest(rng, 13) for _ in range(payee_count(n))]
         Y = payee_digest(n, pds)
         P_n = len(pds)
         S = level_count(n, task_level(n))
@@ -2219,34 +2240,34 @@ def test_payee_digest():
         q[0], q[-1] = q[-1], q[0]
         if payee_digest(n, q) == Y:
             bad.append((n, "swap"))
-    big = [rand_digest(rng) for _ in range(127)]
+    big = [rand_digest(rng, 13) for _ in range(127)]
     Ybig = payee_digest(2**23, big)
     for j in (0, 1, 63, 64, 100, 125, 126):
         q = list(big)
-        q[j] = rand_digest(rng)
+        q[j] = rand_digest(rng, 13)
         if payee_digest(2**23, q) == Ybig:
             bad.append((2**23, j))
     cases.append(("Y changes when any pd changes, or entries are swapped", not bad, str(bad[:5])))
     # Y depends on n only through the position structure above the task level: n = 65 and 66
     # have the same positions and padding, so the same list gives the same Y; n is bound by the
     # statement's [n] (B22).
-    pl = [rand_digest(rng) for _ in range(payee_count(65))]
+    pl = [rand_digest(rng, 13) for _ in range(payee_count(65))]
     cases.append(("n=65 / 66: same positions, same Y; chain statements differ in [n]",
                   payee_positions(65) == payee_positions(66) and payee_digest(65, pl) == payee_digest(66, pl)
                   and chain_statement(1, ZERO12, ZERO12, ZERO12, ZERO12, 65) != chain_statement(1, ZERO12, ZERO12, ZERO12, ZERO12, 66), ""))
     cases.append(("repeated pd allowed", payee_digest(5, [big[0]] * payee_count(5)) is not None, ""))
     cases.append(("list of P(n) ± 1 entries is a decoding failure",
                   decode_error(payee_digest, 5, big[:payee_count(5) - 1]) and decode_error(payee_digest, 5, big[:payee_count(5) + 1]), ""))
-    # Sponge calls: P(n) calls, input lengths 8 / 20 / 32 only; at most 128 calls and 255 permutations.
+    # Sponge calls: P(n) calls, input lengths 11 / 23 / 35 only; at most 128 calls and 383 permutations.
     H_LOG = []
     try:
         payee_digest(2**23, big)
         log = list(H_LOG)
     finally:
         H_LOG = None
-    perms = sum(-(-(2 + ln) // 12) for _, ln, _ in log)
-    cases.append(("n=2^23: 128 sponge calls, 255 permutations, lengths {8, 20, 32}",
-                  len(log) == 128 and perms == 255 and {ln for _, ln, _ in log} <= {8, 20, 32}
+    perms = sum(-(-(2 + ln) // 11) + (w > 11) for _, ln, w in log)
+    cases.append(("n=2^23: 128 sponge calls, 511 permutations, lengths {13, 26, 39}",
+                  len(log) == 128 and perms == 511 and {ln for _, ln, _ in log} <= {13, 26, 39}
                   and {ds for ds, _, _ in log} == {DS_PAYEE}, "%d calls, %d perms" % (len(log), perms)))
     report("payee_digest", cases)
 
@@ -2278,18 +2299,18 @@ def test_split_and_codecs():
         ok &= 0 <= vals[ps] - pay * units[ps] // U < len(units)
     cases.append(("random splits: exact sum, floor shares, remainder < P(n)", ok, ""))
     # EpochProof codec (05 §5.10).
-    pds = [rand_digest(rng) for _ in range(payee_count(5))]
+    pds = [rand_digest(rng, 13) for _ in range(payee_count(5))]
     ep = {"epoch": 3, "n_leaves": 5, "payees": pds, "system_id": 2, "proof": rng.randbytes(50)}
     b = encode_epoch_proof(ep)
-    cases.append(("EpochProof round trip; layout epoch ‖ n ‖ P(n)·32 ‖ sid ‖ len ‖ proof",
-                  decode_epoch_proof(b) == ep and b[:2] == b"\x03\x05" and len(b) == 2 + 32 * payee_count(5) + 1 + 1 + 50, ""))
+    cases.append(("EpochProof round trip; layout epoch ‖ n ‖ P(n)·52 ‖ sid ‖ len ‖ proof",
+                  decode_epoch_proof(b) == ep and b[:2] == b"\x03\x05" and len(b) == 2 + 52 * payee_count(5) + 1 + 1 + 50, ""))
     cases.append(("EpochProof trailing byte / truncated rejected",
                   decode_error(decode_epoch_proof, b + b"\0") and decode_error(decode_epoch_proof, b[:-1]), ""))
-    big = [rand_digest(rng) for _ in range(127)]
+    big = [rand_digest(rng, 13) for _ in range(127)]
     worst = {"epoch": 2**64 - 1, "n_leaves": 2**23, "payees": big, "system_id": 2, "proof": bytes(MAIN.max_epoch_proof_bytes)}
     wb = encode_epoch_proof(worst)
-    cases.append(("EpochProof maximum 2 004 082 B (n = 2^23, 127 pd; D126, D145)",
-                  len(wb) == 2_004_082 == epoch_proof_bound() and decode_epoch_proof(wb)["n_leaves"] == 2**23, str(len(wb))))
+    cases.append(("EpochProof maximum 3 962 540 B (n = 2^23, 127 pd of 52 B; D126, D145, D338, D372)",
+                  len(wb) == 3_962_540 == epoch_proof_bound() and decode_epoch_proof(wb)["n_leaves"] == 2**23, str(len(wb))))
     cases.append(("proof length MAX+1 rejected", decode_error(decode_epoch_proof, encode_epoch_proof(dict(ep, proof=bytes(MAIN.max_epoch_proof_bytes + 1)))), ""))
     for n_bad in (0, 2**23 + 1, 2**63):
         raw = write_varint(3) + write_varint(n_bad) + b"".join(felts_to_bytes(pd) for pd in pds) + b"\x02\x00"
@@ -2302,13 +2323,13 @@ def test_split_and_codecs():
                   payee_count(6) > payee_count(5) and decode_error(decode_epoch_proof, short), ""))
     # Coinbase claims section (03 §3.6).
     n_a, n_b = 1, 65
-    outs = list(zip([rand_digest(rng) for _ in range(payee_count(n_a) + payee_count(n_b))], range(1000, 1100)))
+    outs = list(zip([rand_digest(rng, 13) for _ in range(payee_count(n_a) + payee_count(n_b))], range(1000, 1100)))
     cb = {"height": 9, "outputs": outs + [(pds[0], 10**6)], "claims": [n_a, n_b], "extra_nonce": b"xy"}
     enc = encode_coinbase(cb)
     cases.append(("coinbase round trip, claims section n_claims ‖ varints",
                   decode_coinbase(enc) == cb and enc[-4 - 1 - 1:-3] == b"\x02\x01\x41", enc[-8:].hex()))
     cases.append(("n_payee_outputs = P(1) + P(65) = 72 (D145)", n_payee_outputs(cb) == 72, ""))
-    cases.append(("payee section size = 1 + 1 + 1 + 72 · (32 + 2)", payee_section_size(cb) == 3 + 72 * 34, str(payee_section_size(cb))))
+    cases.append(("payee section size = 1 + 1 + 1 + 72 · (52 + 2)", payee_section_size(cb) == 3 + 72 * 54, str(payee_section_size(cb))))
     cases.append(("coinbase n_claims 5 rejected", decode_error(decode_coinbase, encode_coinbase(dict(cb, claims=[1] * 5))), ""))
     for n_bad in (0, 2**23 + 1, 2**64 - 1):
         cases.append(("coinbase leaf count %d rejected" % n_bad,
@@ -2316,11 +2337,12 @@ def test_split_and_codecs():
     cases.append(("coinbase leaf count 2^23 accepted", decode_coinbase(enc[:-4] + write_varint(2**23) + enc[-3:])["claims"] == [1, 2**23], ""))
     cases.append(("coinbase leaf count 2^64 (11-byte varint) rejected",
                   decode_error(decode_coinbase, enc[:-4] + write_varint(2**64) + enc[-3:]), ""))
-    cb_bound = 1 + 10 + 2 + 1024 * 42 + 1 + 4 * 4 + 1 + 64
-    cases.append(("coinbase decoding bound 43 103", cb_bound == 43_103, str(cb_bound)))
-    sec_max = 4 + 127 * 42
-    cases.append(("max payee section per claim 5 338 (+ n_claims byte 5 339; D145); EPOCH_PROOF_WEIGHT covers it",
-                  sec_max == 5_338 and MAIN.max_epoch_proof_bytes + MAIN.perm_mult * (1 + sec_max) <= MAIN.epoch_proof_weight, ""))
+    cb_bound = 1 + 10 + 2 + 1024 * 62 + 1 + 4 * 4 + 1 + 64
+    cases.append(("coinbase decoding bound 63 583", cb_bound == 63_583, str(cb_bound)))
+    sec_max = 4 + 127 * 62
+    cases.append(("max payee section per claim 7 878 (+ n_claims byte 7 879; D145, D372); EPOCH_PROOF_WEIGHT covers it",
+                  sec_max == 7_878 and -(-MAIN.max_epoch_proof_bytes // MAIN.witness_discount) + MAIN.perm_mult * (1 + sec_max)
+                  <= MAIN.epoch_proof_weight, ""))  # D363: proof bytes weighed like witness bytes
     # Body rule 5, payee part.
     row = {"k_h": 2, "claims": [{"payout": 777}, {"payout": 10**9 + 7}], "cb_total": 777 + 10**9 + 7 + 10**6}
     pay = list(zip([o[0] for o in outs[:2]], split_for(n_a, 777))) + \
@@ -2495,8 +2517,8 @@ def test_records_and_statements(econ):
     for c in r["claims"]:
         x += limbs16_u64(c["payout"])
     x += [0] * 8
-    cases.append(("rec_h layout (72 elements)", len(x) == 72 and recs[34] == S12(22, x), ""))
-    cases.append(("pack_fixed(block_id) is 11 elements", len(pack_fixed(r["block_id"])) == 11, ""))
+    cases.append(("rec_h layout (78 elements)", len(x) == 78 and recs[34] == S12(22, x), ""))
+    cases.append(("pack_fixed(block_id) is 16 elements", len(pack_fixed(r["block_id"])) == 16, ""))
     # P_E: slot mapping and two root paths.
     sl = rec_slots_of_epoch(0, p)
     cases.append(("P_0 slots: j = 4..11 hold h = 0..7", sl == [(j, j - 4) for j in range(4, 12)], str(sl[:3])))
@@ -2507,26 +2529,26 @@ def test_records_and_statements(econ):
     cases.append(("P_E sparse == naive (1024 slots)", p_e_root(1, recs, p) == p_e_root_naive(1, recs, p), ""))
     # A_E chain.
     A = accumulators(recs, 2, p)
-    a0 = S12(23, [0] * 12 + list(p_e_root(0, recs, p)) + [0, 0, 0, 0])
+    a0 = S12(23, [0] * 13 + list(p_e_root(0, recs, p)) + [0, 0, 0, 0])
     a1 = S12(23, list(a0) + list(p_e_root(1, recs, p)) + [1, 0, 0, 0])
     cases.append(("A_0, A_1 by hand", A[0] == a0 and A[1] == a1, ""))
     # Chain statement of the claim of epoch 1 at block 19.
     rng9 = random.Random(9)
-    lst = [rand_digest(rng9) for _ in range(payee_count(5))]
-    vk = tuple(range(12))
+    lst = [rand_digest(rng9, 13) for _ in range(payee_count(5))]
+    vk = tuple(range(13))
     R = eco.rows[last_of(1, p)]["state_root"]
     Y = payee_digest(5, lst)
     st = chain_statement(1, R, A[1], vk, Y, 5)
     cases.append(("chain statement layout E ‖ R ‖ A ‖ vk ‖ Y ‖ [n] ‖ [d(n)] ‖ 0^2",
-                  len(st) == 56 and st[:4] == [1, 0, 0, 0] and st[4:16] == list(R)
-                  and st[16:28] == list(A[1]) and st[28:40] == list(vk) and st[40:52] == list(Y) and st[52:] == [5, 4, 0, 0], ""))
+                  len(st) == 58 and st[:4] == [1, 0, 0, 0] and st[4:17] == list(R)
+                  and st[17:30] == list(A[1]) and st[30:43] == list(vk) and st[43:56] == list(Y) and st[56:] == [5, 4], ""))
     cases.append(("chain statement n = 2^23: d = 24; n = 1: d = 2; n = 0 / 2^23 + 1 rejected",
-                  chain_statement(0, R, A[0], vk, Y, 2**23)[52:54] == [2**23, 24]
-                  and chain_statement(0, R, A[0], vk, Y, 1)[52:54] == [1, 2]
+                  chain_statement(0, R, A[0], vk, Y, 2**23)[56:58] == [2**23, 24]
+                  and chain_statement(0, R, A[0], vk, Y, 1)[56:58] == [1, 2]
                   and raises(chain_statement, 0, R, A[0], vk, Y, 0) and raises(chain_statement, 0, R, A[0], vk, Y, 2**23 + 1), ""))
     ns = node_statement(R, R, p_e_root(1, recs, p), 1, ZERO12, 3, 9)
-    cases.append(("node statement layout D_in ‖ D_out ‖ P ‖ E ‖ Y ‖ [c] ‖ [d] ‖ 0^2",
-                  len(ns) == 56 and ns[36:40] == [1, 0, 0, 0] and ns[52:] == [3, 9, 0, 0]
+    cases.append(("node statement layout D_in ‖ D_out ‖ P ‖ E ‖ Y ‖ [c] ‖ [d] (58, D372)",
+                  len(ns) == 58 and ns[39:43] == [1, 0, 0, 0] and ns[56:] == [3, 9]
                   and raises(node_statement, R, R, R, 1, ZERO12, 5, 3) and raises(node_statement, R, R, R, 1, ZERO12, 1, 25), ""))
     acc = {"fees_acc": 5, "weight_acc": 6, "cb_acc": 7, "out_index": 1, "phase": 3, "q_new": ZERO12,
            "q_mat": ZERO12, "matured_left": 0, "grp": 0, "grp_n": 0, "grp_acc": 0}
@@ -2534,7 +2556,7 @@ def test_records_and_statements(econ):
     cases.append(("D(ρ): closed = R_h, open differs", running_state_digest(0, sig) == genesis_constants()["R_0"]
                   != running_state_digest(0, sig, acc), ""))
     # Negative values cannot be encoded.
-    cases.append(("negative W' / cb_total not encodable", raises(header_record, 1, bytes(32), ZERO12, 1, -1, 0, 0, 0, []), ""))
+    cases.append(("negative W' / cb_total not encodable", raises(header_record, 1, bytes(48), ZERO12, 1, -1, 0, 0, 0, []), ""))
     report("records", cases)
 
 
@@ -2552,8 +2574,8 @@ def decode_error(fn, *a):
 # 01 §1.2 "Every use" rows for the hashes of this file: ds -> (allowed len(x), width). DS_PAYEE
 # takes 8, 20 or 32 elements (01 §1.2 constants table, 04 §4.5.7; its "Every use" row is stale, B23).
 # ds 30 (DS_REGLEAF) is retired by D132 and must not occur.
-H_USES = {5: ({28}, 10), 8: ({5}, 8), 9: ({5}, 8), 19: ({44}, 12), 21: ({5}, 12), 22: ({72}, 12), 23: ({28}, 12),
-          24: ({8, 20, 32}, 12), 26: ({22}, 12), 27: ({24}, 12), 28: ({24}, 12), 29: ({97}, 12)}
+H_USES = {5: ({35}, 13), 8: ({5}, 9), 9: ({5}, 9), 19: ({51}, 13), 21: ({5}, 13), 22: ({78}, 13), 23: ({30}, 13),
+          24: ({13, 26, 39}, 13), 26: ({26}, 13), 27: ({26}, 13), 28: ({26}, 13), 29: ({106}, 13)}
 
 
 def test_d82(econ):
@@ -2563,12 +2585,12 @@ def test_d82(econ):
     rng = random.Random(82)
     # B5: D(ρ) uses DS_RUNSTATE = 29, never DS_STATE.
     sig = genesis_constants()["sigma"]
-    acc = {"fees_acc": 1, "weight_acc": 2, "cb_acc": 3, "out_index": 4, "phase": 2, "q_new": rand_digest(rng, 12),
-           "q_mat": rand_digest(rng, 12), "matured_left": 1, "grp": 0, "grp_n": 0, "grp_acc": 0}
+    acc = {"fees_acc": 1, "weight_acc": 2, "cb_acc": 3, "out_index": 4, "phase": 2, "q_new": rand_digest(rng, 13),
+           "q_mat": rand_digest(rng, 13), "matured_left": 1, "grp": 0, "grp_n": 0, "grp_acc": 0}
     x = (limbs16_u64(7) + list(sig) + limbs16_u128(1) + limbs16_u64(2) + limbs16_u128(3) + [4, 2]
          + list(acc["q_new"]) + list(acc["q_mat"]) + [1, 0, 0] + limbs16_u64(0))
     d = running_state_digest(7, sig, acc)
-    cases.append(("B5: D(ρ) open = S12(DS_RUNSTATE = 29, 97 elements)", DS_RUNSTATE == 29 and len(x) == 97
+    cases.append(("B5: D(ρ) open = S12(DS_RUNSTATE = 29, 106 elements)", DS_RUNSTATE == 29 and len(x) == 106
                   and d == S12(29, x) and d != S12(DS_STATE, x), ""))
     # B4: every H use of the D65 code matches the 01 §1.2 table (ds, len(x), width), and each
     # ds has one width.
@@ -2579,9 +2601,9 @@ def test_d82(econ):
         accumulators(recs, 1, p)
         st = State.genesis(p)
         for h in range(1, 6):
-            st.apply_block(h, [([rand_digest(rng)], (rand_digest(rng, 10), rand_digest(rng, 10)))],
-                           [(rand_digest(rng), 10**6)] * (h % 3))
-        payee_digest(3, [rand_digest(rng)] * payee_count(3))
+            st.apply_block(h, [([rand_digest(rng)], (rand_digest(rng, 13), rand_digest(rng, 13)))],
+                           [(rand_digest(rng, 13), 10**6)] * (h % 3))
+        payee_digest(3, [rand_digest(rng, 13)] * payee_count(3))
         running_state_digest(1, sig, acc)
         log = list(H_LOG)
     finally:
@@ -2599,25 +2621,25 @@ def test_d82(econ):
                   and stale == list(range(15, 24)) and pending == list(range(24, 31)), ""))
     st = State.genesis(p7)
     for h in range(1, 30):
-        st.apply_block(h, [], [(rand_digest(rng), 10**6 + h)])
+        st.apply_block(h, [], [(rand_digest(rng, 13), 10**6 + h)])
     cases.append(("B2: maturity 7 chain keeps exactly the pending coinbases", sorted(st.cb_cms) == list(range(23, 30)), ""))
-    # B6: element order (element 7 most significant), not the byte order of the encoding.
-    a = (1,) + (0,) * 6 + (1,)
-    b = (0,) * 7 + (2,)
+    # B6: element order (element 8 most significant), not the byte order of the encoding.
+    a = (1,) + (0,) * 7 + (1,)
+    b = (0,) * 8 + (2,)
     ab, bb = felts_to_bytes(a), felts_to_bytes(b)
     cases.append(("B6: element order differs from byte order", digest_lt(a, b) and not ab < bb, ""))
     ok = True
     for _ in range(2000):
         u, v = rand_digest(rng), rand_digest(rng)
         if rng.randrange(2):
-            v = u[:7] + (rng.randrange(P),)
+            v = u[:8] + (rng.randrange(P),)
         ok &= digest_lt(u, v) == (felts_to_bytes(u)[::-1] < felts_to_bytes(v)[::-1])
-    cases.append(("B16: element order == order of the reversed 32-byte encoding (256-bit LE integer)", ok, ""))
+    cases.append(("B16: element order == order of the reversed 36-byte encoding (288-bit LE integer)", ok, ""))
     # (The B6 payee-list order check is obsolete: positional lists are not sorted, D83.)
-    by_elem = [(rand_digest(rng), 2) for _ in range(6)]
+    by_elem = [(rand_digest(rng, 13), 2) for _ in range(6)]
     # B7/B8/B12: malformed objects are decoding failures (DecodeError).
-    hmin = encode_header({"version": 1, "height": 0, "timestamp": 0, "prev_id": bytes(32), "tx_root": bytes(32),
-                          "witness_root": bytes(32), "state_root": ZERO12, "epoch_root": bytes(32), "weight": 0,
+    hmin = encode_header({"version": 1, "height": 0, "timestamp": 0, "prev_id": bytes(48), "tx_root": bytes(48),
+                          "witness_root": bytes(48), "state_root": ZERO12, "epoch_root": bytes(48), "weight": 0,
                           "fees": 0, "generated": 0, "epochs_proven": 0, "nonce": 0})
     cases.append(("B12: header version 0 / 2 is a decoding failure",
                   decode_error(decode_header, b"\x00" + hmin[1:]) and decode_error(decode_header, b"\x02" + hmin[1:]), ""))
@@ -2652,12 +2674,13 @@ def test_d82(econ):
                   payee_section_size(cb0) == 1 and len(encode_coinbase(cb0)) - payee_section_size(cb0)
                   == 1 + 1 + coinbase_body_weight_part(cb0) // MAIN.perm_mult + 1, ""))
     # B14: nullifiers enter the tree as their canonical elements.
-    nb = felts_to_bytes(by_elem[2][0])
+    nf9 = tuple(by_elem[2][0][:9])  # a 9-element nullifier (D337)
+    nb = felts_to_bytes(nf9)
     cases.append(("B14: nullifier bytes -> canonical elements; p rejected",
-                  nullifier_from_bytes(nb) == by_elem[2][0] and decode_error(nullifier_from_bytes, P.to_bytes(4, "little") + nb[4:]), ""))
+                  nullifier_from_bytes(nb) == nf9 and decode_error(nullifier_from_bytes, P.to_bytes(4, "little") + nb[4:]), ""))
     # B15: VK_C placeholder in the chain statement.
     st = chain_statement(1, ZERO12, ZERO12, VK_C_PLACEHOLDER, ZERO12, 1)
-    cases.append(("B15: VK_C placeholder 0^12 at statement[28:40]", st[28:40] == [0] * 12, ""))
+    cases.append(("B15: VK_C placeholder 0^13 at statement[30:43]", st[30:43] == [0] * 13, ""))
     # B10: leaves counted in transaction slots.
     cases.append(("B10: leaves counted in slots (2->2: 1, 8->2: 2)", epoch_leaves([2, 2, 8]) == 4, ""))
     # B11: empty Merkle slots are zero only at the leaf level.
@@ -2668,14 +2691,14 @@ def test_d82(econ):
 def epoch_proof_bound(params=MAIN):
     """Largest EpochProof (05 §5.10): epoch (10) ‖ n_leaves (varint of 2^23: 4) ‖ P(2^23) = 127 pd
     (D145) ‖ system_id ‖ len ‖ proof bytes."""
-    return (10 + varint_len(MAX_LEAF_COUNT) + payee_count(MAX_LEAF_COUNT, params) * 32 + 1
+    return (10 + varint_len(MAX_LEAF_COUNT) + payee_count(MAX_LEAF_COUNT, params) * 52 + 1
             + varint_len(params.max_epoch_proof_bytes) + params.max_epoch_proof_bytes)
 
 
 def compact_block_bound(params=MAIN, max_txs=10**6, max_ep=16):
     """06 §6.7 structural bound of a CompactBlock payload (type byte included, as in the
-    other examples of 06 §6.7: EpochProof 2 004 083 = 1 + 2 004 082, Ping 9 = 1 + 8)."""
-    header, coinbase = 263, 43_103
+    other examples of 06 §6.7: EpochProof 2 005 607 = 1 + 2 005 606, Ping 9 = 1 + 8)."""
+    header, coinbase = 331, 63_583  # D372
     return 1 + header + coinbase + 1 + max_ep * epoch_proof_bound(params) + 8 + varint_len(max_txs) + 6 * max_txs
 
 
@@ -2685,16 +2708,16 @@ NOTES = []
 def note_spec_values():
     """Spec numbers that the reference derives differently (reported, not failures)."""
     ep = epoch_proof_bound()
-    if ep != 2_004_082:
-        NOTES.append("05 §5.10 / 06 §6.7 EpochProof bound: spec 2 004 082 B, derived %d B" % ep)
-    # 06 §6.7 (D126, D145): the CompactBlock structural bound (38 108 690 B of body) is above
-    # MAX_FRAME_LEN, so CompactBlock is bounded by the frame limit alone; a valid block's
-    # CompactBlock (<= 4 epoch proofs) is at most 14 059 706 B of body.
-    if compact_block_bound() - 1 != 38_108_690 or compact_block_bound() <= 2**25:
-        NOTES.append("06 §6.7 CompactBlock structural bound: spec 38 108 690 B above 32 MiB, derived %d B"
+    if ep != 3_962_540:
+        NOTES.append("05 §5.10 / 06 §6.7 EpochProof bound: spec 3 962 540 B, derived %d B" % ep)
+    # 06 §6.7 (D126, D145, D363): the CompactBlock structural bound (69 464 566 B of body) is
+    # above MAX_FRAME_LEN, so CompactBlock is bounded by the frame limit alone; a valid block's
+    # CompactBlock (<= 4 epoch proofs) is at most 21 914 086 B of body.
+    if compact_block_bound() - 1 != 69_464_566 or compact_block_bound() <= 2**25:
+        NOTES.append("06 §6.7 CompactBlock structural bound: spec 69 464 566 B above 32 MiB, derived %d B"
                      % (compact_block_bound() - 1))
-    if compact_block_bound(max_ep=MAIN.max_epoch_proofs_per_block) - 1 != 14_059_706:
-        NOTES.append("06 §6.7 CompactBlock of a valid block: spec 14 059 706 B, derived %d B"
+    if compact_block_bound(max_ep=MAIN.max_epoch_proofs_per_block) - 1 != 21_914_086:
+        NOTES.append("06 §6.7 CompactBlock of a valid block: spec 21 914 086 B, derived %d B"
                      % (compact_block_bound(max_ep=MAIN.max_epoch_proofs_per_block) - 1))
 
 

@@ -110,14 +110,16 @@ def test_limbs():
 
 def test_is_canonical():
     for p in (KOALABEAR_P, M31_P):
-        assert encoding.is_canonical(b"\x00" * 32, p)
-        assert encoding.is_canonical(b"\x00" * 40, p)
-        assert encoding.is_canonical((p - 1).to_bytes(4, "little") * 10, p)
-        assert not encoding.is_canonical((p).to_bytes(4, "little") * 8, p)
-        assert not encoding.is_canonical(b"\x00" * 36 + p.to_bytes(4, "little"), p)
-        assert not encoding.is_canonical(b"\xff" * 32, p)
-        raises(PackingError, encoding.is_canonical, b"\x00" * 31, p)
-        raises(PackingError, encoding.is_canonical, b"\x00" * 36, p)
+        # digest 36 B, wide digest 52 B (D337, D369)
+        assert encoding.is_canonical(b"\x00" * 36, p)
+        assert encoding.is_canonical(b"\x00" * 52, p)
+        assert encoding.is_canonical((p - 1).to_bytes(4, "little") * 13, p)
+        assert not encoding.is_canonical((p).to_bytes(4, "little") * 9, p)
+        assert not encoding.is_canonical(b"\x00" * 48 + p.to_bytes(4, "little"), p)
+        assert not encoding.is_canonical(b"\xff" * 36, p)
+        raises(PackingError, encoding.is_canonical, b"\x00" * 35, p)
+        raises(PackingError, encoding.is_canonical, b"\x00" * 32, p)
+        raises(PackingError, encoding.is_canonical, b"\x00" * 40, p)
     # between the primes: canonical for M31 but not KoalaBear
-    x = KOALABEAR_P.to_bytes(4, "little") * 8
+    x = KOALABEAR_P.to_bytes(4, "little") * 9
     assert encoding.is_canonical(x, M31_P) and not encoding.is_canonical(x, KOALABEAR_P)

@@ -16,7 +16,7 @@ use kd_consensus::params::{MAX_TARGET, Params};
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
 use kd_core::statement::{ChainStatement, TxStatement};
 use kd_core::tree::Compress;
-use kd_core::types::{BlockBody, Digest, Proof, ProofDigest, WideDigest};
+use kd_core::types::{BlockBody, Proof, ProofDigest, WideDigest};
 use kd_crypto::kdf::{Sha3Label, sha3_labeled_parts};
 use kd_node::node::NodeCore;
 use kd_node::pow::RandomxVerifier;
@@ -32,22 +32,22 @@ struct Mock;
 fn wide(parts: &[&[u8]]) -> WideDigest {
     let a = sha3_labeled_parts(Sha3Label::Node, parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, parts);
-    let mut out = [0u8; 40];
-    out[..32].copy_from_slice(&a);
-    out[32..].copy_from_slice(&b[..8]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&a);
+    out[48..].copy_from_slice(&b[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
     out
 }
 
-/// A canonical 48-byte mock proof digest.
+/// A canonical 52-byte mock proof digest.
 fn proof_digest(parts: &[&[u8]]) -> ProofDigest {
     let w = wide(parts);
     let b = sha3_labeled_parts(Sha3Label::Leaf, &[&w]);
-    let mut out = [0u8; 48];
-    out[..40].copy_from_slice(&w);
-    out[40..].copy_from_slice(&b[..8]);
+    let mut out = [0u8; 52];
+    out[..48].copy_from_slice(&b);
+    out[48..].copy_from_slice(&w[..4]);
     for c in out.chunks_exact_mut(4) {
         c[3] &= 0x3f;
     }
@@ -61,7 +61,7 @@ impl Compress for Mock {
 }
 
 impl ConsensusCrypto for Mock {
-    fn coinbase_cm(&self, pd: &Digest, value: u64, height: u64, index: u32) -> WideDigest {
+    fn coinbase_cm(&self, pd: &WideDigest, value: u64, height: u64, index: u32) -> WideDigest {
         wide(&[
             b"cb",
             pd,
@@ -92,7 +92,7 @@ impl ProofVerifier for NoProofs {
     }
 }
 
-const PD: [u8; 32] = [5; 32];
+const PD: [u8; 52] = [5; 52];
 
 fn config(daemon: String) -> Config {
     let mut c = Config::new(PD);
@@ -213,7 +213,7 @@ async fn blocks_mined_through_the_bridge_reach_the_node() {
 async fn real_daemon() {
     let daemon = std::env::var("KD_STRATUM_DAEMON").expect("KD_STRATUM_DAEMON");
     let pd_hex = std::env::var("KD_STRATUM_MINER_PD").expect("KD_STRATUM_MINER_PD");
-    let pd = <[u8; 32]>::try_from(hex::decode(pd_hex).expect("hex").as_slice()).expect("32");
+    let pd = <[u8; 52]>::try_from(hex::decode(pd_hex).expect("hex").as_slice()).expect("44");
     let mut cfg = config(daemon.clone());
     cfg.miner_pd = pd;
     let bridge = Stratum::start(cfg).await.expect("bridge");

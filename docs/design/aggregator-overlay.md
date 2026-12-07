@@ -641,7 +641,9 @@ tests): 100 participants of mixed speed (1–36 threads), `n = 15 500`. Assert: 
 duplication ratio (nodes proven in total / nodes in the final tree) ≤ 1.10 with honest
 participants; completion time ≤ 1.2 × the ideal (`total work / total capacity` + critical path).
 Adversarial runs: 10 % Sybils claiming every task and renewing; withholders; stragglers; a
-partitioned participant. Assert completion within `1.5 × honest time + 2 · LEASE_MAX`.
+partitioned participant. Assert completion within `1.5 × honest time + 2 · LEASE_MAX` — for
+every seed of a fixed range (`tests/sim.rs`: seeds 1–64; `griefing_sweep`, ignored: 1–400), not
+for one seed.
 
 **Multi-process integration** (devnet, mock epoch backend; the backend is a devnet-only, explicit
 opt-in like the transaction mock): one node, N = 8 `kd-aggregator` processes on localhost overlay
@@ -736,8 +738,12 @@ above (no proof below the task level is published, no checkpoint evidence):
 Deviations and additions (each also in 06 §6.10 or `docs/state-of-project.md`):
 
 1. **Stealing** (§4.3 step 3) waits until a task has been claimed for `STEAL_REFS · t_ref`
-   (counted from the first of its continuous claims) instead of stealing at once, so honest
-   claimants are not duplicated; a rescuer re-proves the whole task.
+   (counted from the first of its continuous claims; no later claim restarts it) instead of
+   stealing at once, so honest claimants are not duplicated; a rescuer re-proves the whole task.
+   Ties (tasks claimed by one message) go by the participant's own random order. Both measured
+   in the 6-honest / 2-griefer simulation, seeds 1–400 (build box, 2026-12): with the age restarted by
+   each fresh-id re-claim and ties broken by task index, 50 of 400 seeds exceeded the §14 bound
+   (worst 2.75 × honest time, 1.03 leases over); without, none (worst 1.58 ×, ≥ 1.82 leases under).
 2. **Claim settle and tie-break** (new): work starts after a settle time; a concurrent claim with
    a smaller `claim_id` wins; a participant yields at most once per position.
 3. **Claim table and buckets** (§8): the 4 *smallest* claim ids per position are kept (not the

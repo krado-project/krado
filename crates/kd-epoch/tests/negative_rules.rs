@@ -22,12 +22,11 @@ use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext};
 use kd_epoch::native::StartState;
 use kd_epoch::native::model::{Check, Options, replay_with};
 use kd_epoch::native::synth::{
-    EpochBuilder, SynthBlock, digest, genesis_start, synthetic_start, testkit_tx,
-    testkit_tx_unproven, wide,
+    EpochBuilder, SynthBlock, genesis_start, synthetic_start, testkit_tx, testkit_tx_unproven, wide,
 };
 use kd_epoch::native::witness::{BoundaryW, CoinbaseItemW, LeafWitness, RecordW, SlotW, TxW};
 use kd_epoch::native::{EpochData, LeafJob, TxData};
-use kd_epoch::statement::{Dig8, NodeStatement, ZERO, u64_of_limbs, y_task};
+use kd_epoch::statement::{NodeStatement, PD, Pd, ZERO, u64_of_limbs, y_task};
 use kd_epoch::system::ParamSet;
 use p3_field::PrimeCharacteristicRing;
 
@@ -35,7 +34,7 @@ use p3_field::PrimeCharacteristicRing;
 const D: u32 = 3;
 const MINER: u64 = 2_000_000;
 
-fn payee() -> Dig8 {
+fn payee() -> Pd {
     core::array::from_fn(|i| F::from_usize(70 + i))
 }
 
@@ -55,7 +54,7 @@ impl Env {
         }
     }
 
-    fn run_with(&mut self, w: &LeafWitness, d: u32, pd: &Dig8) -> Result<NodeStatement, String> {
+    fn run_with(&mut self, w: &LeafWitness, d: u32, pd: &Pd) -> Result<NodeStatement, String> {
         let t = w.template;
         if !self.circuits.contains_key(&t) {
             let c = leaf::build_circuit(&self.tx, t).expect("leaf circuit");
@@ -201,7 +200,7 @@ fn cb_blocks() -> Vec<SynthBlock> {
                 .payee_group(11, 1, 5),
             2 | 3 => SynthBlock::default(),
             5 => SynthBlock {
-                coinbase: (0..130).map(|k| (digest(900 + k), 1_000_000 + k)).collect(),
+                coinbase: (0..130).map(|k| (wide(900 + k), 1_000_000 + k)).collect(),
                 ..SynthBlock::default()
             },
             6 => SynthBlock::default().payee_group(16, 2, 9),
@@ -211,7 +210,7 @@ fn cb_blocks() -> Vec<SynthBlock> {
             },
             9 => {
                 let mut b = SynthBlock::miner(h, MINER);
-                b.coinbase.push((digest(99), 1_500_000));
+                b.coinbase.push((wide(99), 1_500_000));
                 b
             }
             _ => SynthBlock::miner(h, MINER + h),
@@ -241,7 +240,7 @@ fn coinbase_close_and_order_rules() {
 
     // 3: n_out ≤ MAX_COINBASE_OUTPUTS.
     let mut b = cb_blocks();
-    b[4].coinbase = (0..1025).map(|k| (digest(2000 + k), 1_000_000)).collect();
+    b[4].coinbase = (0..1025).map(|k| (wide(2000 + k), 1_000_000)).collect();
     env.refuse_epoch(
         "n_out > 1024",
         &cb_epoch(b, &[Check::CoinbaseOutputs]),
@@ -385,14 +384,14 @@ fn coinbase_close_and_order_rules() {
         }
     }
     let st = env
-        .run_with(&w0, 8, &[F::ZERO; 8])
+        .run_with(&w0, 8, &[F::ZERO; PD])
         .expect("below the task level, pd = 0");
     assert_eq!(st.y, ZERO);
-    let st = env.run_with(&w0, 24, &[F::ZERO; 8]).expect("d = 24");
+    let st = env.run_with(&w0, 24, &[F::ZERO; PD]).expect("d = 24");
     assert_eq!(st.d, 24);
     let st = env.run_with(&w0, 2, &pd).expect("d = 2");
     assert_eq!(st.y, y_task(&pd));
-    let other: Dig8 = core::array::from_fn(|i| F::from_usize(900 + i));
+    let other: Pd = core::array::from_fn(|i| F::from_usize(900 + i));
     let st2 = env.run_with(&w0, 7, &other).expect("d = 7 (task level)");
     assert_eq!(st2.y, y_task(&other), "Y binds pd");
     assert_ne!(st2.y, st.y, "Y wrong for another pd");
@@ -571,7 +570,7 @@ fn transaction_rules() {
     let p1 = {
         let (mut t, w) = testkit_tx_unproven(503, 2, 0, 1, 30).expect("t");
         t.statement.pool_id = 2;
-        t.proof = kd_circuit::StarkProver::with_params(kd_circuit::ProofParams::V1)
+        t.proof = kd_circuit::StarkProver::with_params(kd_circuit::q128::PARAMS)
             .insecure_seeded(503)
             .prove_bytes(&t.statement, &w)
             .expect("proof of a pool-2 statement");

@@ -38,7 +38,7 @@ pub(crate) async fn verify_tx<N: NetNode>(
     now: u64,
     stem: bool,
     sem: Option<Arc<Semaphore>>,
-) -> Result<[u8; 32], NodeError> {
+) -> Result<[u8; kd_core::field::ID_BYTES], NodeError> {
     let (prep, verifier) = with_node(node, move |n| {
         n.prepare_tx(tx, witness, now, stem)
             .map(|p| (p, n.verifier_handle()))

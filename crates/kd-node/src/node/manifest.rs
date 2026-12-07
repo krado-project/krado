@@ -65,7 +65,7 @@ impl EpochManifest {
 /// [`EpochInput`] over a native replay.
 struct ReplayInput {
     epoch: u64,
-    last_block_id: [u8; 32],
+    last_block_id: [u8; kd_core::field::ID_BYTES],
     p_e: Digest12,
     blocks: Vec<BlockDesc>,
     boundaries: Vec<Digest12>,
@@ -75,7 +75,7 @@ impl EpochInput for ReplayInput {
     fn epoch(&self) -> u64 {
         self.epoch
     }
-    fn last_block_id(&self) -> [u8; 32] {
+    fn last_block_id(&self) -> [u8; kd_core::field::ID_BYTES] {
         self.last_block_id
     }
     fn p_e(&self) -> Digest12 {

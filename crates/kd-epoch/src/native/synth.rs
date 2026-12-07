@@ -17,7 +17,6 @@
 
 use std::collections::BTreeMap;
 
-use kd_circuit::ProofParams;
 use kd_consensus::cbq::CoinbaseQueue;
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::imt::NullifierTree;
@@ -31,9 +30,9 @@ use crate::error::EpochError;
 use crate::native::data::{BlockData, EpochData, Record, StartState, TxData};
 use crate::native::model::{self, Options, tx_implied_fee, tx_nominal_weight};
 
-/// A canonical 8-element digest from a tag (elements `< 2^24`).
+/// A canonical 9-element digest from a tag (elements `< 2^24`).
 pub fn digest(tag: u64) -> Bytes32 {
-    let mut d = [0u8; 32];
+    let mut d = [0u8; kd_core::field::DIGEST_BYTES];
     for (i, c) in d.chunks_exact_mut(4).enumerate() {
         let x = (tag
             .wrapping_mul(0x9e37_79b9)
@@ -44,9 +43,9 @@ pub fn digest(tag: u64) -> Bytes32 {
     d
 }
 
-/// A canonical 10-element wide digest from a tag.
+/// A canonical 11-element wide digest from a tag (also a payment destination, D338).
 pub fn wide(tag: u64) -> WideDigest {
-    let mut d = [0u8; 40];
+    let mut d = [0u8; kd_core::field::WIDE_BYTES];
     for (i, c) in d.chunks_exact_mut(4).enumerate() {
         let x = (tag
             .wrapping_mul(0x85eb_ca6b)
@@ -89,7 +88,7 @@ pub fn synthetic_start(
         let cms: Vec<WideDigest> = (0..outputs(j))
             .map(|k| {
                 let k = u32::try_from(k).unwrap_or(u32::MAX);
-                c.coinbase_cm(&digest(j * 4096 + u64::from(k)), 1_000_000, j, k)
+                c.coinbase_cm(&wide(j * 4096 + u64::from(k)), 1_000_000, j, k)
             })
             .collect();
         let _ = queue.commit(&c, j, cms);
@@ -126,8 +125,8 @@ pub fn synthetic_start(
 
 /// A fabricated anchor state with the given note root (other fields filler).
 pub fn anchor_sigma(note_root: WideDigest, tag: u64) -> StateVector {
-    let mut cbq_root = [0u8; 48];
-    cbq_root[..40].copy_from_slice(&wide(tag ^ 0xc0ff_ee00));
+    let mut cbq_root = [0u8; kd_core::field::PROOF_DIGEST_BYTES];
+    cbq_root[..kd_core::field::WIDE_BYTES].copy_from_slice(&wide(tag ^ 0xc0ff_ee00));
     StateVector {
         note_root,
         note_count: 1000 + tag,
@@ -143,7 +142,7 @@ pub struct SynthBlock {
     /// Transactions in block order.
     pub txs: Vec<TxData>,
     /// Coinbase outputs `(pd, v)`: the payee groups, then the miner outputs.
-    pub coinbase: Vec<(Bytes32, u64)>,
+    pub coinbase: Vec<(WideDigest, u64)>,
     /// Sizes of the payee groups (`k_h` entries).
     pub payee_counts: Vec<u32>,
     /// `payout_0 … payout_{k_h − 1}` of the record.
@@ -156,7 +155,7 @@ impl SynthBlock {
     /// A block with one miner output of `v` to `digest(tag)`.
     pub fn miner(tag: u64, v: u64) -> Self {
         Self {
-            coinbase: vec![(digest(tag), v)],
+            coinbase: vec![(wide(tag), v)],
             ..Self::default()
         }
     }
@@ -168,8 +167,8 @@ impl SynthBlock {
         let share = payout / n64;
         let first = payout - share * (n64 - 1);
         let at = self.payee_counts.iter().map(|&c| c as usize).sum::<usize>();
-        let outs: Vec<(Bytes32, u64)> = (0..n64)
-            .map(|j| (digest(tag * 1000 + j), if j == 0 { first } else { share }))
+        let outs: Vec<(WideDigest, u64)> = (0..n64)
+            .map(|j| (wide(tag * 1000 + j), if j == 0 { first } else { share }))
             .collect();
         self.coinbase.splice(at..at, outs);
         self.payee_counts.push(n);
@@ -281,10 +280,10 @@ impl EpochBuilder {
         }
         let mut records = BTreeMap::new();
         let block_id = |h: u64| {
-            let mut id = [0u8; 32];
+            let mut id = [0u8; 48];
             id[..8].copy_from_slice(&h.to_le_bytes());
             id[8..16].copy_from_slice(&self.epoch.to_le_bytes());
-            id[31] = 0xb1;
+            id[47] = 0xb1;
             id
         };
         let filler = anchor_sigma(wide(0xf111), 0xf111);
@@ -316,7 +315,7 @@ impl EpochBuilder {
                 Record {
                     height: h,
                     block_id: block_id(h),
-                    state_root: [0; 48],
+                    state_root: [0; kd_core::field::PROOF_DIGEST_BYTES],
                     f_min: self.f_min.get(&h).copied().unwrap_or(1),
                     w_prime: 0,
                     fees: 0,
@@ -398,10 +397,10 @@ pub fn testkit_tx(
     Ok(t)
 }
 
-/// A real V1 proof of `t`'s statement (insecurely seeded prover: tests only).
+/// A real Q128 proof of `t`'s statement (insecurely seeded prover: tests only).
 pub fn prove(t: &TxData, w: &TxWitnessData) -> Result<Vec<u8>, EpochError> {
     let seed = u64::from_le_bytes(core::array::from_fn(|i| t.statement.txid[i]));
-    kd_circuit::StarkProver::with_params(ProofParams::V1)
+    kd_circuit::StarkProver::with_params(kd_circuit::q128::PARAMS)
         .insecure_seeded(seed)
         .prove_bytes(&t.statement, w)
         .map_err(|e| EpochError::Relation(format!("synthetic transaction proof: {e}")))

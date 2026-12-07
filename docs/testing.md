@@ -21,6 +21,12 @@
   - `python3 -I refimpl/poseidon_params/check_poseidon_params.py` — the port of the Poseidon
     authors' parameter script (D191): reproduces two parameter sets and a test vector the authors
     published, and krado's parameter file byte for byte; the file equals the constants JSON.
+  - `python3 -I refimpl/field_ext16/check_ext16.py` — the degree-16 binomial extension of KoalaBear
+    (vendor patch 0010, experimental Q128 proof profile; not consensus): irreducibility of
+    `X^16 − 3`, the factorization of `p^16 − 1` with a primality proof of every factor, `DTH_ROOT`,
+    the generator `X + 10` and the four two-adic generators, re-derived and compared with the
+    vendored `koala_bear.rs` and its test module; the same derivation reproduces upstream's
+    degree-4 and degree-8 constants.
   - (not a gate) `python3 -I refimpl/mds/poseidon1_mds_check.py` — provenance and structure of the
     Poseidon1 MDS matrix (D191: GRS21 Algorithms 1–3, invariant subspaces, minors, round numbers);
     exits 1 because the matrix is not MDS over KoalaBear (`docs/reviews/poseidon1-mds-provenance.md`,
@@ -100,7 +106,6 @@ the Python decoders when checked.
 | `crates/kd-crypto/tests/vectors/xwing-draft-11.json` | upstream (draft-connolly-cfrg-xwing-kem) | Rust only (`xwing_draft_vectors.rs`) |
 | `crates/kd-crypto/tests/vectors/poseidon1_koalabear_w24_constants.json` | Rust export (D191; equals the authors' script output reproduced by `refimpl/poseidon_params/`) | Rust (`poseidon1_constants`), `kd_ref.poseidon1` (self-test, Grain re-generation of the round constants), `independent/sponge12_check.py`; MDS analysis `refimpl/mds/poseidon1_mds_check.py` |
 | `crates/kd-core/tests/vectors/m1b.json` | `-p kd-core --test vectors generate_vectors` | `refimpl/check_m1b_vectors.py` |
-| `crates/kd-core/tests/vectors/authsig.json` (D151, D152) | `-p kd-core --test authsig_vectors generate_vectors` | `refimpl/independent/check_authsig_vectors.py` (written from spec 01 §1.2, 02 §2.8, 07 §7.14 only; `AUTHSIG_AMBIGUITIES.md`) |
 | `crates/kd-consensus/tests/vectors/math.json` | `-p kd-consensus --test vectors generate` | `refimpl/check_consensus_vectors.py` |
 | `refimpl/vectors/bch_asert/*` | Bitcoin Cash upstream | `refimpl/check_bch_asert.py` |
 | `crates/kd-consensus/tests/vectors/m9.json` | `-p kd-consensus --test m9_vectors generate_vectors` | `refimpl/check_m9_vectors.py` |
@@ -250,9 +255,11 @@ The short-address registry (D101–D113) and its vectors were removed by D132: n
 
 All circuit tests run in the default suite (`cargo test -p kd-circuit`, ~20–45 s on 16 cores
 with the workspace test profile, `opt-level = 2`, depending on load); none is ignored except
-`tests::selectors::list_selector_mutants` (a listing for `scripts/layout_mutate.py`) and
+`tests::selectors::list_selector_mutants` (a listing for `crates/kd-circuit/scripts/layout_mutate.py`) and
 `tests::selectors::selector_mutation_baseline` (a reference run, below). They prove
-with the consensus parameters (`ProofParams::V1`) and fixed seeds (`StarkProver::insecure_seeded`).
+with the consensus proof system Q128 (D350; `StarkProver`, `q128::PARAMS`, unless a test passes
+cheaper FRI parameters with `with_params`) and fixed seeds (`StarkProver::insecure_seeded`); the
+V1 baseline (`kd_circuit::v1`) only in `v1::tests` and the comparison tests.
 
 - `poseidon::tests` — the 5-row Poseidon1 decomposition reproduces `kd_crypto::poseidon::permute` (`rows_reproduce_native_permutation`) and the vector of the Poseidon authors' reference instance (`rows_reproduce_reference_vector`; D191: Plonky3's own Poseidon1 instance is not used).
 - `tests::circuit_hashes_agree_with_native` — transactions built only with the native `H`/`H2`
@@ -261,62 +268,35 @@ with the consensus parameters (`ProofParams::V1`) and fixed seeds (`StarkProver:
   `TxProver` / `ProofVerifier`.
 - `tests::coverage::coverage_2_to_2`, `coverage_8_to_2` — **constraint coverage**. Constraints
   are identified by their evaluation index (as reported by `p3_air::check_all_constraints`;
-  1 022 for 2→2, 1 070 for 8→2 with the signature slot, D153, of which 298 are the slot's).
-  1 751 (2→2) / 1 799 (8→2) tampered traces, grouped by
+  the counts per shape are in D391). Tampered traces, grouped by
   family (permutation rounds: every `S`/`A` cell of one permutation; hash inputs: every phase-0
   cell of every permutation kind — sponge length, domain, capacity, padding, absorbed registers,
   chaining; register initial values and carries, including input-side `V` jumps after CM1.4
   (`Tamper::VJumpIn`, the inflation attack); Merkle node placement by either bit, feed-forward,
   H2 padding and position bits at every one of the 32 levels, dummy rules; public `root`,
   `nf[i]`, `cm_out[j]`; range-check bits and limb
-  bindings; `ACC` start and step, balance with valid carries, carry bits; the owner-type flag;
-  every cell of a copy gap and the Merkle bit carried across a gap; the signature slot: every
-  phase-0 cell of each slot permutation kind, where the randomizer, chain values and siblings
-  are free, and at least one tamper per remaining slot constraint in `slot_cases` — register
-  jumps `Tamper::SlotJumps` of `MU`, `REM`, `CSUM`, `KC`, `β`, `PEND`, `ACCW`, `Q`, `LEFT`, the
-  path flags, `QACC`, `NPASS` and `AR` that the slot generator's register machine carries into
-  everything computed from them, non-boolean quotient bits and inverse cells of the QB row,
-  chain ends and node placements by a changed permutation input, the base signature with
-  leaf 4 or height 19). The base transaction's input 0 is an authorized note (owner type 1) of
-  a height-3 key signing with leaf 5. Each tamper keeps every derived value consistent
+  bindings; `ACC` start and step, balance with valid carries, carry bits;
+  every cell of a copy gap and the Merkle bit carried across a gap).
   (`trace::Tamper`, or edits of the witness, of cells nothing else reads, or of public values).
   The test asserts that each tamper violates **exactly one** constraint (witness inputs and
-  free cells: none), and that every constraint index, the slot's 298 included, is the unique
+  free cells: none), and that every constraint index is the unique
   catcher of some tamper; it fails listing uncovered indices. No constraint is excluded as
-  redundant (the Q18 merge blocker of `docs/state-of-project.md` is closed). The slot's cells are also covered by
-  the two censuses below and by `tests::hwslot`. Only constraint evaluation, no proofs.
+  redundant (the Q18 merge blocker of `docs/state-of-project.md` is closed). Only constraint evaluation, no proofs.
 - `tests::coverage::single_cell_census` — automated under-constraint check (spec 04 §4.4):
   every cell of the honest trace is changed alone; the cells that violate nothing are exactly
   the documented free cells (`layout` docs; register lifetimes written down independently in
-  `live_registers`, including every slot register, the gap rows and the idle permutations).
+  `live_registers`, including the gap rows and the idle permutations).
 - `tests::coverage::lifetime_suffix_census` — every register lifetime (`sk`, `nk`, `pd`, `rho`,
   32 feed-forward lifetimes, the Merkle position bit carried across a gap, `V`, `DM` of every
   input; `rho_out`, `V` of every output; written down from the documentation, not from
   `logical_columns`), every row `r` after its first and every register cell `k`: the register
   shifted by `e_k` from `r` to the end of its lifetime must violate exactly the carry of cell
-  `k` on the transition `(r − 1, r)` (6 372 jumps for 2→2, 24 504 for 8→2; window evaluation only). This is the
+  `k` on the transition `(r − 1, r)` (14 828 jumps for 2→2, 57 122 for 8→2; window evaluation only). This is the
   check the single-cell census cannot make: a carry missing on one transition (audit 2,
   `circuit-audit-2.md`).
-- `tests::selectors::slot_lifetime_suffix_census` — the same for every slot register and the
-  auth-root register `AR` (review Q18, `docs/reviews/hw-slot-q18.md` finding 1): every live
-  transition (`Q`, the `MU` shift register up to each element's load, `REM`, `CSUM`, `KC`,
-  `PEND`, `ACCW`, `LEFT`, `BITP`, `PASS`, `QACC`, `NPASS` per path level, `AR` from AUTH to the
-  last input's AK.4), including the transitions a selector writes (`MSG.4`, the QB row, chain
-  steps, compressions, path levels, AUTH), written down from the slot semantics and not from
-  `logical_columns`, must catch a jump of the register with a constraint of the slot group
-  (24 349 transitions for 2→2, 36 637 for 8→2).
-- `tests::selectors::rows_*` — row tampers, each asserting a violation on one named row, on
-  the coverage base and on a second base (the same transaction with a synthetic height-20 slot:
-  every path level real with bit 1, the randomizer chosen so that every checksum bit is 0 in one
-  of the two signatures): `rows_permutation_inputs` (the input header of every slot permutation:
-  digest, 152 chain steps, 76 compressions, 20 levels, AUTH), `rows_chain_ends` (every chain end
-  with `β = 0` in one base), `rows_remainders` (every step's remainder relation: the loaded value,
-  and the next remainder with the next bit raised), `rows_path` (every level in both bases:
-  `LEFT`, the node placement, the root and `h` into AUTH), `rows_copy_gaps` (every copy gap of the
-  slot, of an input and of both outputs: the next permutation's input changed while the gap
-  keeps its own value) (804 row tampers for 2→2: 250 headers, 111 chain ends, 259 remainder
-  relations, 84 path, 100 copy gaps; 805 for 8→2).
-- `tests::selectors::selector_mutation_sweep` — see "Selector mutation" below.
+- `tests::selectors::rows_copy_gaps` — row tampers on the coverage base: every copy gap of an
+  input and of both outputs (the next permutation's input changed while the gap keeps its own
+  value) must be caught on its named row.
 - `tests::coverage::segment_uniformity` — on two random traces, the set of nonzero constraints
   of every row (the selectors that are on) is the same at every offset of every input segment
   and of both output segments, up to the per-segment `nf[i]` / `cm_out[j]` bindings; so the
@@ -332,10 +312,20 @@ with the consensus parameters (`ProofParams::V1`) and fixed seeds (`StarkProver:
 - `malformed_proofs_never_panic` — truncated, extended, random and 300 mutated proofs are
   rejected without a panic; `degree_bits` re-encoded as a three-byte varint (accepted by
   bincode 1) is rejected as `NonCanonical`.
-- `tests/proof_vectors.rs` (D199) — the proof encoding vectors `tests/vectors/tx_proof_2to2.bin`
-  and `tx_proof_8to2.bin` (real proofs of `testkit::honest(n_in, 199)`, written by the bincode
-  1.3.3 encoder that defined the format) have their pinned SHA-256, decode, re-encode to the
-  same bytes and verify.
+- `tests/proof_vectors.rs` (D199, D350) — the proof encoding vectors `tests/vectors/tx_proof_2to2.bin`
+  and `tx_proof_8to2.bin` (real Q128 proofs of `testkit::honest(n_in, 199)` since D350, written
+  by the ignored `write_proof_vectors` with one rayon thread; the V1 files were written by the
+  bincode 1.3.3 encoder that defined the format) have their pinned SHA-256, decode, re-encode to
+  the same bytes and verify. `seeded_proofs_match_the_vectors_before_the_query_phase`: a freshly
+  proven seeded proof equals the vector in every part fixed before the query grinding
+  (commitments, opened values, FRI commitments, final polynomial), so a change of consensus
+  proving — also one made by a vendored Plonky3 patch — fails here.
+- `q128::tests` — the consensus proof geometry `kd_circuit::q128` (D350;
+  `docs/benchmarks/q128.md`): the parameter pin, the degree-16 challenge field, the profile's own
+  Merkle sponge against Plonky3's stock sponge and challenger, prove and verify for both shapes,
+  the committed shape against the soundness calculator's inputs, rejection of tampered proofs and
+  of proofs of the other profile. The calculator side is pinned by `Q128Profile` in
+  `refimpl/soundness/test_fri_soundness.py`.
 - `tests/codec_differential.rs` (D199) — the codec (`codec::wire`, the project's own serde data
   format) against bincode 1.3.3 as the oracle (the former options, decode then re-encode and
   compare): the vectors encode identically (also every part size), 2 × 1 200 mutations of them
@@ -352,16 +342,8 @@ with the consensus parameters (`ProofParams::V1`) and fixed seeds (`StarkProver:
 - `stark::tests::cached_analysis_matches_symbolic` — the cached degree / constraint layout used
   to skip Plonky3's per-call symbolic analysis equals the real one.
 - `layout::tests::factorisation_is_cheap` — the factored selectors reproduce every logical
-  selector on every row (checked in `Factored::new`) and their periods sum to 32 096 (2→2) /
-  77 152 (8→2), the in-circuit verifier's Horner work (design `hw-wallets-multisig.md` §12).
-- `tests::hwslot::*` (D151–D153) — a signer's signature verifies in the AIR in both shapes and
-  in a real proof; the dummy slot is a valid one-time signature; forgeries are rejected (other
-  `txid`, other key, changed chain value, `ρ`, path, leaf index, height, index beyond `2^h`,
-  type flag cleared, a flipped chain bit, a jump of `AR`); `authorized_spend_end_to_end`
-  (prover API, both shapes: proves and verifies; missing, foreign or replayed signature and a
-  cleared type flag are refused); `authorized_and_plain_spends_look_alike` (statement layout,
-  degree, opened-value layout and proof size of a type-1 and a type-0 spend agree; the dummy
-  depends on the prover's seed).
+  selector on every row (checked in `Factored::new`); the sum of their periods is the in-circuit
+  verifier's Horner work (design `hw-wallets-multisig.md` §12.2).
 - `kd-epoch/tests/leaf_counts.rs` (ignored, measurement) — ALU, Poseidon1 (D191 step 2) and constant counts of
   the four leaf circuits against the leaf profile.
 
@@ -375,7 +357,6 @@ a loop disables all constraints it emits) or one register-carry entry at a time 
 | before the coverage tests (group oracle `assert_only_group`; audit run, 53 lines + 5 carries) | 58 | 18 | 40 |
 | with `tests::coverage` (`mutate.py`: 55 lines + 5 carries) | 60 | 60 | 0 |
 | after D64 (rate-12 sponge wiring; `mutate.py`: 55 lines + 5 carries, `docs/benchmarks/circuit-raw/d64-mutate.log`) | 60 | 60 | 0 |
-
 | after audit 2 (`circuit-raw/audit2-mutate.log`) | 60 | 60 | 0 |
 
 Selector mutation. With the block layout of D153, `layout::Factored` makes every selector the
@@ -383,15 +364,10 @@ same in all blocks of a region (`Factored::new` panics otherwise), so the smalle
 change that reaches the verifier is one *pattern entry* of one region, or one segment offset in
 every input or in both outputs (a single segment fails `segment_uniformity`).
 `tests::selectors::selector_mutation_sweep` (default suite, both shapes) clears every such entry
-of every logical selector that is not a global phase column, in the slot regions (head, element
-start / middle / end, checksum, path), the inputs, the outputs and the tail, and replays every
-test that can see it against the mutated AIR by window re-evaluation: the honest traces of both
-bases, the row tampers, both lifetime censuses, every `coverage_*` tamper (exact violation
+of every logical selector that is not a global phase column, in the inputs, the outputs and the tail, and replays every
+test that can see it against the mutated AIR by window re-evaluation: the honest trace, the row tampers, the lifetime census, every `coverage_*` tamper (exact violation
 sets) and the single-cell census. The tamper evaluations are computed once per process and shared
-with `coverage_*` and `single_cell_census`. Every mutant must be killed except the 21 listed in
-`EQUIVALENT` (per shape): carries of `REM` and `KC` over chain rows where the value is never read
-before it is rewritten (before an element's first step, after its last bit, around the checksum
-load, after the last chain step), which change nothing. `selector_mutation_baseline` (ignored)
+with `coverage_*` and `single_cell_census`. Every mutant must be killed except those listed in `EQUIVALENT`, which change nothing. `selector_mutation_baseline` (ignored)
 replays only the tests that existed before `tests::selectors` and reports the survivors.
 The sweep takes about half a minute for both shapes on 6 threads (test profile).
 
@@ -400,11 +376,15 @@ The replay is checked against real test runs by
 [--sample N] [--mutants FILE] [--lock FILE]` (`--lock`: the build under `flock -o FILE`): it patches a test-only hook (`KD_LAYOUT_MUTANT`) into
 `layout::logical_columns` of the copy, builds the unit-test binary once and runs the whole
 suite per mutant (prover and verifier see the same mutant, as with a source edit). Mutants are
-written `<Selector>@<kind>:<offset>` as the sweep prints them; the six representative mutants of
-the Q18 review always run, `--sample N` adds evenly spaced ones from
+written `<Selector>@<kind>:<offset>` as the sweep prints them; the representative mutants of
+the Q18 review always run (since D390 two: `GapCopy@inputs:15`, killed by `rows_copy_gaps`, and
+`Ok1In@inputs:10`, the `OK1.0` row that enforces `t = 0`, killed by `c2_owner_type` and both
+coverage tests; 2 / 2 killed; the other five of the original six were slot selectors and left with the slot), `--sample N` adds evenly spaced ones from
 `tests::selectors::list_selector_mutants`. A mutant counts as killed only if a test other than
 `transcript_seed_and_order_are_pinned` fails (that pin notices only a changed number of periodic
 columns and is re-pinned with every layout change).
+
+Results on the D153 layout with the signature slot (a record; the slot was removed by D390):
 
 | suite (selector mutants, 2→2 / 8→2) | mutants | survived |
 |---|---|---|
@@ -414,7 +394,7 @@ columns and is re-pinned with every layout change).
 | suite (source-level, `layout_mutate.py`, whole `kd-circuit` suite) | mutants | killed by a test other than the transcript pin |
 |---|---|---|
 | block layout before the selector-row tests (review Q18) | 6 | 0 (3 caught only by the transcript pin) |
-| with `tests::selectors` (the six, and 12 sampled with `--sample 12`) | 18 | 18 (the AR carry, `AbsOut` and the `ACCW` carry by `slot_lifetime_suffix_census`, the OK1 → OK2 gap by `rows_copy_gaps`, `PathIn` at level 17 by `rows_path` and `rows_permutation_inputs`, `StepIn` by `rows_permutation_inputs`) |
+| with `tests::selectors` (the six, and 12 sampled with `--sample 12`) | 18 | 18 (the AR carry, `AbsOut` and the `ACCW` carry by `slot_lifetime_suffix_census`, the OK1 → OK2 gap by `rows_copy_gaps`, `PathIn` at level 17 by `rows_path` and `rows_permutation_inputs`, `StepIn` by `rows_permutation_inputs`; these three tests left with the slot) |
 
 The old `layout_mutate.py` (selector stages `audit` / `one` / `all` / `extend` on the pre-D153
 layout's `periodic_columns`) no longer applies; its results on that layout:
@@ -546,8 +526,14 @@ prove with the real prover), on devnet parameters (`epoch_len` 20, `PRUNE_DEPTH`
    outputs). Timings, `get_net_stats` of every node, data-directory sizes and the per-epoch
    proving records go to `report.json`.
 
-On the build server (≈ 50–65 min with `RUSTFLAGS="-C target-cpu=native"`, which halves the
-proving time; ≈ 15 GB RAM; key generation ≈ 4–6 min on first use):
+On the earlier V1 parameters ≈ 50–65 min (`RUSTFLAGS="-C target-cpu=native"`, ≈ 15 GB RAM).
+At the current parameters (D396; 2026-12-06, a 32-vCPU x86-64 box with 256 GB, shared, beside
+the full `scripts/check.sh` gate, load 28–40, so the times are pessimistic): phases 1–5 passed
+(`KD_E2E_STOP_AFTER_PHASE=5`, `KD_E2E_DELAY_MS=20000`, `KD_E2E_AGG_JOBS=2`, 24 threads) in
+3 h 07 min; the aggregator with two jobs peaks at 115.8 GB RSS (a node at 0.75 GB); phases 6–8
+were not run. The full eight phases (not run on any Q128 parameters) are estimated at 10–14 h
+with one job, 7–9 h with two, from the node proofs of the earlier full run at quiet-box
+single-job costs (`docs/benchmarks/v1-e2e.md`):
 
 ```sh
 cargo build --release -p kd-node -p kd-wallet-cli -p kd-wallet-rpc -p kd-aggregator --bins
@@ -561,6 +547,7 @@ by the daemons and wallets), `KD_E2E_DELAY_MS` (`--mining-delay-ms` of the miner
 `KD_E2E_FAST_THREADS` (mining threads of nodes 1 and 2 from the stall until pruning resumes,
 default 6), `KD_E2E_DIR` (work directory, kept; else a temporary one, kept with `KD_E2E_KEEP`), `KD_E2E_OUT`
 (`report.json`, `e2e.log`, `aggregator.log`, the node logs; default `<work dir>/out`),
+`KD_E2E_STOP_AFTER_PHASE` (`5`: stop after phase 5, report marked partial; default every phase),
 `KD_BIN_DIR` (directory of `kd-wallet-cli`, `kd-wallet-rpc` and
 `krado-aggregator`), `KD_E2E_NODE_LOG` (`RUST_LOG` of the daemons, default `info`). Every child
 process is killed on every exit path (drop guard), and on a panic the last log lines of every
@@ -629,37 +616,10 @@ Spec 06 §6.3/§6.4, decisions D55/D56; asserted with the traffic counters.
   and PoW): `refresh`, `get_height`, `get_balance`, `get_address`, `create_address`, `transfer`
   (and its error paths), `get_transfers`; the recipient wallet sees the payment.
 
-## Authorized accounts in the wallet (owner type 1, 02 §2.8, 07 §7.13–7.14)
+## Owner type in the wallet (07 §7.13)
 
-- `kd-wallet` unit tests: `signer::tests::*` (checked signing requests including the account
-  index, persistent high-water mark, restore floor, exhaustion, the trait status;
-  `parallel_key_generation_matches_the_reference`: the multi-threaded key generation gives the
-  reference `SigningKey::generate` root), `prover::tests::implied_auth_root_is_what_verify_checks`
-  (the native slot computation `check_witness` uses for type-1 inputs), `records::tests` (the
-  `signed` flag of sent records, old records decode with `signed = false`).
-- `kd-wallet/tests/authorized.rs` (mock proofs, in-process node):
-  `authorized_account_receives_spends_and_is_seen_by_its_fvk` — an authorized wallet file
-  receives coinbase, pays a type-0 wallet twice (every spend signed, one leaf each, the mark in
-  `<wallet>.signer`), balances on both sides; a view-only wallet from the type-1 `kdx` sees the
-  same notes, spends and history and cannot spend; reopen (mark from the state file, next leaf),
-  reopen without the state file (the wallet's own copy of the mark);
-  `restored_signer_starts_at_the_restore_floor` — a restore from seed signs first with leaf
-  `restore_floor(highest confirmed self counter) = 512`, once;
-  `counters_of_signed_transactions_are_never_released` — a signed transaction whose proof
-  fails, a signer transport failure and the abandon of a signed transaction keep their self
-  counters reserved, a declined request releases its counter; a signer of another key and a
-  signer for a type-0 wallet are refused;
-  `an_authorized_account_pays_a_full_address_by_first_contact_every_time` — two payments of an
-  authorized account to the same address are both first contacts (a type-0 wallet's second
-  one uses the contact channel; D183 amended 2026-11-16).
-- `kd-wallet` signer unit tests of 2026-11-16: `a_contact_channel_payment_is_refused` (a
-  contact-channel payment with every field right is refused, no leaf used; the same payment as
-  a first contact is signed), `counters_at_the_bound_are_refused` (deposit and change counters
-  `2^20` refused, `2^20 − 1` signed; D190), `the_step_limit_bounds_change_counters` (a change
-  counter at `mark + W_self/2 + 1` refused, at `mark + W_self/2` signed; D190 amended),
-  `a_restore_raises_the_counter_mark_from_the_chain`; `kd-wallet/tests/authorized.rs::
-  a_restored_signer_counter_mark_follows_the_chain` (a restored wallet's fresh signer signs the
-  next change counter 801 after the chain's 800).
+- A wallet file that holds an account of owner type 1 or signer state, and a `kdx` key whose
+  owner-type byte is not 0, are refused with an error (D390).
 - `kd-wallet/tests/deep_scan.rs` (D190, mock proofs, in-process node):
   `a_deep_scan_finds_a_deposit_payment_at_the_last_counter` — a deposit payment on counter
   `2^20 − 1` is missed by the normal scan, found and credited by a deep scan of the address,
@@ -673,10 +633,6 @@ Spec 06 §6.3/§6.4, decisions D55/D56; asserted with the traffic counters.
   channel's first contact (which no rescan can credit) is not reported.
   `kd-wallet-rpc/tests/with_node.rs` calls `deep_scan` and checks
   its parameters.
-- `kd-wallet/tests/real_proofs.rs::authorized_account_spends_with_real_proofs` — the same spend
-  with the STARK prover (signature in the slot) verified by a node with the real verifier.
-- `kd-wallet-rpc/tests/with_node.rs::authorized_wallet_rpc_signs_transfers` — `transfer` over
-  the wallet RPC signed by the software signer, `get_signer_status` before and after.
 
 ## Stratum bridge (`kd-stratum`)
 
@@ -699,6 +655,36 @@ Spec 06 §6.3/§6.4, decisions D55/D56; asserted with the traffic counters.
 - `tests/with_node.rs::real_daemon` (ignored) — against a running
   `kradod --network devnet`:
   `KD_STRATUM_DAEMON=http://127.0.0.1:38481 KD_STRATUM_MINER_PD=<pd> cargo test -p kd-stratum -- --ignored real_daemon`.
+- **Real xmrig end-to-end run with the 259–331-byte header** (manual; needs a host where a
+  miner may run — the build box kills xmrig, exit 137). On a 64-thread x86-64 box, as an
+  unprivileged user, all listeners on 127.0.0.1: `kradod`, `kd-stratum`, `kd-wallet-cli` built
+  with `cargo build --release --locked -p kd-node -p kd-wallet-cli -p kd-stratum --bins`
+  (Rust 1.94.0) and xmrig v6.26.0 (`b2ca724`) + `0001-rx-xkd.patch` + `0002-no-donate.patch`
+  built per `contrib/xmrig/README.md` (`XMRig 6.26.0 … gcc/14.2.0`, `DONATE 0%`):
+  ```sh
+  export KD_WALLET_PASSWORD=devnet D=/tmp/kd-xmrig; mkdir -p $D; cd $D
+  kradod --devnet --datadir $D/node --p2p-bind 127.0.0.1:38601 --rpc-bind 127.0.0.1:38611 &
+  kd-wallet-cli --devnet --wallet $D/m.wallet --node http://127.0.0.1:38611 create --birthday 0
+  PD=$(kd-wallet-cli --devnet --wallet $D/m.wallet --node http://127.0.0.1:38611 miner-pd | jq -r .pd)
+  RUST_LOG=info kd-stratum --daemon-rpc http://127.0.0.1:38611 --miner-pd $PD --bind 127.0.0.1:38684 --start-diff 64 &
+  nice -n 10 xmrig -a rx/xkd -o 127.0.0.1:38684 -u x -p x --donate-level 0 --no-color -t 8 \
+    --no-huge-pages --randomx-no-rdmsr --randomx-wrmsr=-1 --print-time 10 --log-file $D/xmrig.log
+  ```
+  The node runs without `--mine`, so every block comes from xmrig. xmrig writes nothing to a
+  non-terminal stdout: use `--log-file`. Observed in a 150 s run:
+  - job (a Stratum `login` probe at heights 1 and 1071): `algo` `rx/xkd`, blob **269 and 272
+    bytes** (the header; the varint fields grow with the height), `seed_hash` 32 bytes.
+  - xmrig: `rx/xkd self-test passed (515 ms)`, `new job from 127.0.0.1:38684 diff 64 algo rx/xkd
+    height 1`, dataset 2336 MB (no huge pages), `READY threads 8/8`, `speed 10s/60s/15m 6803.7
+    6803.7 n/a H/s`; vardiff 64 → 256 → 511 (capped at the devnet network target, 2^9).
+  - shares: **1456 accepted**, 652 rejected — 610 `Too many submits` (the bridge's 10/s submit
+    bucket: at 6.8 kH/s and diff 511 xmrig finds ~13 shares/s) and 42 `Block expired` (shares
+    for the previous tip in flight when a new job arrived). No share failed verification.
+  - kd-stratum: 1434 `block found`, 1432 `block submitted` (1070 `outcome="new-tip"`, 362
+    `side-branch`: further shares at an already solved height), 2 `block rejected: superseded by
+    a newer block`; node height (RPC `get_info`) **0 → 1069** in 150 s.
+  On a devnet every share at the network target is a block; on testnet/mainnet the share
+  difficulty stays far below it and the submit bucket is not reached.
 
 ## Epoch circuits (`kd-epoch`, D65 / S4)
 
@@ -864,7 +850,8 @@ with `FUZZ_RSS_MB=2048` when 16 run at once):
 ```sh
 scripts/fuzz.sh build                 # every target: release, debug assertions + overflow checks
 scripts/fuzz.sh seed --epoch          # corpus from the vector files + gen_seeds (real proofs;
-                                      # --epoch: optimised native gen_seeds, real epoch proof)
+                                      # --epoch: optimised native gen_seeds, real epoch proof;
+                                      # its v1 key generation holds > 40 GiB: plan the memory)
 scripts/fuzz.sh run 1200 4            # 20 min per target, 4 at a time (nice 10); logs in fuzz/logs
 scripts/fuzz.sh tmin T fuzz/artifacts/T/crash-…   # minimise; repro: scripts/fuzz.sh repro T FILE
 ```
@@ -888,7 +875,6 @@ canonical-encoding rule of 01 §1.1, 05 §5.2).
 | `crypto_address` | `kd_crypto::address::decode`/`decode_as`, `FullAddress`, `kd-core` `Ivk`/`Fvk`/`DepositAddress`/`MiningKey`, `F4Jumble⁻¹` | re-encoding reproduces the string; typed parsers agree |
 | `wallet_node_url` | `kd_wallet::http::Endpoint::parse` (node URLs with `#kdn1…`), `Fingerprint::from_str`, `discovery::endpoint_url`, `NodeKeys::from_json` (06 §6.11, 07 §7.11) | a fingerprint re-encodes to the lowercase input; an accepted public-node entry is an `https://` URL with a fingerprint; stored keys round-trip |
 | `crypto_seed` | `Seed::from_phrase`, `master` | phrase round trip |
-| `crypto_authsig` | `kd_crypto::authsig::Signature::from_bytes` (a signer's type-1 authorization signature, D152), `verify` under fixed keys of heights 0 and 2 (`kd_fuzz::AuthSigFixture`) | round trip, length of the height, leaf below `2^h`; a signature that verifies is the key's honest one for its leaf (seeds: the honest signatures, from `gen_seeds`) |
 | `circuit_proof` | `StarkVerifier::verify_bytes` for fixed 2→2 and 8→2 statements | nothing verifies (seeds: real proofs of other statements) |
 | `codec_proof_diff` | `kd_circuit::codec::decode` against bincode 1.3.3 (the oracle: the codec's options until D199, decode then re-encode and compare) | same accept/reject, same value, same error class (seeds: the proof vectors and real proofs) |
 | `codec_wire_diff` | the wire format `kd_circuit::codec::wire` against bincode 1.3.3 for a structure using every supported part of the serde data model and smaller types | same accept/reject, value and error class (seeds: `kd_fuzz::codec_diff::samples`) |
@@ -940,18 +926,18 @@ led to the optimised native `gen_seeds` build (historical-commit-058); with it, 
 2 825 against 74 without the real seed, no artifacts). The keys changed afterwards (D191 step 2,
 D192, D193).
 
-**Campaign of 2026-11-20** (branch `fuzz5`, code of `main` historical-commit-019 plus the three new targets,
+**Campaign of 2026-11-20** (code of historical-commit-019 plus the three new targets,
 commit historical-commit-016; build server, nightly-2026-10-01, cargo-fuzz 0.13.2, `--sanitizer none` with
 debug assertions, 16 targets at a time, one core each, nice 10, `FUZZ_RSS_MB=2048`, chunks of
 30 min under the build lock). Seeds: `scripts/fuzz.sh seed --epoch` at historical-commit-016 with
 `FUZZ_SEED_THREADS=6` (20 min including the 6.5-min native build of `gen_seeds`; peak 5.1 GB):
 the vector seeds of `seed_corpus.py`, the fixture blocks, real 2→2 and 8→2 transaction proofs,
-the honest authorization signatures of `crypto_authsig`, the wallet file and header, and a real
+the honest authorization signatures of `crypto_authsig` (a target of that run, removed with the authorization signature by D390), the wallet file and header, and a real
 v1 chain proof `B_0` of the current keys (1 569 712 bytes; `epoch_proof/real_e0`, also as
 `core_epoch_proof` and `p2p_message` seeds; sha256 `706d0548…1344cfd6`). The corpora are not
 committed (`fuzz/.gitignore`); they are regenerated with the same command. Time per target:
 90 min for the network- and parser-facing targets (`p2p_message`, `p2p_framing`, `p2p_hello`,
-`p2pool_message`, `agg_overlay`, `p2p_onion`, `rpc_guard`, `wallet_rpc`, `crypto_authsig`),
+`p2pool_message`, `agg_overlay`, `p2p_onion`, `rpc_guard`, `wallet_rpc`, and then `crypto_authsig`),
 60 min for `p2p_snapshot`, `stratum_json`, `epoch_proof`, 30 min for the others. Coverage is
 libFuzzer's `cov` (edges) / `ft` (features) / corpus at the end of the last chunk.
 
@@ -964,7 +950,7 @@ libFuzzer's `cov` (edges) / `ft` (features) / corpus at the end of the last chun
 | `p2pool_message` | 90 min | 99.3 M | 973 / 2 288 | 458 | 46 MB | 0 / 0 / 0 |
 | `p2p_framing` | 90 min | 77.8 M | 1 494 / 6 803 | 1 510 | 49 MB | 0 / 0 / 0 |
 | `rpc_guard` | 60 min (after the oracle fix below) | 17.3 M (+ 7.7 M before) | 1 877 / 9 136 | 2 910 | 82 MB | 0 / 0 / 0 (3 before the fix, all the oracle's) |
-| `crypto_authsig` | 90 min | 3.28 M | 122 / 238 | 50 | 37 MB | 0 / 0 / 0 |
+| `crypto_authsig` (removed by D390; a record) | 90 min | 3.28 M | 122 / 238 | 50 | 37 MB | 0 / 0 / 0 |
 | `wallet_rpc` | 90 min | 581 k | 5 315 / 12 858 | 1 516 | 81 MB | 0 / 0 / 0 |
 | `stratum_json` | 60 min | 131.7 M | 1 069 / 4 991 | 1 640 | 40 MB | 0 / 0 / 0 |
 | `p2p_snapshot` | 60 min | 16.4 M | 1 252 / 2 509 | 644 | 34 MB | 0 / 0 / 0 |
@@ -987,9 +973,9 @@ libFuzzer's `cov` (edges) / `ft` (features) / corpus at the end of the last chun
 
 27 targets, 1.63 G executions in total; no crash, timeout or out-of-memory input in the code
 under test. `wallet_file` logged 20 caught redb panics (`btree.rs:1112`, the rejection path of
-`kd_wallet::db` described below), as designed. `p2p_onion` and `crypto_authsig` saturate early
-(small code; `crypto_authsig` runs two verifications per accepted encoding, ~600 executions per
-second). With the real `B_0` seed `epoch_proof` reaches 631 edges, against 74 without it on
+`kd_wallet::db` described below), as designed. `p2p_onion` and `crypto_authsig` saturated early
+(small code; `crypto_authsig` ran two verifications per accepted encoding, ~600 executions per
+second; the target is gone with D390). With the real `B_0` seed `epoch_proof` reaches 631 edges, against 74 without it on
 2026-11-14 (same instrumentation).
 
 `rpc_guard` stopped three times (after 14, 10 and 3 min of its chunks) on its own oracle, not on
@@ -1145,7 +1131,7 @@ build jobs:
 
 ### Static PIE on aarch64, mimalloc `secure` (2026-11-17, D188 amended)
 
-Full release `scripts/release.sh --all-platforms` of commit `historical-commit-032` (branch `rel-pie`) from a
+Full release `scripts/release.sh --all-platforms` of commit `historical-commit-032` from a
 fresh clone on the build server, same toolchains as above, 61 min with 6 build jobs:
 `RELEASE_EXIT=0`, eight archives (Linux x86-64 `generic` and `v3`, Linux aarch64, each with its
 krado-lite tarball; Windows `generic` and `v3`).

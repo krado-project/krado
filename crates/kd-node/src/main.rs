@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use kd_consensus::crypto::PoseidonCrypto;
+use kd_core::field::WIDE_BYTES;
 use kd_node::backend;
 use kd_node::config::{ArchiveAnchor, Config};
 use kd_node::miner::{self, MinerConfig};
@@ -78,8 +79,9 @@ fn probe_randomx_jit() {
     }
 }
 
-/// `--miner-pd`: 64 hex characters (a canonical digest) or a full address, whose `pd` is used.
-fn parse_pd(s: &str) -> Result<[u8; 32], String> {
+/// `--miner-pd`: 88 hex characters (a canonical wide digest) or a full address, whose `pd` is
+/// used.
+fn parse_pd(s: &str) -> Result<[u8; WIDE_BYTES], String> {
     let s = s.trim();
     for net in kd_crypto::address::Network::ALL {
         if let Ok(a) = kd_crypto::address::FullAddress::decode(net, s, kd_crypto::poseidon::P) {
@@ -88,10 +90,10 @@ fn parse_pd(s: &str) -> Result<[u8; 32], String> {
     }
     let bytes =
         hex::decode(s).map_err(|_| "--miner-pd is neither hex nor a full address".to_owned())?;
-    let pd = <[u8; 32]>::try_from(bytes.as_slice())
-        .map_err(|_| "--miner-pd must be 32 bytes".to_owned())?;
-    kd_core::crypto::digest_fe(&pd)
-        .map_err(|_| "--miner-pd is not a canonical digest".to_owned())?;
+    let pd = <[u8; WIDE_BYTES]>::try_from(bytes.as_slice())
+        .map_err(|_| format!("--miner-pd must be {WIDE_BYTES} bytes"))?;
+    kd_core::crypto::wide_fe(&pd)
+        .map_err(|_| "--miner-pd is not a canonical wide digest".to_owned())?;
     Ok(pd)
 }
 
@@ -519,6 +521,10 @@ fn run(cfg: Config) -> Result<(), String> {
     // deep (05 §5.10), unless this is an archival node.
     node.set_pruning(!cfg.archive);
     node.set_state_only(cfg.state_only);
+    // Pool capacities follow the long-term median up to this ceiling (D366).
+    if let Some(w) = cfg.mempool_max_weight {
+        node.set_pool_ceiling(w);
+    }
     // The checkpoints and minimum chain work of this release (D179).
     node.set_checkpoints(kd_node::checkpoints::Checkpoints::for_network(cfg.network)?)
         .map_err(|e| format!("checking the stored chain against the checkpoints: {e}"))?;
@@ -583,7 +589,7 @@ async fn resubmit_own_txs(
 async fn serve(
     cfg: Config,
     node: kd_node::rpc::Shared<PoseidonCrypto, backend::DaemonVerifier, RandomxVerifier>,
-    miner_pd: Option<[u8; 32]>,
+    miner_pd: Option<[u8; WIDE_BYTES]>,
     keys: RpcKeys,
 ) -> Result<(), String> {
     let mut net_cfg = NetConfig::from_config(&cfg);
@@ -797,7 +803,7 @@ mod tests {
 
     #[test]
     fn miner_pd_takes_hex_or_a_full_address() {
-        let pd = [7u8; 32];
+        let pd = [7u8; 52];
         assert_eq!(parse_pd(&hex::encode(pd)), Ok(pd));
         let (_, kem_pk) = kem::keypair_from_seed([1u8; 32]).expect("keygen");
         let a = FullAddress { pd, kem_pk };

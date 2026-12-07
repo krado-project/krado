@@ -3,7 +3,7 @@
 //! single constraint) are in [`coverage`].
 
 mod coverage;
-mod hwslot;
+mod okpd;
 mod selectors;
 
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ use rand::{RngExt, SeedableRng};
 use crate::air::TxAir;
 use crate::config::ProofParams;
 use crate::poseidon::F;
+use crate::q128::Q128Proof;
 use crate::stark::{CachedAir, StarkProver, StarkVerifier};
 use crate::testkit::{Tx, build_tx, honest};
 use crate::trace::{Computed, Tamper, WitnessF, generate};
@@ -64,12 +65,23 @@ fn violations(air: &TxAir, trace: &p3_matrix::dense::RowMajorMatrix<F>, pv: &[F]
         .len()
 }
 
-fn h2f(a: &[F; 10], b: &[F; 10]) -> [F; 10] {
-    let mut s = [F::ZERO; 24];
-    s[..10].copy_from_slice(a);
-    s[10..20].copy_from_slice(b);
-    let out = crate::poseidon::permute(&s);
-    core::array::from_fn(|k| out[k] + a[k])
+/// `f(x) = first13(π(x) + x)` (spec 01 §1.2).
+fn ff(x: &[F; 24]) -> [F; 13] {
+    let out = crate::poseidon::permute(x);
+    core::array::from_fn(|k| out[k] + x[k])
+}
+
+/// The MD2 node of D371: `f(f(a ‖ b[0..11]) ‖ b[11..13] ‖ [DS_NODE] ‖ 0^8)`.
+fn h2f(a: &[F; 13], b: &[F; 13]) -> [F; 13] {
+    let mut x = [F::ZERO; 24];
+    x[..13].copy_from_slice(a);
+    x[13..].copy_from_slice(&b[..11]);
+    let h1 = ff(&x);
+    let mut y = [F::ZERO; 24];
+    y[..13].copy_from_slice(&h1);
+    y[13..15].copy_from_slice(&b[11..]);
+    y[15] = F::from_u32(kd_crypto::poseidon::DS_NODE);
+    ff(&y)
 }
 
 /// Re-creates the Merkle paths of the real inputs so that they share one root with the leaves
@@ -92,7 +104,7 @@ pub(super) fn rebuild_tree(wf: &mut WitnessF, tamper: Tamper, height: usize) {
         p
     };
     let positions: Vec<u64> = real.iter().map(|&i| pos(i)).collect();
-    let mut level: BTreeMap<u64, [F; 10]> = BTreeMap::new();
+    let mut level: BTreeMap<u64, [F; 13]> = BTreeMap::new();
     for (k, &i) in real.iter().enumerate() {
         level.insert(positions[k], comp.leaves[i]);
     }
@@ -124,12 +136,7 @@ pub(super) fn rebuild_tree(wf: &mut WitnessF, tamper: Tamper, height: usize) {
 }
 
 fn base_wf(tx: &Tx) -> WitnessF {
-    witness::from_core(
-        &tx.statement,
-        &tx.witness,
-        &crate::testkit::test_dummy_seed(1),
-    )
-    .expect("witness")
+    witness::from_core(&tx.statement, &tx.witness).expect("witness")
 }
 
 // ------------------------------------------------------------------ agreement and honest proofs
@@ -144,7 +151,7 @@ fn circuit_hashes_agree_with_native() {
         let pv = witness::public_values(&tx.statement).expect("pv");
         assert_eq!(pv_from(&tx.statement, &wf, &comp, 0), pv);
         for root in &comp.roots {
-            assert_eq!(u32s(root), tx.statement.to_elements()[1..11]);
+            assert_eq!(u32s(root), tx.statement.to_elements()[1..14]);
         }
         assert_eq!(violations(&air, &trace, &pv), 0);
     }
@@ -162,7 +169,9 @@ fn prove_verify(tx: &Tx) {
     ));
     // Every statement field is bound.
     let mut s = tx.statement.clone();
-    s.txid[31] ^= 1;
+    // The last txid byte (the widening added bytes 32..48).
+    let last = s.txid.len() - 1;
+    s.txid[last] ^= 1;
     assert!(!kd_consensus::state::ProofVerifier::verify_tx(
         &verifier, &s, &proof
     ));
@@ -222,25 +231,31 @@ fn every_statement_field_is_bound() {
         let mut s = s0.clone();
         s.pool_id = 2;
         cases.push(("pool_id".into(), s));
-        let mut s = s0.clone();
-        s.root[39] ^= 1;
-        cases.push(("root".into(), s));
+        // First, a byte of the widening (bytes 40.. of the 52-byte root) and the last byte.
+        for byte in [0, 44, s0.root.len() - 1] {
+            let mut s = s0.clone();
+            s.root[byte] ^= 1;
+            cases.push((format!("root byte {byte}"), s));
+        }
         for i in 0..n_in {
             let mut s = s0.clone();
             s.nullifiers[i][0] ^= 1;
             cases.push((format!("nf[{i}]"), s));
         }
         for j in 0..2 {
-            let mut s = s0.clone();
-            s.cm_out[j][20] ^= 1;
-            cases.push((format!("cm_out[{j}]"), s));
+            for byte in [20, 44, s0.cm_out[j].len() - 1] {
+                let mut s = s0.clone();
+                s.cm_out[j][byte] ^= 1;
+                cases.push((format!("cm_out[{j}] byte {byte}"), s));
+            }
         }
         for shift in [0, 16, 32, 48] {
             let mut s = s0.clone();
             s.fee ^= 1 << shift;
             cases.push((format!("fee limb {}", shift / 16), s));
         }
-        for byte in [0, 13, 31] {
+        // First, middle, the old last byte, one of the widening (bytes 32..48) and the last.
+        for byte in [0, 13, 31, 40, s0.txid.len() - 1] {
             let mut s = s0.clone();
             s.txid[byte] ^= 0x80;
             cases.push((format!("txid byte {byte}"), s));
@@ -251,7 +266,7 @@ fn every_statement_field_is_bound() {
         // Shape mismatch: the 2→2 proof against an 8-nullifier statement and vice versa.
         let mut s = s0.clone();
         if n_in == 2 {
-            s.nullifiers.extend(vec![[0u8; 32]; 6]);
+            s.nullifiers.extend(vec![[0u8; 36]; 6]);
         } else {
             s.nullifiers.truncate(2);
         }
@@ -271,7 +286,7 @@ fn separate_randomizer_commitment_is_rejected() {
     let verifier = StarkVerifier::new();
     let separate = ProofParams {
         randomizer_in_quotient: false,
-        ..params()
+        ..crate::q128::PARAMS
     };
     let separate_verifier = StarkVerifier::with_params(separate);
     for n_in in [2, 8] {
@@ -280,7 +295,7 @@ fn separate_randomizer_commitment_is_rejected() {
             .insecure_seeded(3)
             .prove_bytes(&tx.statement, &tx.witness)
             .expect("prove");
-        let p = codec::decode(&v1).expect("decode");
+        let p: Q128Proof = codec::decode_as(&v1).expect("decode");
         assert!(p.commitments.random.is_none());
         assert!(p.opened_values.random.is_some());
         // Hidden random-codeword openings: the trace tree and the quotient tree (8 chunks + R).
@@ -293,15 +308,15 @@ fn separate_randomizer_commitment_is_rejected() {
             .insecure_seeded(3)
             .prove_bytes(&tx.statement, &tx.witness)
             .expect("prove (separate layout)");
-        let sp = codec::decode(&sep).expect("decode");
+        let sp: Q128Proof = codec::decode_as(&sep).expect("decode");
         assert!(sp.commitments.random.is_some());
         assert!(separate_verifier.verify_bytes(&tx.statement, &sep).is_ok());
         assert!(sep.len() > v1.len());
         assert!(verifier.verify_bytes(&tx.statement, &sep).is_err());
 
-        let mut grafted = codec::decode(&v1).expect("decode");
+        let mut grafted: Q128Proof = codec::decode_as(&v1).expect("decode");
         grafted.commitments.random = sp.commitments.random.clone();
-        let bytes = codec::encode(&grafted).expect("encode");
+        let bytes = codec::encode_as(&grafted).expect("encode");
         assert!(matches!(
             verifier.verify_bytes(&tx.statement, &bytes),
             Err(crate::VerifyError::Rejected(_))
@@ -362,7 +377,7 @@ fn malformed_proofs_never_panic() {
     // A non-canonical but decodable variant: `degree_bits` (one varint byte) re-encoded in the
     // three-byte form `[251, u16 LE]`, which bincode 1 (the encoder before D199) accepts. The
     // codec's shortest-varint check rejects it, and so does the verifier.
-    let p = codec::decode(&good).expect("decode");
+    let p: Q128Proof = codec::decode_as(&good).expect("decode");
     let at = codec::encoded_len(&p.commitments)
         + codec::encoded_len(&p.opened_values)
         + codec::encoded_len(&p.opening_proof);
@@ -374,7 +389,7 @@ fn malformed_proofs_never_panic() {
     long_varint.extend_from_slice(&deg.to_le_bytes());
     long_varint.extend_from_slice(&good[at + 1..]);
     assert!(matches!(
-        codec::decode(&long_varint),
+        codec::decode_as::<Q128Proof>(&long_varint),
         Err(codec::CodecError::NonCanonical)
     ));
     assert!(!check(&long_varint));

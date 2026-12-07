@@ -75,22 +75,22 @@ fn canon(label: &str, tag: u32, n: usize) -> Vec<u8> {
 }
 
 fn digest(label: &str, tag: u32) -> Digest {
-    canon(label, tag, 32).try_into().unwrap()
+    canon(label, tag, 36).try_into().unwrap()
 }
 
 fn wide(label: &str, tag: u32) -> WideDigest {
-    canon(label, tag, 40).try_into().unwrap()
+    canon(label, tag, 52).try_into().unwrap()
 }
 
 fn pdigest(label: &str, tag: u32) -> ProofDigest {
-    canon(label, tag, 48).try_into().unwrap()
+    canon(label, tag, 52).try_into().unwrap()
 }
 
 /// A positional payee list for a tree of `n_leaves` leaves (05 §5.10, D83): `P(n_leaves)`
 /// destinations, `distinct` of them cycling (repeats allowed).
-fn payees(label: &str, tag: u32, n_leaves: u64, distinct: u32) -> Vec<Digest> {
+fn payees(label: &str, tag: u32, n_leaves: u64, distinct: u32) -> Vec<WideDigest> {
     (0..payee_count(n_leaves) as u32)
-        .map(|i| digest(label, tag * 1000 + i % distinct))
+        .map(|i| wide(label, tag * 1000 + i % distinct))
         .collect()
 }
 
@@ -98,8 +98,13 @@ fn arr32(label: &str, tag: u32) -> [u8; 32] {
     rand_bytes(label, tag, 32).try_into().unwrap()
 }
 
+/// A 48-byte id or SHA3 root (D340).
+fn id48(label: &str, tag: u32) -> [u8; 48] {
+    rand_bytes(label, tag, 48).try_into().unwrap()
+}
+
 fn account(tag: u32) -> SpendingKey {
-    let entropy: [u8; 30] = rand_bytes("m9-seed", tag, 30).try_into().unwrap();
+    let entropy: [u8; 32] = rand_bytes("m9-seed", tag, 32).try_into().unwrap();
     let seed = Seed::new(entropy, 0, 0).unwrap();
     SpendingKey::from_master(seed.master("").unwrap().as_bytes(), 0).unwrap()
 }
@@ -390,16 +395,16 @@ fn gen_tx_invalid() -> Value {
     break_elem(&mut b, 3, P);
     v.push(("nullifier 0, element 0 = p".into(), b, "decode"));
     let mut b = plain.clone();
-    break_elem(&mut b, 3 + 32 + 28, u32::MAX);
-    v.push(("nullifier 1, element 7 = 2^32-1".into(), b, "decode"));
+    break_elem(&mut b, 3 + 36 + 32, u32::MAX);
+    v.push(("nullifier 1, element 8 = 2^32-1".into(), b, "decode"));
     let mut b = eight.clone();
-    break_elem(&mut b, 3 + 7 * 32 + 28, P + 1);
-    v.push(("8to2 nullifier 7, element 7 = p+1".into(), b, "decode"));
+    break_elem(&mut b, 3 + 7 * 36 + 32, P + 1);
+    v.push(("8to2 nullifier 7, element 8 = p+1".into(), b, "decode"));
     let mut b = plain.clone();
-    break_elem(&mut b, 3 + 64 + 36, P);
-    v.push(("output 0 cm, element 9 = p".into(), b, "decode"));
+    break_elem(&mut b, 3 + 72 + 48, P);
+    v.push(("output 0 cm, element 12 = p".into(), b, "decode"));
     let mut b = fc.clone();
-    break_elem(&mut b, 3 + 64 + 56 + 1120, 0x8000_0000);
+    break_elem(&mut b, 3 + 72 + 68 + 1120, 0x8000_0000);
     v.push((
         "output 1 cm (after a ciphertext), element 0 = 2^31".into(),
         b,
@@ -503,10 +508,10 @@ fn gen_witness_invalid() -> Value {
             "decode",
         ),
     ];
-    // Proof length 4 MiB + 1 (decoding bound 4 MiB, 06 §6.7), with no data following.
+    // Proof length 1 MiB + 1 (decoding bound 1 MiB since D385, 06 §6.7), with no data following.
     let mut b = vec![1, 1];
-    kd_crypto::encoding::write_varint(&mut b, 4 * 1024 * 1024 + 1);
-    v.push(("proof length 4 MiB + 1".into(), b, "decode"));
+    kd_crypto::encoding::write_varint(&mut b, 1024 * 1024 + 1);
+    v.push(("proof length 1 MiB + 1".into(), b, "decode"));
     // Five proofs (decoding bound 4).
     let mut b = vec![5];
     for i in 0..5 {
@@ -567,7 +572,7 @@ fn gen_wtxid() -> Value {
 }
 
 fn coinbases() -> Vec<(String, Coinbase)> {
-    let pd = |t| digest("cb-pd", t);
+    let pd = |t| wide("cb-pd", t);
     vec![
         (
             "genesis-like: height 0, no outputs, 32-byte extra nonce".into(),
@@ -623,7 +628,7 @@ fn coinbases() -> Vec<(String, Coinbase)> {
             Coinbase {
                 height: u64::MAX,
                 outputs: vec![CoinbaseOutput {
-                    pd: [0; 32],
+                    pd: [0; 52],
                     value: 1,
                 }],
                 claims: vec![],
@@ -687,11 +692,11 @@ fn gen_coinbase_invalid() -> Value {
         height: 300,
         outputs: vec![
             CoinbaseOutput {
-                pd: digest("cbi", 0),
+                pd: wide("cbi", 0),
                 value: 5_000_000,
             },
             CoinbaseOutput {
-                pd: digest("cbi", 1),
+                pd: wide("cbi", 1),
                 value: 7,
             },
         ],
@@ -719,12 +724,12 @@ fn gen_coinbase_invalid() -> Value {
     kd_crypto::encoding::write_varint(&mut b, 1025);
     v.push(("1025 outputs (count only)".into(), b));
     let mut b = vec![1, 5, 1];
-    b.extend_from_slice(&digest("cbi", 2));
+    b.extend_from_slice(&wide("cbi", 2));
     b.extend_from_slice(&[0x80, 0x00, 0]);
     v.push(("output value overlong varint".into(), b));
     let mut b = b0.clone();
-    break_elem(&mut b, 4 + 28, P);
-    v.push(("output 0 pd element 7 = p".into(), b));
+    break_elem(&mut b, 4 + 40, P);
+    v.push(("output 0 pd element 10 = p".into(), b));
     let mut b = vec![1, 5, 0, 0, 65];
     b.extend_from_slice(&[0; 65]);
     v.push(("extra nonce of 65 bytes".into(), b));
@@ -778,11 +783,11 @@ fn sample_header(tag: u32, height: u64, timestamp: u64, nonce: u64) -> Header {
     Header {
         height,
         timestamp,
-        prev_id: arr32("hd-prev", tag),
-        tx_root: arr32("hd-tx", tag),
-        witness_root: arr32("hd-w", tag),
+        prev_id: id48("hd-prev", tag),
+        tx_root: id48("hd-tx", tag),
+        witness_root: id48("hd-w", tag),
         state_root: pdigest("hd-state", tag),
-        epoch_root: arr32("hd-ep", tag),
+        epoch_root: id48("hd-ep", tag),
         weight: 3_712 + u64::from(tag),
         fees: u128::from(tag) * 1_000_003,
         generated: u128::from(tag) << 50,
@@ -793,7 +798,7 @@ fn sample_header(tag: u32, height: u64, timestamp: u64, nonce: u64) -> Header {
 
 fn gen_header() -> Value {
     let mut hz = sample_header(0, 0, 0, 0);
-    hz.prev_id = [0; 32];
+    hz.prev_id = [0; 48];
     Value::Array(vec![
         header_json("height 0, timestamp 0, zero prev_id", &hz),
         header_json(
@@ -805,7 +810,7 @@ fn gen_header() -> Value {
             "u64::MAX height, timestamp and nonce",
             &sample_header(3, u64::MAX, u64::MAX, u64::MAX),
         ),
-        header_json("largest header (263 bytes)", &{
+        header_json("largest header (331 bytes)", &{
             let mut x = sample_header(4, u64::MAX, u64::MAX, u64::MAX);
             x.weight = u64::MAX;
             x.fees = u128::MAX;
@@ -846,15 +851,15 @@ fn gen_header_invalid() -> Value {
     b.extend_from_slice(&b0[3 + 5..]);
     v.push(("timestamp overlong varint".into(), b));
     let ts_len = kd_crypto::encoding::encode_varint(1_800_000_000).len();
-    let sr = 3 + ts_len + 96;
+    let sr = 3 + ts_len + 144;
     let mut b = b0.clone();
     break_elem(&mut b, sr, P);
     v.push(("state_root element 0 = p".into(), b));
     let mut b = b0.clone();
-    break_elem(&mut b, sr + 44, u32::MAX);
-    v.push(("state_root element 11 = 2^32-1".into(), b));
+    break_elem(&mut b, sr + 48, u32::MAX);
+    v.push(("state_root element 12 = 2^32-1".into(), b));
     // The varint fields after epoch_root: weight, fees, generated, epochs_proven, then nonce.
-    let fixed = sr + 48 + 32;
+    let fixed = sr + 52 + 48;
     let tail = |fields: &[&[u8]]| -> Vec<u8> {
         let mut b = b0[..fixed].to_vec();
         for f in fields {
@@ -958,8 +963,8 @@ fn gen_epoch_proof_invalid() -> Value {
     break_elem(&mut b, 2 + 8, P);
     v.push(("payee 0 pd element 2 = p".into(), b));
     let mut b = b0.clone();
-    break_elem(&mut b, 2 + 2 * 32 + 28, P);
-    v.push(("payee 2 (root position) pd element 7 = p".into(), b));
+    break_elem(&mut b, 2 + 2 * 52 + 48, P);
+    v.push(("payee 2 (root position) pd element 12 = p".into(), b));
     v.push(("leaf count 0".into(), vec![1, 0, 2, 0]));
     v.push((
         "leaf count 2^23 + 1 (count only)".into(),
@@ -968,13 +973,13 @@ fn gen_epoch_proof_invalid() -> Value {
     let mut b = vec![1, 0x82, 0x00];
     b.extend_from_slice(&b0[2..]);
     v.push(("leaf count overlong varint".into(), b));
-    let mut b = b0[..2 + 2 * 32].to_vec();
+    let mut b = b0[..2 + 2 * 52].to_vec();
     b.extend_from_slice(&[2, 0]);
     v.push(("2 payees for n = 2 (P(2) = 3)".into(), b));
     // The former chain position (D145): one entry more than P(2) is not a valid list either.
-    let mut b = b0[..2 + 3 * 32].to_vec();
-    b.extend_from_slice(&b0[2 + 2 * 32..2 + 3 * 32]);
-    b.extend_from_slice(&b0[2 + 3 * 32..]);
+    let mut b = b0[..2 + 3 * 52].to_vec();
+    b.extend_from_slice(&b0[2 + 2 * 52..2 + 3 * 52]);
+    b.extend_from_slice(&b0[2 + 3 * 52..]);
     v.push((
         "4 payees for n = 2 (the removed chain position, D145)".into(),
         b,
@@ -1008,7 +1013,7 @@ fn block_cases() -> Vec<BlockCase> {
         height: h,
         outputs: (0..n)
             .map(|k| CoinbaseOutput {
-                pd: digest("blk-pd", (h * 10) as u32 + k as u32),
+                pd: wide("blk-pd", (h * 10) as u32 + k as u32),
                 value: 2_000_000 + k as u64,
             })
             .collect(),
@@ -1519,8 +1524,8 @@ fn chain_claims(h: u64) -> Vec<(u64, u32)> {
 /// at height 61); block 2 leaves half of the reward unclaimed (burned); block 4 pays nothing;
 /// the others claim everything.
 fn chain_miner_outputs(h: u64, miner_cap: u128) -> Vec<CoinbaseOutput> {
-    let pd = |k: u32| -> Digest {
-        kd_core::crypto::digest_bytes(
+    let pd = |k: u32| -> WideDigest {
+        kd_core::crypto::wide_bytes(
             &account(300)
                 .ivk()
                 .subaddress_pd(k + (h % 3) as u32)
@@ -1580,10 +1585,10 @@ fn chain_block(
         height: h,
         timestamp,
         prev_id: s.tip().id,
-        tx_root: [0; 32],
-        witness_root: [0; 32],
-        state_root: [0; 48],
-        epoch_root: [0; 32],
+        tx_root: [0; 48],
+        witness_root: [0; 48],
+        state_root: [0; 52],
+        epoch_root: [0; 48],
         weight: 0,
         fees,
         generated: 0,

@@ -2,6 +2,7 @@
 
 use kd_consensus::econ::EconTip;
 use kd_core::channel::ChannelKey;
+use kd_core::ids::Id;
 use kd_core::types::{Digest, WideDigest};
 use kd_core::wire::{DecodeError, Reader, Result, Writer};
 use ruint::aliases::U256;
@@ -107,7 +108,7 @@ pub enum Source {
     /// Output `index` of transaction `txid`, received over `(channel, n)`.
     Output {
         /// Transaction id.
-        txid: [u8; 32],
+        txid: Id,
         /// Output index (0 or 1).
         index: u8,
         /// Incoming channel id.
@@ -123,7 +124,7 @@ pub struct NoteRec {
     /// Value.
     pub value: u64,
     /// `pd`.
-    pub pd: Digest,
+    pub pd: WideDigest,
     /// `rho` (also the key of the record).
     pub rho: Digest,
     /// `rcm`.
@@ -141,7 +142,7 @@ pub struct NoteRec {
     /// Nullifier (needs `nk`: FVK or spending key).
     pub nf: Option<Digest>,
     /// `(height, txid)` of the spending transaction.
-    pub spent: Option<(u64, [u8; 32])>,
+    pub spent: Option<(u64, Id)>,
 }
 
 impl NoteRec {
@@ -261,7 +262,7 @@ pub enum ChanKind {
         /// Subaddress index.
         sub: u32,
         /// First-contact transaction.
-        fc_txid: [u8; 32],
+        fc_txid: Id,
         /// First-contact output index.
         fc_index: u8,
     },
@@ -275,7 +276,7 @@ pub struct ChannelRec {
     /// Channel secret `K`.
     pub key: ChannelKey,
     /// The `pd` its notes commit to.
-    pub pd: Digest,
+    pub pd: WideDigest,
     /// Destination kind of that `pd`.
     pub dest: Dest,
     /// Tags `tag_n` for all `n < range_end` are in the tag index.
@@ -348,7 +349,7 @@ impl ChannelRec {
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct FcRef {
     /// Transaction id.
-    pub txid: [u8; 32],
+    pub txid: Id,
     /// Output index.
     pub index: u8,
     /// `eseed` (payment proofs, 07 §7.5).
@@ -356,10 +357,10 @@ pub struct FcRef {
 }
 
 impl FcRef {
-    pub(crate) fn outpoint(&self) -> [u8; 33] {
-        let mut bytes = [0; 33];
-        bytes[..32].copy_from_slice(&self.txid);
-        bytes[32] = self.index;
+    pub(crate) fn outpoint(&self) -> [u8; 49] {
+        let mut bytes = [0; 49];
+        bytes[..48].copy_from_slice(&self.txid);
+        bytes[48] = self.index;
         bytes
     }
 }
@@ -394,8 +395,8 @@ pub struct OutChannelRec {
     /// `K`.
     pub key: ChannelKey,
     /// Recipient `pd`.
-    pub pd: Digest,
-    /// Recipient address payload (1248-byte full address or 64-byte deposit address).
+    pub pd: WideDigest,
+    /// Recipient address payload (1268-byte full address or 84-byte deposit address).
     pub address: Vec<u8>,
     /// Opening first contact (contact channels).
     pub fc: Option<FcRef>,
@@ -523,7 +524,7 @@ pub struct HeaderFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockRec {
     /// Block id.
-    pub id: [u8; 32],
+    pub id: Id,
     /// Note-tree root after the block.
     pub note_root: WideDigest,
     /// Number of leaves after the block.
@@ -719,10 +720,6 @@ pub struct SentRec {
     /// by a transport error or rejection. Only a record that never attempted a send may
     /// release its counters on abandonment (07 §7.3, D219).
     pub public: bool,
-    /// The transaction spends from an authorized account and its signing request went to the
-    /// signer (set before the request): its counters are never released, whatever its fate,
-    /// since a leaf of the signing key may have been used for it (07 §7.13, restore floor).
-    pub signed: bool,
 }
 
 impl SentRec {
@@ -733,9 +730,7 @@ impl SentRec {
 
     /// Whether this record's counters are still reserved.
     pub fn holds_reservation(&self) -> bool {
-        self.public
-            || self.signed
-            || matches!(self.status, SentStatus::Built | SentStatus::Broadcast)
+        self.public || matches!(self.status, SentStatus::Built | SentStatus::Broadcast)
     }
 }
 
@@ -770,8 +765,8 @@ impl SentRec {
             SentStatus::Failed => 2,
             SentStatus::Abandoned => 3,
         });
-        // Flags: bit 0 `public`, bit 1 `signed` (records before authorized accounts: 0 or 1).
-        w.u8(u8::from(self.public) | (u8::from(self.signed) << 1));
+        // Flags: bit 0 `public`; bit 1 marked a record of an authorized account (refused, D390).
+        w.u8(u8::from(self.public));
         w.into_bytes()
     }
 
@@ -818,11 +813,16 @@ impl SentRec {
             3 => SentStatus::Abandoned,
             _ => return Err(DecodeError::Invalid("status")),
         };
-        let flags = r.u8()?;
-        if flags > 3 {
-            return Err(DecodeError::Invalid("public flag"));
-        }
-        let (public, signed) = (flags & 1 == 1, flags & 2 == 2);
+        let public = match r.u8()? {
+            0 => false,
+            1 => true,
+            2 | 3 => {
+                return Err(DecodeError::Invalid(
+                    "authorized-account record (owner type 1)",
+                ));
+            }
+            _ => return Err(DecodeError::Invalid("public flag")),
+        };
         r.finish()?;
         Ok(Self {
             tx,
@@ -834,7 +834,6 @@ impl SentRec {
             outputs,
             status,
             public,
-            signed,
         })
     }
 }
@@ -867,31 +866,31 @@ mod tests {
     fn roundtrips() {
         let n = NoteRec {
             value: 5,
-            pd: [1; 32],
-            rho: [2; 32],
-            rcm: [3; 32],
-            cm: [4; 40],
+            pd: [1; 52],
+            rho: [2; 36],
+            rcm: [3; 36],
+            cm: [4; 52],
             dest: Dest::Deposit(7),
             source: Source::Output {
-                txid: [5; 32],
+                txid: [5; 48],
                 index: 1,
                 channel: [6; 32],
                 n: 9,
             },
             height: 10,
             position: Some(11),
-            nf: Some([7; 32]),
-            spent: Some((12, [8; 32])),
+            nf: Some([7; 36]),
+            spent: Some((12, [8; 48])),
         };
         assert_eq!(NoteRec::decode(&n.encode()), Ok(n));
         let c = ChannelRec {
             kind: ChanKind::Contact {
                 sub: 3,
-                fc_txid: [1; 32],
+                fc_txid: [1; 48],
                 fc_index: 0,
             },
             key: ChannelKey::from_bytes([0xc1; 32]),
-            pd: [3; 32],
+            pd: [3; 52],
             dest: Dest::Sub(3),
             range_end: 20,
             max_seen: Some(0),
@@ -900,10 +899,10 @@ mod tests {
         let o = OutChannelRec {
             kind: OutKind::Contact,
             key: ChannelKey::from_bytes([0xc2; 32]),
-            pd: [2; 32],
-            address: vec![0xa7; 1248],
+            pd: [2; 52],
+            address: vec![0xa7; 1260],
             fc: Some(FcRef {
-                txid: [4; 32],
+                txid: [4; 48],
                 index: 1,
                 eseed: [0xe5; 64],
             }),
@@ -934,8 +933,8 @@ mod tests {
             tx: vec![1, 2],
             witness: vec![3],
             anchor: 4,
-            anchor_root: [9; 40],
-            inputs: vec![[5; 32]],
+            anchor_root: [9; 52],
+            inputs: vec![[5; 36]],
             fee: 6,
             outputs: vec![SentOutput {
                 index: 0,
@@ -947,32 +946,31 @@ mod tests {
             }],
             status: SentStatus::Broadcast,
             public: true,
-            signed: false,
         };
         assert_eq!(SentRec::decode(&s.encode()), Ok(s.clone()));
         let mut bad = s.encode();
         bad.push(2);
         assert!(SentRec::decode(&bad).is_err());
-        // The `signed` flag (bit 1 of the flags byte); a record of an earlier version (flags 0
-        // or 1) decodes with `signed = false`; flags above 3 are rejected.
-        let mut signed = s.clone();
-        signed.signed = true;
-        signed.public = false;
-        signed.status = SentStatus::Abandoned;
-        assert!(signed.holds_reservation());
-        assert_eq!(SentRec::decode(&signed.encode()), Ok(signed.clone()));
-        let mut old = signed.encode();
-        *old.last_mut().unwrap() = 0;
-        let old = SentRec::decode(&old).unwrap();
-        assert!(!old.signed && !old.public && !old.holds_reservation());
-        let mut bad = signed.encode();
-        *bad.last_mut().unwrap() = 4;
-        assert!(SentRec::decode(&bad).is_err());
+        // Flags byte: 0 or 1 (`public`); bit 1 marked an authorized-account record (refused).
+        let mut private = s.clone();
+        private.public = false;
+        private.status = SentStatus::Abandoned;
+        assert!(!private.holds_reservation());
+        assert_eq!(SentRec::decode(&private.encode()), Ok(private.clone()));
+        for (flags, what) in [
+            (2u8, "authorized-account record (owner type 1)"),
+            (3, "authorized-account record (owner type 1)"),
+            (4, "public flag"),
+        ] {
+            let mut bad = private.encode();
+            *bad.last_mut().unwrap() = flags;
+            assert_eq!(SentRec::decode(&bad), Err(DecodeError::Invalid(what)));
+        }
         let l = vec![([1; 32], 4), ([2; 32], 5)];
         assert_eq!(decode_tag_list(&encode_tag_list(&l)), Ok(l));
         let cb = CbRec {
-            cms: vec![[1; 40]],
-            own: vec![(0, [2; 32])],
+            cms: vec![[1; 52]],
+            own: vec![(0, [2; 36])],
         };
         assert_eq!(CbRec::decode(&cb.encode()), Ok(cb));
         assert!(NoteRec::decode(&[0; 3]).is_err());

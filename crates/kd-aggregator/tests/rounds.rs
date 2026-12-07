@@ -59,7 +59,7 @@ async fn serve(mock: Shared) -> (String, ServerHandle) {
     let addr = server.local_addr().unwrap();
     let mut m = RpcModule::new(mock);
     m.register_method("get_info", |_, _, _| -> Result<Value, ErrorObjectOwned> {
-        Ok(json!({ "height": TIP, "tip": hex::encode([1u8; 32]), "epochs_proven": 0 }))
+        Ok(json!({ "height": TIP, "tip": hex::encode([1u8; 48]), "epochs_proven": 0 }))
     })
     .unwrap();
     m.register_method(
@@ -76,9 +76,9 @@ async fn serve(mock: Shared) -> (String, ServerHandle) {
                 "complete": complete,
                 "pending": false,
                 "eligible": e < 3,
-                "state_root": complete.then(|| hex::encode([u8::try_from(e).unwrap(); 48])),
-                "accumulator": complete.then(|| hex::encode([0u8; 48])),
-                "vk": hex::encode([3u8; 48]),
+                "state_root": complete.then(|| hex::encode([u8::try_from(e).unwrap(); 52])),
+                "accumulator": complete.then(|| hex::encode([0u8; 52])),
+                "vk": hex::encode([3u8; 52]),
                 "n_leaves": complete.then_some(23 + e),
             }))
         },
@@ -149,7 +149,7 @@ async fn mock_mode_submits_the_statement_and_a_failing_epoch_backs_off() {
     let mock: Shared = Arc::new(Mutex::new(Mock::default()));
     let (url, handle) = serve(mock.clone()).await;
     let work = tempfile::tempdir().unwrap();
-    let pd = [5u8; 32];
+    let pd = [5u8; 52];
     let cfg = Config {
         retry: Retry {
             base: Duration::from_millis(400),
@@ -178,9 +178,9 @@ async fn mock_mode_submits_the_statement_and_a_failing_epoch_backs_off() {
     assert_eq!(p.check_form(), Ok(()));
     let st = ChainStatement {
         epoch: 1,
-        state_root: [1; 48],
-        accumulator: [0; 48],
-        vk: [3; 48],
+        state_root: [1; 52],
+        accumulator: [0; 52],
+        vk: [3; 52],
         payees: kd_consensus::payee::payee_digest(&PoseidonCrypto, 24, &p.payees).unwrap(),
         n_leaves: 24,
     };
@@ -209,6 +209,6 @@ async fn responses_are_bounded_and_block_pages_shrink_to_fit() {
     let calls = mock.lock().unwrap().calls.clone();
     assert_eq!(calls, [(10, 10), (10, 5), (10, 2)]);
     // A single response over the bound is "unavailable", not a 2 MiB allocation.
-    assert!(rpc.witnesses(&[7; 32], 1).await.unwrap().is_none());
+    assert!(rpc.witnesses(&[7; 48], 1).await.unwrap().is_none());
     handle.stop().unwrap();
 }

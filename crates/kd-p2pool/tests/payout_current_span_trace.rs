@@ -14,11 +14,17 @@ fn uint(value: &Value) -> u64 {
     value.as_u64().expect("fixture integer")
 }
 
-fn digest(value: &Value) -> [u8; 32] {
-    hex::decode(value.as_str().expect("fixture hex"))
-        .expect("hex")
-        .try_into()
-        .expect("32 bytes")
+/// A fixture value (32-byte hex) zero-extended to `N` bytes (48-byte ids, 44-byte pds).
+fn padded<const N: usize>(value: &Value) -> [u8; N] {
+    let b = hex::decode(value.as_str().expect("fixture hex")).expect("hex");
+    assert!(b.len() <= N, "fixture value too long");
+    let mut out = [0u8; N];
+    out[..b.len()].copy_from_slice(&b);
+    out
+}
+
+fn digest(value: &Value) -> [u8; 48] {
+    padded::<48>(value)
 }
 
 #[derive(Debug)]
@@ -27,8 +33,8 @@ struct Sequence {
 }
 
 impl PdSource for Sequence {
-    fn pd(&self, index: u32) -> Option<[u8; 32]> {
-        let mut pd = [0; 32];
+    fn pd(&self, index: u32) -> Option<[u8; 52]> {
+        let mut pd = [0; 52];
         pd[..4].copy_from_slice(&index.to_le_bytes());
         pd[4..8].copy_from_slice(&self.owner.to_le_bytes());
         Some(pd)
@@ -42,7 +48,7 @@ fn current_span_policy_can_credit_three_destinations() {
         "/../../scripts/sim/fixtures/window_rotation_three_destinations.json"
     )))
     .expect("fixture");
-    let graph: HashMap<[u8; 32], Node> = fixture["nodes"]
+    let graph: HashMap<[u8; 48], Node> = fixture["nodes"]
         .as_array()
         .expect("nodes")
         .iter()
@@ -58,7 +64,7 @@ fn current_span_policy_can_credit_three_destinations() {
                     cum_difficulty: u128::from(uint(&v["cum_difficulty"])),
                     timestamp: uint(&v["timestamp"]),
                     main_height: 1,
-                    pd: digest(&v["pd"]),
+                    pd: padded::<52>(&v["pd"]),
                     uncles: v["uncles"]
                         .as_array()
                         .expect("uncles")

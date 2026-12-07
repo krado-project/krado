@@ -11,18 +11,18 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap};
 
-use kd_circuit::ProofParams;
+use kd_circuit::q128;
 use kd_consensus::packing::{self, BlockUnits};
 use kd_consensus::params::COINBASE_MATURITY;
 use kd_epoch::config::F;
 use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext};
 use kd_epoch::native::{LeafJob, leaf_count, replay};
-use kd_epoch::statement::{Dig8, Digest, PAYEE_DEPTH, elements_n, root_level};
+use kd_epoch::statement::{Digest, PAYEE_DEPTH, PD, Pd, elements_n, root_level};
 use kd_epoch::tree::leaf_statement;
 use p3_field::PrimeCharacteristicRing;
 use support::chain::{Builder, Chain, Scenario};
 
-fn digest(bytes: &[u8; 48]) -> Digest {
+fn digest(bytes: &[u8; kd_core::field::PROOF_DIGEST_BYTES]) -> Digest {
     elements_n(bytes).expect("canonical digest")
 }
 
@@ -105,11 +105,11 @@ fn check_chain(
 
         // Native ⇄ circuit.
         let d = root_level(r.n);
-        let task: Dig8 = core::array::from_fn(|i| F::from_u64(1000 + e * 8 + i as u64));
+        let task: Pd = core::array::from_fn(|i| F::from_u64(1000 + e * 8 + i as u64));
         let pd = if d <= PAYEE_DEPTH + 1 {
             task
         } else {
-            [F::ZERO; 8]
+            [F::ZERO; PD]
         };
         eprintln!(
             "{name}: epoch {e}: {} leaves, d = {d}, templates {:?}",
@@ -148,7 +148,7 @@ fn check_chain(
 #[test]
 fn real_chain_epochs_native_equals_circuit() {
     let c = Builder::build(&Scenario::standard(1, 0));
-    let tx = TxContext::new(ProofParams::V1).expect("tx context");
+    let tx = TxContext::new(q128::PARAMS).expect("tx context");
     let mut circuits = HashMap::new();
     let mut counts = Counts::new();
     check_chain("seed 1", &c, &tx, &mut circuits, &mut counts);
@@ -165,7 +165,7 @@ fn real_chain_epochs_native_equals_circuit() {
 #[test]
 #[ignore = "slow: two more chains with real proofs"]
 fn other_seeds_native_equals_circuit() {
-    let tx = TxContext::new(ProofParams::V1).expect("tx context");
+    let tx = TxContext::new(q128::PARAMS).expect("tx context");
     let mut circuits = HashMap::new();
     let mut counts = Counts::new();
     for seed in [2, 3] {

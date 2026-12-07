@@ -81,7 +81,10 @@ fn keys_are_deterministic_and_pins_detect_changes() {
 
     // Pins: a complete list is required to make pins; partial pins check what they cover.
     let rels: Vec<&Relation> = a.iter().map(|g| &g.relation).collect();
-    assert!(Pins::of(&rels, [0; 48]).is_err(), "incomplete list pinned");
+    assert!(
+        Pins::of(&rels, [0; kd_core::field::PROOF_DIGEST_BYTES]).is_err(),
+        "incomplete list pinned"
+    );
     let pins = partial_pins(&a);
     pins.check_all(&rels).expect("pins match");
     let brels: Vec<&Relation> = b.iter().map(|g| &g.relation).collect();
@@ -225,7 +228,7 @@ fn v1_leaf_and_level_two_keys_regenerate_to_their_pins() {
 }
 
 #[test]
-#[ignore = "heavy: regenerates all 29 V1 relations (≈ 10 min on 16 threads)"]
+#[ignore = "heavy: regenerates all 29 V1 relations (≈ 2.6 h and 93 GB at Q128 on 24 threads)"]
 fn v1_keys_regenerate_to_their_pins() {
     regenerate_v1(24);
 }
@@ -234,16 +237,24 @@ fn v1_keys_regenerate_to_their_pins() {
 /// the V1 leaf profile, consensus node parameters). Their in-circuit verifiers materialise the
 /// 2 379 distinct constants of the Poseidon1 table's constraints, so they need more than the
 /// `2^9` CONST rows of the inner profile before D193 (key generation failed with
-/// `ProfileOverflow { table: "CONST", .. }`), and fit `2^12`.
+/// `ProfileOverflow { table: "CONST", .. }`), and fit `2^12`. D386: also `I03`, the smallest
+/// relation with inner-profile children — `I03 … I24` and `C` verify inner-profile proofs and
+/// are the largest (an `I02`-only check let an ALU overflow of `C` through).
 #[test]
 fn v1_inner_and_chain_relations_fit_the_strict_profiles() {
-    let got = keygen::generate(&ParamSet::V1, &StandInProvider, 2, &mut |g| {
+    let got = keygen::generate(&ParamSet::V1, &StandInProvider, 3, &mut |g| {
         eprintln!("{} {:?} ops {:?}", g.relation.name(), g.heights, g.ops);
     })
-    .expect("I02, B and C fit the strict V1 profiles");
-    for id in [RelationId::Inner(2), RelationId::Base, RelationId::Chain] {
+    .expect("I02, I03, B and C fit the strict V1 profiles");
+    for id in [
+        RelationId::Inner(2),
+        RelationId::Inner(3),
+        RelationId::Base,
+        RelationId::Chain,
+    ] {
         let g = got.iter().find(|g| g.id == id).expect("generated");
-        assert_eq!(g.heights, [12, 9, 18, 17, 14, 0], "{}", g.relation.name());
+        // Q128 (D = 16, D386): the fixed INNER_V1 heights.
+        assert_eq!(g.heights, [12, 9, 20, 19, 14, 0], "{}", g.relation.name());
         assert!(
             g.ops.consts > 1 << 9 && g.ops.consts <= 1 << 12,
             "{}: {} constants",

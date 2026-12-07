@@ -1,7 +1,7 @@
 # Benchmarks (v1 measurement summary)
 
 Summary of the measurements; details, methods and raw logs are in `docs/benchmarks/`. Machine
-unless stated otherwise: build server, Intel Xeon E5-2695 v4 @ 2.10 GHz, 36 vCPU (54 for the runs
+unless stated otherwise: build server, an x86-64 box at 2.1 GHz, 36 vCPU (54 for the runs
 of 2026-10-21/22, 36 again by 2026-11-20), release build with `-C target-cpu=native`. "Desktop" is a 16-core local machine
 (shared, loaded). Each section names the commit or date of its measurements: the transaction
 proofs (§1) and the epoch node proofs (§2) were re-measured on 2026-11-17 for D191 (Poseidon1),
@@ -9,16 +9,22 @@ D192 and D193; the devnet bandwidth (§3) and the v1 end-to-end run (§5) on 202
 `historical-commit-019` (the build server is now a 36-vCPU VM with 23 GB RAM; the 2026-10-22 runs had a
 54-core, 189 GB host).
 
-## 1. Transaction proofs (`benchmarks/circuit.md`, `circuit-params.md`)
+## 1. Transaction proofs (`benchmarks/circuit.md`, `circuit-params.md`, `q128.md`)
 
-Production circuit `kd-circuit`, Plonky3 0.9.0-rc.2, `ProofParams::V1` (D49): rate 1/8, 132
+**Since D350 the consensus proof system is Q128** (`benchmarks/q128.md`): challenge field of
+degree 16, 13-element Merkle digests; since D384 rate 1/16 with 133 queries in the Johnson
+regime. The current D48 sample, proof sizes and `WITNESS_MAX` 540 672 / 653 312 B (D392, without the
+signature slot; D385 with it: 657 818 / 720 896) are in `benchmarks/q128.md` §9; epoch node proofs (rate 1/8, 162 queries, D386; relations,
+keys and costs after D390: D393–D396) in `benchmarks/epoch-q128.md` §7. Everything below in this section is V1, the benchmark baseline.
+
+V1 (`kd_circuit::v1`), Plonky3 0.9.0-rc.2, `ProofParams::V1` (D49): rate 1/8, 132
 queries, 20-bit grinding, hiding FRI, quintic extension, the zero-knowledge randomizer in the
-quotient commitment (one commitment for both, D44 amendment); since D153 the signature slot
+quotient commitment (one commitment for both, D44 amendment); since D153 the signature slot (removed by D390; these measurements are a record)
 (81 columns, heights 2 048 / 4 096, final polynomial 2^9 / 2^10), since D191 the Poseidon1
 permutation; **128.56 proven bits** for both shapes (unique decoding, D44; 128.53 / 128.56
 before D153).
 
-**Current circuit** (D191 measurement, 2026-11-17, `circuit-params.md` §4; build server, shared,
+**V1 with the signature slot** (record: the slot was removed by D390; D191 measurement, 2026-11-17, `circuit-params.md` §4; build server, shared,
 `-C target-cpu=native`):
 
 | | 2→2 | 8→2 |
@@ -31,18 +37,26 @@ before D153).
 | peak RSS | 56 MB | 107 MB |
 
 Proving and verification are about 2.5× slower than with Poseidon2 (dense 24 × 24 matrix in
-every round). Not measured for the current circuit: single-threaded proving with grinding,
+every round). Not measured for that circuit: single-threaded proving with grinding,
 36 threads, the generic (no SIMD) build and desktop verification.
 
-Spec 04 §4.1 goals: proving < 2 s and < 1 GB on a phone — no phone or ARM measurement; the
-server alone needs 1.84 s / 3.65 s single-threaded without grinding (`docs/state-of-project.md` C3),
-and a phone build needs NEON for the permutation; verification < 60 ms on one core — **met**
-(46–47 / 52 ms on one server core; no desktop measurement since the slot); proof size ≤ 320 KB
+Spec 04 §4.1 goals against **Q128** (sizes: D392 sample, `benchmarks/q128.md` §9; times: the
+quiet-box run of §10, 2026-12-07, a 32-vCPU x86-64 box with AVX-512, 256 GB, shared, load average
+7–10, default target, one run each): proof size ≤ 320 KB — **not met** (mean 482 037 / 583 258 B,
+maximum 487 730 / 590 530 B); verification < 60 ms on one core — met on that box (one thread:
+39 / 49 ms; 71 / 88 ms on the loaded box of §9), not measured on other hardware; proving < 2 s
+and < 1 GB on a phone — no phone or ARM measurement (one thread on that box: 5.7 / 16.1 s, peak
+RSS 86 / 334 MB).
+
+The same goals against V1 (record): proving — the server alone needed 1.84 s / 3.65 s
+single-threaded without grinding (`docs/state-of-project.md` C3), and a phone build needs NEON
+for the permutation; verification < 60 ms on one core — **met** (46–47 / 52 ms on one server
+core; no desktop measurement with the slot); proof size ≤ 320 KB
 — **met** (mean ≈ 275 / 305 KB, maximum 281 111 / 310 071 B), with proven parameters only and
 recursion-compatible 12-element digests (D44, D45). The size and verification goals are those
 of D198 (owner decision 2026-11-20 on O21): they replaced the original goals of ≤ 120 KB
-(acceptable ≤ 250 KB) and < 15 ms on one desktop core, which the current circuit misses because
-of the signature slot (D153) and Poseidon1 (D191). They are goals, not consensus limits
+(acceptable ≤ 250 KB) and < 15 ms on one desktop core, which V1 missed because of the signature
+slot (D153, removed by D390) and Poseidon1 (D191). They are goals, not consensus limits
 (`WITNESS_MAX` is unchanged).
 
 **Historical: the pre-slot circuit with Poseidon2** (`main` `historical-commit-014`, 73 columns, heights
@@ -71,13 +85,16 @@ size of 250 KB for 2→2 only (224 KB; 8→2 271 KB).
 
 **Block capacity** at the full reward zone `Z` = 4 000 000 weight units (spec 05 §5.8:
 `nominal_weight = PERM_MULT · |Tx| + ⌈WITNESS_MAX / WITNESS_DISCOUNT⌉`, so the witness weight
-dominates; nominal weights of 03 §3.5 and D154, unchanged by D191):
+dominates; nominal weights of 03 §3.5 (D392) and D154):
 
-| transaction | permanent bytes | nominal weight | per block at `Z` | per day (720 blocks) |
+| transaction | permanent bytes | nominal weight Q128 (V1) | per block at `Z` Q128 (V1) | per day (720 blocks) Q128 (V1) |
 |---|---|---|---|---|
-| 2→2, established channel | 179 | 81 712 | 48 | ≈ 34 600 |
-| 2→2 with a first-contact output | 1 299 | 99 632 | 40 | ≈ 28 800 |
-| 8→2 | 371 | 91 543 | 43 | ≈ 31 000 |
+| 2→2, established channel | 211 | 138 544 (82 224) | 28 (48) | ≈ 20 200 (≈ 34 600) |
+| 2→2 with a first-contact output | 1 331 | 156 464 (100 144) | 25 (39) | ≈ 18 000 (≈ 28 100) |
+| 8→2 | 427 | 170 160 (92 439) | 23 (43) | ≈ 16 600 (≈ 31 000) |
+
+(Q128: D392, `benchmarks/q128.md` §9, `WITNESS_MAX` 540 672 / 653 312; with the signature slot, D385: 167 831 / 185 751 / 187 056, 23 / 21 / 21 per `Z`; D351 at 285 queries: 297 111 / 315 031 / 330 980, 13 / 12 / 12 per `Z`. Per day = per block × 720, rounded. V1 columns: the same transactions with V1 proofs; `Z`, `WITNESS_DISCOUNT` and the fee factors unchanged, the
+largest block still fits one frame, `docs/design/pq128-consensus.md`.)
 
 (Before the slot, D153/D154: 65 943 / 83 863 / 82 532 weight units, 60 / 47 / 48 per block. The
 registry records of D104 were removed with the registry by D132.)
@@ -108,7 +125,7 @@ M8 epoch proof: ~1.38 MB (depth 1) / ~1.46 MB (depth ≥ 2), verification ~0.1 s
 transaction on one 36-thread job (≈ 1.6 s with 4 jobs, ≈ 25 core-seconds): one such server
 aggregates ≈ 50 000 – 80 000 transactions per day (extrapolated).
 
-**D65 epoch proofs (current relations; `epoch-params.md`, `epoch-aggregation.md` §11–12,
+**D65 epoch proofs, V1 relations (record; Q128 relations: `benchmarks/epoch-q128.md` §7; `epoch-params.md`, `epoch-aggregation.md` §11–12,
 `v1-e2e.md` §4).** The consensus relations: transition tree `T_E` with leaves `L2`, `L8`, `BL`,
 `CL`, inner `I_2 … I_24` and the cyclic chain proof `C_E` (29 pinned V1 relations, `VK_C`).
 Since D191 step 2, D192 and D193 (2026-11-17) the node proofs use the Poseidon1 `π` and grind
@@ -120,7 +137,7 @@ build server (`epoch-params.md` §"Poseidon1 node proofs"; ratio against Poseido
 day in brackets): leaf (stand-in, leaf profile) 7.44 s (×1.50), `I02` 18.50 s (×1.54), `B`
 18.42 s (×1.61), `C` 18.79 s (×1.55); node-proof verification 211–226 ms, chain verification
 296–310 ms; peak RSS ≈ 6.0 GB; `I02` proofs 1 558 336 – 1 570 096 B, `B` / `C` proofs
-1 565 008 – 1 581 472 B (≥ 20.9 % below `MAX_EPOCH_PROOF_BYTES` = 2 000 000, D126); key
+1 565 008 – 1 581 472 B (≥ 20.9 % below the V1 bound `MAX_EPOCH_PROOF_BYTES` = 2 000 000 of D126; Q128: 3 955 917, D395); key
 generation of the 29 relations 835 s on 16 threads.
 
 *Measured with Poseidon2 node proofs (S4/S5, before D191 step 2), not repeated since:* per node
@@ -143,7 +160,7 @@ single commitment).
 
 | | `historical-commit-065` | `historical-commit-014` | **`historical-commit-019` (latest run)** |
 |---|---|---|---|
-| transaction relay per node | ≈ 272–274 KB in + 272–274 KB out per transaction | ≈ 235.6–236.8 KB in + the same out (−13.6 %) | **≈ 283.0–284.7 KB in + the same out** (+20 %: signature slot, Poseidon1) |
+| transaction relay per node | ≈ 272–274 KB in + 272–274 KB out per transaction | ≈ 235.6–236.8 KB in + the same out (−13.6 %) | **≈ 283.0–284.7 KB in + the same out** (+20 %: signature slot, since removed by D390, and Poseidon1) |
 | transaction on the wire | 2→2 ≈ 258–260 KB, 8→2 ≈ 316–318 KB | 2→2 ≈ 225–227 KB, 8→2 ≈ 265–270 KB | **2→2 ≈ 274–281 KB, 8→2 ≈ 302.5 KB** (the proof is ≥ 99 %) |
 | block relay per block per node (in + out) | ≈ 810 – 1 055 B | ≈ 930 – 1 066 B | **≈ 677 – 827 B** (fewer competing branches at the D118 devnet difficulty) |
 | compact block of an empty block | 249 B | ≈ 270 B (D65 header fields) | **≈ 270 B** |
@@ -151,11 +168,15 @@ single commitment).
 | TLS + TCP payload overhead | +0.9 – 1.0 % | +0.9 – 1.06 % (≈ 30–34 KB for 3 connections) | **+0.85 – 0.90 %** (≈ 29–31 KB for 3 connections) |
 | idle chain (120 s blocks, no transactions) | ≈ 30 KB/h per node | ≈ 30–35 KB/h per node | **≈ 26–30 KB/h per node** |
 
-**Extrapolation (not measured; redone 2026-11-20 with the measured sizes):** at 25 000
-transactions per day (85 % 2→2, 15 % 8→2: ≈ 281 KB per transaction on the wire; each node
-downloading and uploading every transaction once) an average node moves **≈ 14.1 GB/day**
-(≈ 1.3 Mbit/s sustained, in + out; download only ≈ 0.65 Mbit/s); all 2→2 ≈ 13.9 GB/day. With the
-`historical-commit-014` proofs this was ≈ 11.3 GB/day (all 2→2), before the single commitment ≈ 13 GB/day.
+**Extrapolation (computed, not measured):** at 25 000 transactions per day (85 % 2→2, 15 % 8→2;
+each node downloading and uploading every transaction once, TLS overhead not included). Q128
+(D392, mean proofs 482 037 / 583 258 B, `benchmarks/q128.md` §9): 0.85 · 482 037 + 0.15 · 583 258
+≈ 497 220 B of proof + 5 B of witness framing + ≈ 434 B of transaction ≈ 497.7 KB per transaction,
+so an average node moves 25 000 · 497.7 KB · 2 ≈ **24.9 GB/day** (≈ 2.3 Mbit/s sustained, in + out;
+download only ≈ 1.15 Mbit/s); all 2→2 (482 253 B) ≈ 24.1 GB/day. V1 (record, redone 2026-11-20
+with the sizes measured on the wire above, ≈ 281 KB per transaction): ≈ 14.1 GB/day (≈ 1.3 Mbit/s),
+all 2→2 ≈ 13.9 GB/day; with the `historical-commit-014` proofs ≈ 11.3 GB/day (all 2→2), before the
+single commitment ≈ 13 GB/day.
 That is still roughly two orders of magnitude more than a Monero node at the same load — a
 direct consequence of the proof size (§1).
 
@@ -166,25 +187,26 @@ long-term data are:
 
 | item | bytes | kept by |
 |---|---|---|
-| 2→2 on an established channel | 179 B per transaction | `HISTORY` nodes (default) |
-| 2→2 with a first-contact output (ML-KEM ciphertext) | 1 299 B | `HISTORY` |
-| 8→2 | 371 B | `HISTORY` |
-| header | ≈ 213 B typical, ≤ 263 B per block (≈ 56 MB per year) | every node |
-| state vector `σ_h` | 160 B per block (40 elements, spec 05 §5.3; ≈ 42 MB per year; 216 B with the registry tree of D105, removed by D132) | `HISTORY` nodes keep and serve every block's `σ_h` |
-| epoch proof | ≤ 1 581 472 B per epoch of 720 blocks ≈ 1 day (largest measured chain proof, `epoch-params.md`; ≈ 0.58 GB per year) | `ARCHIVE`; others the latest ones within the undo horizon |
+| 2→2 on an established channel | 211 B per transaction | `HISTORY` nodes (default) |
+| 2→2 with a first-contact output (ML-KEM ciphertext) | 1 331 B | `HISTORY` |
+| 8→2 | 427 B | `HISTORY` |
+| header | ≈ 281 B typical, 259–331 B per block (D372; ≈ 74 MB per year) | every node |
+| state vector `σ_h` | 188 B per block (47 elements, spec 05 §5.3, D372; ≈ 49 MB per year; V1: 160 B, 216 B with the registry tree of D105, removed by D132) | `HISTORY` nodes keep and serve every block's `σ_h` |
+| epoch proof | ≤ 3 955 917 B per epoch of 720 blocks ≈ 1 day (`MAX_EPOCH_PROOF_BYTES`, D395; measured node proofs 3.45–3.59 MB, `benchmarks/epoch-q128.md` §7.4; ≈ 1.3 GB per year at ≈ 3.6 MB, ≤ 1.44 GB; V1: ≤ 1 581 472 B, ≈ 0.58 GB per year) | `ARCHIVE`; others the latest ones within the undo horizon |
 
 **Estimate at 25 000 transactions per day** (85 % 2→2 with 20 % first contacts, 15 % 8→2,
-≈ 400–430 B per transaction): permanent history ≈ 10–11 MB/day, i.e. **≈ 3.9 GB per year** for a
-default (`HISTORY`) node, plus ≈ 0.1 GB per year of headers and `σ_h`; an archival node also keeps
-the witnesses (≈ 7.0 GB/day at that load: mean proof ≈ 279.8 KB at this mix with the
-275 437 / 304 513 B proofs of `circuit-params.md` §4, ≈ 281 KB per witness as measured on the wire,
-`benchmarks/bandwidth.md`; 5.8 GB/day with the pre-slot proofs) and the epoch proofs.
+0.85 · (0.8 · 211 + 0.2 · 1 331) + 0.15 · 427 ≈ 434 B per transaction): permanent history
+≈ 10.8 MB/day, i.e. **≈ 4.0 GB per year** for a default (`HISTORY`) node, plus ≈ 0.1 GB per year
+of headers and `σ_h`; an archival node also keeps the witnesses (computed: ≈ 12.4 GB/day at that
+load, mean proof 0.85 · 482 037 + 0.15 · 583 258 ≈ 497 220 B with the Q128 proofs of
+`benchmarks/q128.md` §9 (D392) plus 5 B of framing per witness; V1, record: ≈ 7.0 GB/day,
+5.8 GB/day before the slot) and the epoch proofs.
 
 **Snapshot** (what a new node downloads instead of the history, 06 §6.9): ≈ 64 B per nullifier
 ever inserted (≈ 2.9 nullifiers per transaction at this mix) — **≈ 1.7 GB per year of history,
 ≈ 8.5 GB after 5 years** — plus a manifest of < 1 MB per year (frontier, maturity queue, chunk
-roots), one chain proof (≤ 1.6 MB), the headers and the tail after the last claimed boundary
-with witnesses (≈ one epoch, ≈ 7.0 GB at that load).
+roots), one chain proof (≈ 3.6 MB, ≤ 3 955 917 B), the headers and the tail after the last claimed boundary
+with witnesses (≈ one epoch, ≈ 12.4 GB at that load).
 A `--state-only` node stores about the same: the snapshot state, the headers and the bodies
 above its base.
 
@@ -225,3 +247,7 @@ target (the default build).
   1 447 H/s, light 266 H/s, `mining.md` "Earlier results".)
 - Conformance: all Rust vector files are checked by independent Python references in
   `scripts/check.sh` (`docs/testing.md`).
+- Wallet scanning (`benchmarks/wallet-scan.md`): first contact costs `S` X-Wing decapsulations
+  per output (S ≥ 50 watched subaddresses); `--scan-threads` runs them in parallel with an
+  identical result. Loaded build box, S = 50: 194 outputs/s on 1 thread, ~600 on 8–16; S = 1 000:
+  6 → 78 outputs/s at 16 threads.

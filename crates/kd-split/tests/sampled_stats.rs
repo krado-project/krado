@@ -70,7 +70,7 @@ struct Setup {
 }
 
 fn pd_of(i: usize) -> Pd {
-    let mut p = [0u8; 32];
+    let mut p = [0u8; 52];
     p[..4].copy_from_slice(&u32::try_from(i).unwrap().to_be_bytes());
     p[31] = 0x5a;
     p

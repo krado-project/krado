@@ -146,15 +146,15 @@ mod tests {
         let header = Header {
             height: 1,
             timestamp: 1,
-            prev_id: [1; 32],
-            tx_root: [2; 32],
-            witness_root: [3; 32],
-            state_root: [4; 48],
+            prev_id: [1; 48],
+            tx_root: [2; 48],
+            witness_root: [3; 48],
+            state_root: [4; 52],
             weight: 0,
             fees: 0,
             generated: 0,
             epochs_proven: 0,
-            epoch_root: [5; 32],
+            epoch_root: [5; 48],
             nonce: 0,
         };
         let seed = [7u8; 32];

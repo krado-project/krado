@@ -2,13 +2,15 @@
 
 pub use crate::field::PROOF_DIGEST_BYTES;
 use crate::field::{DIGEST_BYTES, WIDE_BYTES};
+pub use crate::ids::Id;
 use crate::wire::{DecodeError, Reader, Result, Writer, varint_len};
 
-/// Digest (8 field elements, 32 bytes, canonical).
+/// Digest (9 field elements, 36 bytes, canonical; D337).
 pub type Digest = [u8; DIGEST_BYTES];
-/// Wide digest (10 field elements, 40 bytes, canonical).
+/// Wide digest (13 field elements, 52 bytes, canonical; D337, D369): `cm`, tree nodes, and the
+/// owner key `ok` and payment destination `pd` (D338).
 pub type WideDigest = [u8; WIDE_BYTES];
-/// Proof digest (12 field elements, 48 bytes, canonical): transaction statement hashes and
+/// Proof digest (13 field elements, 52 bytes, canonical; D370): transaction statement hashes and
 /// epoch statement roots (04 §4.5, D46).
 pub type ProofDigest = [u8; PROOF_DIGEST_BYTES];
 
@@ -18,25 +20,29 @@ pub const KEM_CT_BYTES: usize = 1120;
 pub const KEM_PK_BYTES: usize = 1216;
 /// Maximum proofs in one witness (v1 consensus requires exactly 1; the format allows more, D10).
 pub const MAX_PROOFS_PER_WITNESS: u8 = 4;
-/// Decoding bound for one proof (consensus applies the tighter `WITNESS_MAX(shape)`).
-pub const MAX_PROOF_BYTES: u64 = 4 * 1024 * 1024;
-/// `MAX_EPOCH_PROOF_BYTES`: decoding bound of `EpochProof.proof.bytes` (05 §5.1, D71, D126).
-pub const MAX_EPOCH_PROOF_BYTES: u64 = 2_000_000;
+/// Decoding bound for one transaction proof, 1 MiB (D385; 4 MiB before): consensus applies the
+/// tighter `WITNESS_MAX(shape)`; only transaction proofs are decoded under it (epoch proofs have
+/// [`MAX_EPOCH_PROOF_BYTES`]).
+pub const MAX_PROOF_BYTES: u64 = 1024 * 1024;
+/// `MAX_EPOCH_PROOF_BYTES`: decoding bound of `EpochProof.proof.bytes` (05 §5.1, D71, D126,
+/// D363, D395): the largest measured Q128 node proof rounded up to 4 KiB, + 10 %.
+pub const MAX_EPOCH_PROOF_BYTES: u64 = 3_955_917;
 /// `MAX_EPOCH_PAYEES`: most payee positions of an epoch (05 §5.1, D79, D83);
 /// `MAX_LEAF_COUNT`: the bound `2^23` of a leaf count (05 §5.10).
 pub use crate::payee::{MAX_EPOCH_PAYEES, MAX_LEAF_COUNT, MAX_PAYEE_POSITIONS};
 /// Decoding bound of `Coinbase.n_claims`: `MAX_EPOCH_PROOFS_PER_BLOCK` (03 §3.6, 05 §5.1); the
 /// consensus parameter may not exceed it.
 pub const MAX_COINBASE_CLAIMS: u8 = 4;
-/// Largest encoded header (05 §5.2, D67).
-pub const MAX_HEADER_BYTES: usize = 263;
+/// Largest encoded header (05 §5.2, D67; four 48-byte ids, D340; 52-byte `state_root`, D372).
+pub const MAX_HEADER_BYTES: usize = 331;
 /// Smallest encoded header.
-pub const MIN_HEADER_BYTES: usize = 191;
-/// Largest encoded coinbase (03 §3.6): 1 024 outputs and 4 claims.
-pub const MAX_COINBASE_BYTES: usize = 43_103;
+pub const MIN_HEADER_BYTES: usize = 259;
+/// Largest encoded coinbase (03 §3.6): 1 024 outputs (52-byte `pd`, D338, D372) and 4 claims.
+pub const MAX_COINBASE_BYTES: usize = 63_583;
 /// Largest encoded epoch proof (06 §6.7): proof bytes, a 4-byte leaf count and the longest
-/// positional list, `MAX_PAYEE_POSITIONS = P(2^23) = 127` digests (D145; 2 004 114 before).
-pub const MAX_EPOCH_PROOF_OBJECT_BYTES: usize = 2_004_082;
+/// positional list, `MAX_PAYEE_POSITIONS = P(2^23) = 127` payment destinations of 52 bytes
+/// (D145, D338, D372).
+pub const MAX_EPOCH_PROOF_OBJECT_BYTES: usize = 3_962_540;
 /// Maximum coinbase outputs.
 pub const MAX_COINBASE_OUTPUTS: u64 = 1024;
 /// Maximum coinbase extra-nonce length.
@@ -256,7 +262,7 @@ impl Witness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoinbaseOutput {
     /// Payment destination.
-    pub pd: Digest,
+    pub pd: WideDigest,
     /// Value in atomic units.
     pub value: u64,
 }
@@ -330,7 +336,7 @@ impl Coinbase {
             .outputs
             .iter()
             .take(self.n_payees())
-            .map(|o| DIGEST_BYTES + varint_len(o.value))
+            .map(|o| WIDE_BYTES + varint_len(o.value))
             .sum();
         1 + lists + outs
     }
@@ -344,7 +350,7 @@ impl Coinbase {
         let n = r.varint_max("coinbase outputs", MAX_COINBASE_OUTPUTS)?;
         let mut outputs = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
         for _ in 0..n {
-            let pd = r.canonical::<DIGEST_BYTES>()?;
+            let pd = r.canonical::<WIDE_BYTES>()?;
             let value = r.varint()?;
             outputs.push(CoinbaseOutput { pd, value });
         }
@@ -386,15 +392,15 @@ pub struct Header {
     /// Timestamp (seconds since Unix epoch).
     pub timestamp: u64,
     /// Parent block id.
-    pub prev_id: [u8; 32],
+    pub prev_id: Id,
     /// Merkle root over coinbase and txids.
-    pub tx_root: [u8; 32],
+    pub tx_root: Id,
     /// Merkle root over wtxids.
-    pub witness_root: [u8; 32],
+    pub witness_root: Id,
     /// `R_h`, the commitment to the consensus state `σ_h` after this block (05 §5.3).
     pub state_root: ProofDigest,
     /// Merkle root over epoch proof ids.
-    pub epoch_root: [u8; 32],
+    pub epoch_root: Id,
     /// `block_weight` of this block (05 §5.8).
     pub weight: u64,
     /// `fees(h)`: sum of the implied fees of the block's transactions.
@@ -460,8 +466,8 @@ impl Header {
     }
 }
 
-/// Lexicographic order of digests with element 7 most significant, each element compared as
-/// an integer (the digest order of 05 §5.3, used by the nullifier tree and payee lists).
+/// Lexicographic order of digests with element 8 most significant, each element compared as
+/// an integer (the digest order of 05 §5.3, used by the nullifier tree).
 pub fn digest_cmp(a: &Digest, b: &Digest) -> core::cmp::Ordering {
     let el = |d: &Digest, i: usize| {
         u32::from_le_bytes([d[4 * i], d[4 * i + 1], d[4 * i + 2], d[4 * i + 3]])
@@ -486,8 +492,8 @@ pub struct EpochProof {
     pub n_leaves: u64,
     /// The positional payee list: one payout destination per payee position of the canonical
     /// tree of `n_leaves` leaves, in level-major order, the root position last (no chain
-    /// position, D145; `P(n_leaves)` canonical digests; entries may repeat; 04 §4.5.7).
-    pub payees: Vec<Digest>,
+    /// position, D145; `P(n_leaves)` canonical wide digests; entries may repeat; 04 §4.5.7).
+    pub payees: Vec<WideDigest>,
     /// The chain proof.
     pub proof: Proof,
 }
@@ -538,7 +544,7 @@ impl EpochProof {
         let p = crate::payee::payee_count(n_leaves);
         let mut payees = Vec::with_capacity(p);
         for _ in 0..p {
-            payees.push(r.canonical::<DIGEST_BYTES>()?);
+            payees.push(r.canonical::<WIDE_BYTES>()?);
         }
         Ok(Self {
             epoch,
@@ -653,7 +659,7 @@ mod tests {
             fee_tier: 2,
             anchor: 77,
             nullifiers: (0..shape.inputs())
-                .map(|i| [u8::try_from(i).unwrap_or(0) + 1; 32])
+                .map(|i| [u8::try_from(i).unwrap_or(0) + 1; DIGEST_BYTES])
                 .collect(),
             outputs: [output(fc0, 3), output(fc1, 4)],
         }
@@ -661,11 +667,11 @@ mod tests {
 
     #[test]
     fn tx_sizes_match_spec() {
-        assert_eq!(tx(Shape::TwoToTwo, false, false).encode().len(), 179);
-        assert_eq!(tx(Shape::TwoToTwo, true, false).encode().len(), 1_299);
-        assert_eq!(tx(Shape::EightToTwo, false, false).encode().len(), 371);
+        assert_eq!(tx(Shape::TwoToTwo, false, false).encode().len(), 211);
+        assert_eq!(tx(Shape::TwoToTwo, true, false).encode().len(), 1_331);
+        assert_eq!(tx(Shape::EightToTwo, false, false).encode().len(), 427);
         // The largest transaction (03 §3.5).
-        assert_eq!(tx(Shape::EightToTwo, true, true).encode().len(), 2_611);
+        assert_eq!(tx(Shape::EightToTwo, true, true).encode().len(), 2_667);
     }
 
     #[test]
@@ -685,8 +691,8 @@ mod tests {
         let mut b = tx(Shape::TwoToTwo, false, false).encode();
         b[1] |= 0x40;
         assert!(Tx::decode(&b).is_err());
-        // Kind bit 3 (the former registry record, D132) is reserved, also with the 1 248
-        // bytes of a record appended.
+        // Kind bit 3 (the former registry record, D132) is reserved, also with 1 248 bytes
+        // (the size of a former record) appended.
         let mut b = tx(Shape::TwoToTwo, false, false).encode();
         b[1] |= 0x08;
         assert_eq!(Tx::decode(&b), Err(DecodeError::Invalid("tx kind")));
@@ -706,11 +712,11 @@ mod tests {
         Header {
             height: 12,
             timestamp: 1_800_000_000,
-            prev_id: [1; 32],
-            tx_root: [2; 32],
-            witness_root: [3; 32],
+            prev_id: [1; 48],
+            tx_root: [2; 48],
+            witness_root: [3; 48],
             state_root: [4; PROOF_DIGEST_BYTES],
-            epoch_root: [5; 32],
+            epoch_root: [5; 48],
             weight,
             fees,
             generated,
@@ -719,9 +725,9 @@ mod tests {
         }
     }
 
-    fn pd(x: u8) -> Digest {
-        let mut d = [0u8; 32];
-        d[28] = x; // element 7, the most significant one in the digest order
+    fn pd(x: u8) -> WideDigest {
+        let mut d = [0u8; WIDE_BYTES];
+        d[40] = x; // element 10
         d
     }
 
@@ -745,7 +751,7 @@ mod tests {
         assert_eq!(b[b.len() - 8..], u64::MAX.to_le_bytes());
         // state_root elements must be canonical.
         let mut bad = typical.encode();
-        let off = 1 + 1 + 5 + 3 * 32;
+        let off = 1 + 1 + 5 + 3 * 48;
         bad[off..off + 4].copy_from_slice(&crate::field::P.to_le_bytes());
         assert_eq!(Header::decode(&bad), Err(DecodeError::NonCanonical));
         // A u128 varint field with a non-canonical (overlong) encoding is rejected.
@@ -761,20 +767,20 @@ mod tests {
     }
 
     #[test]
-    fn digest_order_is_element_7_first() {
+    fn digest_order_is_element_8_first() {
         use core::cmp::Ordering::{Equal, Greater, Less};
-        let mut a = [0u8; 32];
-        let mut b = [0u8; 32];
+        let mut a = [0u8; DIGEST_BYTES];
+        let mut b = [0u8; DIGEST_BYTES];
         a[0] = 9; // element 0
-        b[28] = 1; // element 7
+        b[32] = 1; // element 8
         assert_eq!(digest_cmp(&a, &b), Less);
         assert_eq!(digest_cmp(&b, &a), Greater);
         assert_eq!(digest_cmp(&a, &a), Equal);
         // Elements compare as integers (little-endian bytes), not bytewise.
-        let mut c = [0u8; 32];
-        let mut d = [0u8; 32];
-        c[28] = 0xff; // element 7 = 255
-        d[29] = 0x01; // element 7 = 256
+        let mut c = [0u8; DIGEST_BYTES];
+        let mut d = [0u8; DIGEST_BYTES];
+        c[32] = 0xff; // element 8 = 255
+        d[33] = 0x01; // element 8 = 256
         assert_eq!(digest_cmp(&c, &d), Less);
     }
 
@@ -800,7 +806,7 @@ mod tests {
         assert_eq!(e.check_form(), Ok(()));
         let b = e.encode();
         // epoch ‖ n_leaves ‖ P(n) × pd ‖ system_id ‖ len ‖ bytes
-        assert_eq!(b.len(), 1 + 1 + 3 * 32 + 1 + 1 + 3);
+        assert_eq!(b.len(), 1 + 1 + 3 * 52 + 1 + 1 + 3);
         assert_eq!(EpochProof::decode(&b), Ok(e.clone()));
         // Repeated payees are allowed.
         let same = EpochProof {
@@ -855,7 +861,7 @@ mod tests {
         assert_eq!(max.encode().len(), MAX_EPOCH_PROOF_OBJECT_BYTES);
         assert_eq!(
             MAX_EPOCH_PROOF_OBJECT_BYTES,
-            10 + 4 + MAX_PAYEE_POSITIONS * 32 + 1 + 3 + 2_000_000
+            10 + 4 + MAX_PAYEE_POSITIONS * 52 + 1 + 4 + 3_955_917
         );
     }
 
@@ -884,12 +890,12 @@ mod tests {
         let b = cb.encode();
         assert_eq!(Coinbase::read(&mut Reader::new(&b)), Ok(cb.clone()));
         assert_eq!(cb.n_payees(), 2);
-        // n_claims (1) + n_leaves (1) + outputs (32 + 1) + (32 + 2)
-        assert_eq!(cb.payee_section_len(), 1 + 1 + 33 + 34);
+        // n_claims (1) + n_leaves (1) + outputs (52 + 1) + (52 + 2)
+        assert_eq!(cb.payee_section_len(), 1 + 1 + 53 + 54);
         // Version, height, n_out, miner output, extra nonce.
         assert_eq!(
             b.len() - cb.payee_section_len(),
-            1 + 1 + 1 + (32 + 3) + 1 + 2
+            1 + 1 + 1 + (52 + 3) + 1 + 2
         );
         let none = Coinbase {
             claims: vec![],
@@ -922,7 +928,7 @@ mod tests {
             height: u64::MAX,
             outputs: vec![
                 CoinbaseOutput {
-                    pd: [0; 32],
+                    pd: [0; WIDE_BYTES],
                     value: u64::MAX
                 };
                 1024
@@ -933,7 +939,7 @@ mod tests {
         assert_eq!(max.encode().len(), MAX_COINBASE_BYTES);
         assert_eq!(
             MAX_COINBASE_BYTES,
-            1 + 10 + 2 + 1024 * 42 + 1 + 4 * 4 + 1 + 64
+            1 + 10 + 2 + 1024 * 62 + 1 + 4 * 4 + 1 + 64
         );
     }
 
@@ -946,11 +952,11 @@ mod tests {
                 height: 12,
                 outputs: vec![
                     CoinbaseOutput {
-                        pd: [8; 32],
+                        pd: [8; WIDE_BYTES],
                         value: 5,
                     },
                     CoinbaseOutput {
-                        pd: [7; 32],
+                        pd: [7; WIDE_BYTES],
                         value: 35_000_000_000_000,
                     },
                 ],

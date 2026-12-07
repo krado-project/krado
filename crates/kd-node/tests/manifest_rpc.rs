@@ -70,7 +70,7 @@ fn tx(n: &Core, shape: Shape, k: u16) -> (Tx, Witness) {
         anchor: u8::try_from(h % 256).unwrap(),
         nullifiers: (0..inputs)
             .map(|j| {
-                let mut d = [0u8; 32];
+                let mut d = [0u8; 36];
                 d[..3].copy_from_slice(&[kb[0], kb[1], j + 1]);
                 d
             })
@@ -89,7 +89,7 @@ fn tx(n: &Core, shape: Shape, k: u16) -> (Tx, Witness) {
 
 fn mine(n: &mut Core, pd: u8) {
     let t = n.state().tip().timestamp + 120;
-    let (h, b, w) = n.block_template([pd; 32], t, vec![]).unwrap();
+    let (h, b, w) = n.block_template([pd; 52], t, vec![]).unwrap();
     let h = solve_with(n.next_seed_id(), n.next_target(), h);
     n.submit_block(h, b, w).unwrap();
 }

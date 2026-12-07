@@ -23,7 +23,7 @@ from kd_ref.kdf import sha3_256  # noqa: E402
 
 DEFAULT = os.path.join(os.path.dirname(HERE), "crates", "kd-core", "tests", "vectors", "m1b.json")
 
-SECTIONS = ["permutation", "sponge", "h2", "sponge12", "keys", "notes", "coinbase", "channels",
+SECTIONS = ["permutation", "sponge", "node", "nf_leaf", "sponge12", "keys", "notes", "coinbase", "channels",
             "statements", "empty_roots", "links"]
 
 
@@ -104,9 +104,16 @@ def check_sponge(doc, sec):
                                e["output"]))
 
 
-def check_h2(doc, sec):
-    for k, e in enumerate(doc.get("h2", [])):
-        run(sec, "h2[%d]" % k, lambda e=e: sec.eq("out", p2.h2(e["a"], e["b"]), e["out"]))
+def check_node(doc, sec):
+    """MD2 tree node (01 §1.2, D371)."""
+    for k, e in enumerate(doc.get("node", [])):
+        run(sec, "node[%d]" % k, lambda e=e: sec.eq("out", p2.h2(e["a"], e["b"]), e["out"]))
+
+
+def check_nf_leaf(doc, sec):
+    """Nullifier-tree leaf f(v || [DS_NFLEAF] || u || 0^5) (05 §5.3, D371)."""
+    for k, e in enumerate(doc.get("nf_leaf", [])):
+        run(sec, "nf_leaf[%d]" % k, lambda e=e: sec.eq("out", p2.nf_leaf(e["v"], e["u"]), e["out"]))
 
 
 def check_sponge12(doc, sec):
@@ -143,8 +150,8 @@ def check_keys(doc, sec):
                 # FVK decoders recompute ok_a from ak_a, nk_a (01 §1.6).
                 fvk = address.decode("fvk", address.MAINNET, acc["fvk"])
                 assert fvk[0] == 0, "owner type of a type-0 FVK"
-                ak2 = p2.digest_from_bytes(fvk[65:97])
-                nk2 = p2.digest_from_bytes(fvk[97:129])
+                ak2 = p2.digest_from_bytes(fvk[65:101])
+                nk2 = p2.digest_from_bytes(fvk[101:137])
                 sec.eq(pfx + "fvk_recomputed_ok", pr.ok_of(ak2, nk2), acc["ok"])
                 for s in acc["subaddresses"]:
                     q = pfx + "sub%d." % s["i"]
@@ -214,7 +221,7 @@ def check_channels(doc, sec):
     if fc:
         def one():
             fa = ub(fc["full_address_bytes"])
-            sec.eq("full_address_len", len(fa), 1248)
+            sec.eq("full_address_len", len(fa), 1268)
             sec.eq("ct_len", len(ub(fc["ct"])), 1120)
             sec.eq("full_address_sha3", hx(sha3_256(fa)), fc["full_address_sha3"])
             es = pr.encaps_seed(ub(fc["out_a"]), fc["nf0"], fc["j"], fa, ub(fc["r"]))
@@ -297,7 +304,7 @@ def check_links(doc, sec):
         if o["kind"] == "contact" and fc:
             sec.eq("K_is_first_contact_K", o["K"], fc["K"])
             sec.eq("pd_is_first_contact_pd", hx(p2.digest_to_bytes(o["pd"])),
-                   fc["full_address_bytes"][:64])
+                   fc["full_address_bytes"][:104])
         elif o["kind"] == "deposit":
             d = deps.get(o["K"])
             sec.eq("K_is_a_keys_deposit_secret", d is not None, True)
@@ -315,7 +322,8 @@ def check_links(doc, sec):
 CHECKS = {
     "permutation": check_permutation,
     "sponge": check_sponge,
-    "h2": check_h2,
+    "node": check_node,
+    "nf_leaf": check_nf_leaf,
     "sponge12": check_sponge12,
     "keys": check_keys,
     "notes": check_notes,

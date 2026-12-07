@@ -26,7 +26,7 @@ pub struct MainCheck {
     pub claims: u64,
     /// `D_main(h)`.
     pub d_main: U256,
-    /// RandomX seed id for the header's height.
+    /// RandomX key for the header's height (the first 32 bytes of the seed block id).
     pub seed: [u8; 32],
 }
 
@@ -419,7 +419,7 @@ impl ShareChain {
     pub fn split_for(
         &self,
         s: &Node,
-        prev_id: &[u8; 32],
+        prev_id: &Id,
         main: &MainCheck,
     ) -> Result<Option<Vec<CoinbaseOutput>>, Reject> {
         let g = self.view();
@@ -878,7 +878,7 @@ impl ShareChain {
     pub fn next_side(&self, pd: Pd, salt: [u8; 16]) -> Option<SideData> {
         match self.tip() {
             None => Some(SideData {
-                parent: [0; 32],
+                parent: [0; kd_core::field::ID_BYTES],
                 uncles: Vec::new(),
                 side_height: 0,
                 difficulty: self.params.min_share_difficulty,
@@ -924,7 +924,7 @@ impl ShareChain {
     /// The node a share with side data `side` would have (id unknown: zero).
     pub fn virtual_node(side: &SideData, timestamp: u64, main_height: u64) -> Node {
         Node {
-            id: [0; 32],
+            id: [0; kd_core::field::ID_BYTES],
             parent: side.parent,
             side_height: side.side_height,
             difficulty: side.difficulty,
@@ -1003,18 +1003,18 @@ mod tests {
             side_height: h,
             difficulty: d,
             cum_difficulty: parent_work + d + uncle_work,
-            pd: [1; 32],
+            pd: [1; 52],
             salt: [0; 16],
         };
         let mut share = Share {
             header: Header {
                 height: 1,
                 timestamp: 1_800_000_000 + 30 * h,
-                prev_id: [1; 32],
-                tx_root: [2; 32],
-                witness_root: [0; 32],
-                state_root: [0; 48],
-                epoch_root: [0; 32],
+                prev_id: [1; 48],
+                tx_root: [2; 48],
+                witness_root: [0; 48],
+                state_root: [0; 52],
+                epoch_root: [0; 48],
                 weight: 1,
                 fees: 0,
                 generated: 0,
@@ -1044,7 +1044,7 @@ mod tests {
     #[test]
     fn insertion_requires_uncle_facts_seen_by_the_split_check() {
         let mut chain = ShareChain::new(ChainParams::devnet(), [1; 32], 1);
-        let root = stored(&mut chain, 0, [0; 32], vec![], 1);
+        let root = stored(&mut chain, 0, [0; 48], vec![], 1);
         let parent = stored(&mut chain, 1, root, vec![], 2);
         let uncle = stored(&mut chain, 1, root, vec![], 3);
         let share = fixture_share(&chain, 2, parent, vec![uncle], 4);
@@ -1073,7 +1073,7 @@ mod tests {
         let depth = params.prune_depth();
         let budget = usize::try_from(depth + 1).expect("fixture depth") + MAX_SIDE_SHARES;
         let mut chain = ShareChain::new(params.clone(), [7; 32], 1);
-        let genesis = stored(&mut chain, 0, [0; 32], vec![], 0);
+        let genesis = stored(&mut chain, 0, [0; 48], vec![], 0);
         let main = stored(&mut chain, 1, genesis, vec![], 1);
         let uncle = stored(&mut chain, 1, genesis, vec![], 2);
         let mut top = stored(&mut chain, 2, main, vec![uncle], 3);
@@ -1143,7 +1143,7 @@ mod tests {
                 .expect("local fixture record");
             id
         };
-        let root = record(0, [0; 32], vec![], 0);
+        let root = record(0, [0; 48], vec![], 0);
         let a = record(1, root, vec![], 1);
         let b = record(2, a, vec![], 2);
         let tall = record(3, b, vec![], 3);
@@ -1205,7 +1205,7 @@ mod tests {
             chain.insert_trusted(share).expect("fixture record");
             id
         };
-        let genesis = push(&mut chain, 0, [0; 32], vec![], 0);
+        let genesis = push(&mut chain, 0, [0; 48], vec![], 0);
         let main = push(&mut chain, 1, genesis, vec![], 1);
         let uncle = push(&mut chain, 1, genesis, vec![], 2);
         let mut tip = push(&mut chain, 2, main, vec![uncle], 3);
@@ -1295,7 +1295,7 @@ mod tests {
                 cfg,
                 unused_rpc,
                 std::sync::Arc::new(NoPow),
-                crate::payout::Payout::fixed([9; 32]),
+                crate::payout::Payout::fixed([9; 52]),
             )
             .expect("open without network activity")
         };

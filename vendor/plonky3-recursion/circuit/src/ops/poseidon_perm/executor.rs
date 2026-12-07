@@ -166,6 +166,24 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
         Ok(true)
     }
 
+    /// Output lanes this row can expose on the witness bus: `rate_ext + 1` on the compact
+    /// width-24 shape (krado patch 0019: the 13 output lanes of `f`), else `rate_ext`.
+    #[inline]
+    fn exposed_output_lanes(&self) -> usize {
+        p3_poseidon_circuit_cols::poseidon_d1_compact_output_lanes(
+            self.config.d(),
+            self.config.width_ext(),
+            self.config.rate_ext(),
+        )
+    }
+
+    /// Whether this row's preprocessed layout ends with the patch-0019 `capacity_fed_sponge`
+    /// column (compact shapes with capacity inputs).
+    #[inline]
+    fn has_capacity_fed_col(&self) -> bool {
+        self.compact_d1_preprocessed_layout() && self.compact_capacity_input_lanes() > 0
+    }
+
     #[inline]
     fn is_arity4(&self) -> bool {
         self.config.is_arity4_shape()
@@ -495,7 +513,6 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
         input_values: Vec<F>,
     ) -> V::Row<F> {
         let width_ext = self.config.width_ext();
-        let rate_ext = self.config.rate_ext();
 
         let mut in_ctl = PoseidonRowValues::from_elem(false, width_ext);
         let mut input_indices = PoseidonRowValues::from_elem(0u32, width_ext);
@@ -506,9 +523,10 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
             }
         }
 
-        let mut out_ctl = PoseidonRowValues::from_elem(false, rate_ext);
-        let mut output_indices = PoseidonRowValues::from_elem(0u32, rate_ext);
-        for (i, out_slot) in outputs.iter().take(rate_ext).enumerate() {
+        let out_lanes = self.exposed_output_lanes();
+        let mut out_ctl = PoseidonRowValues::from_elem(false, out_lanes);
+        let mut output_indices = PoseidonRowValues::from_elem(0u32, out_lanes);
+        for (i, out_slot) in outputs.iter().take(out_lanes).enumerate() {
             if let Some(&wid) = out_slot.first() {
                 out_ctl[i] = true;
                 output_indices[i] = wid.0;
@@ -586,9 +604,10 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
             }
         }
 
-        let mut out_ctl = PoseidonRowValues::from_elem(false, rate_ext);
-        let mut output_indices = PoseidonRowValues::from_elem(0u32, rate_ext);
-        for i in 0..rate_ext {
+        let out_lanes = self.exposed_output_lanes();
+        let mut out_ctl = PoseidonRowValues::from_elem(false, out_lanes);
+        let mut output_indices = PoseidonRowValues::from_elem(0u32, out_lanes);
+        for i in 0..out_lanes {
             if let Some(out_slot) = outputs.get(i)
                 && let [wid] = out_slot.as_slice()
             {
@@ -887,17 +906,16 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
                     });
                 }
             }
-            // A capacity-fed chain start (patch 0007) puts its capacity inputs' witness indices into
-            // the next index columns (bus reads) and sets the `capacity_fed_sponge` flag in the
-            // index column after them; the remaining columns stay zero.
+            // A capacity-fed chain start (patches 0007 / 0019) puts its capacity inputs' witness
+            // indices into the capacity index columns (bus reads); the remaining columns stay
+            // zero. Its `capacity_fed_sponge` flag is the last column (`preprocess_flags`).
             let mut cap_idx_cols = 0;
             if sponge_capacity_fed {
                 let cap_lanes = self.compact_capacity_input_lanes();
                 for inp in inputs.iter().skip(rate_ext).take(cap_lanes) {
                     preprocessed.register_non_primitive_witness_reads(&self.op_type, inp)?;
                 }
-                preprocessed.register_non_primitive_preprocessed_no_read(&self.op_type, &[F::ONE]);
-                cap_idx_cols = cap_lanes + 1;
+                cap_idx_cols = cap_lanes;
             }
             preprocessed.register_non_primitive_preprocessed_no_read(
                 &self.op_type,
@@ -972,7 +990,12 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
         let rate_ext = self.config.rate_ext();
 
         if self.compact_d1_preprocessed_layout() {
-            for out in outputs.iter().take(rate_ext) {
+            // Patch 0019: the width-24 shape has 13 output index / CTL columns; a missing slot
+            // (an `outputs` vector of `rate_ext` entries) is unexposed.
+            let out_lanes = self.exposed_output_lanes();
+            let empty: Vec<WitnessId> = Vec::new();
+            let slot = |i: usize| outputs.get(i).unwrap_or(&empty);
+            for out in (0..out_lanes).map(slot) {
                 if out.is_empty() {
                     preprocessed
                         .register_non_primitive_preprocessed_no_read(&self.op_type, &[F::ZERO]);
@@ -987,7 +1010,7 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
                 }
             }
 
-            for out in outputs.iter().take(rate_ext) {
+            for out in (0..out_lanes).map(slot) {
                 preprocessed.register_non_primitive_preprocessed_no_read(
                     &self.op_type,
                     &[F::from_bool(Self::limb_ctl_enabled(out))],
@@ -1031,6 +1054,11 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
                 &self.op_type,
                 &[new_start_val, merkle_path_val],
             );
+            if self.has_capacity_fed_col() {
+                let fed = self.compact_sponge_capacity_fed(inputs)?;
+                preprocessed
+                    .register_non_primitive_preprocessed_no_read(&self.op_type, &[F::from_bool(fed)]);
+            }
             return Ok(());
         }
 
@@ -1079,6 +1107,10 @@ impl<V: PoseidonVariant> PoseidonPermExecutor<V> {
             &self.op_type,
             &[new_start_val, merkle_path_val],
         );
+        // Patch 0019: Merkle rows never feed sponge capacity; the flag column is zero.
+        if self.has_capacity_fed_col() {
+            preprocessed.register_non_primitive_preprocessed_no_read(&self.op_type, &[F::ZERO]);
+        }
 
         Ok(())
     }
@@ -1148,7 +1180,7 @@ impl<V: PoseidonVariant, F: Field + Send + Sync + 'static> NonPrimitiveExecutor<
     }
 
     fn num_exposed_outputs(&self) -> Option<usize> {
-        Some(self.config.rate_ext())
+        Some(self.exposed_output_lanes())
     }
 
     fn preprocess(
@@ -1968,27 +2000,25 @@ mod tests {
         Ok(prep.non_primitive.values().next().expect("one row").clone())
     }
 
-    /// krado patch 0008 (review of patch 0007): the honest H2 layout (lanes 0..20 fed) puts
-    /// the capacity witness indices and the flag into the capacity index columns; every other
-    /// capacity feeding of a sponge row is refused at preparation, and rows without capacity
-    /// inputs (rate-only sponge starts, capacity-fed Merkle rows, the width-16 shape) keep the
-    /// upstream columns.
+    /// krado patches 0008 / 0019: the honest `f` layout (all 24 lanes fed) puts the capacity
+    /// witness indices into the capacity index columns (the `capacity_fed_sponge` flag is the
+    /// row's last column, written by `preprocess_flags`); every other capacity feeding of a
+    /// sponge row is refused at preparation, and rows without capacity inputs (rate-only sponge
+    /// starts, capacity-fed Merkle rows, the width-16 shape) keep the upstream columns.
     #[test]
     fn w24_d1_capacity_input_layouts_are_refused() {
         // Header: 12 rate `in_ctl`, length tag, `cap_chain_enable`, 12 + 12 chain helpers.
         let hdr = 38;
-        let row = w24_d1_preprocess(&w24_d1_executor(true, false, 0), &w24_d1_inputs(0..20))
-            .expect("the H2 layout");
+        let row = w24_d1_preprocess(&w24_d1_executor(true, false, 0), &w24_d1_inputs(0..24))
+            .expect("the f layout");
         assert_eq!(row.len(), hdr + 24);
-        for lane in 12..20 {
+        for lane in 12..24 {
             assert_eq!(
                 row[hdr + lane],
                 F::from_u32(100 + lane as u32),
                 "index of lane {lane}"
             );
         }
-        assert_eq!(row[hdr + 20], F::ONE, "capacity_fed_sponge flag");
-        assert!(row[hdr + 21..].iter().all(|x| *x == F::ZERO));
 
         fn refused<V: PoseidonVariant>(
             exec: PoseidonPermExecutor<V>,
@@ -2000,8 +2030,8 @@ mod tests {
             )
         }
         // Partial sets: all capacity input lanes but one, and a single one.
-        for lane in 12..20 {
-            let inputs = w24_d1_inputs((0..20).filter(|&l| l != lane));
+        for lane in 12..24 {
+            let inputs = w24_d1_inputs((0..24).filter(|&l| l != lane));
             assert!(
                 refused(w24_d1_executor(true, false, 0), &inputs),
                 "without lane {lane}"
@@ -2012,30 +2042,17 @@ mod tests {
                 "only lane {lane}"
             );
         }
-        // The zero-pinned lanes 20..24, with and without the capacity input lanes.
-        for lane in 20..24 {
-            let inputs = w24_d1_inputs((0..12).chain([lane]));
-            assert!(
-                refused(w24_d1_executor(true, false, 0), &inputs),
-                "lane {lane}"
-            );
-            let inputs = w24_d1_inputs((0..20).chain([lane]));
-            assert!(
-                refused(w24_d1_executor(true, false, 0), &inputs),
-                "H2 and lane {lane}"
-            );
-        }
         // A continuation row and a length tag.
         assert!(refused(
             w24_d1_executor(false, false, 0),
-            &w24_d1_inputs(0..20)
+            &w24_d1_inputs(0..24)
         ));
         assert!(refused(
             w24_d1_executor(true, false, 5),
-            &w24_d1_inputs(0..20)
+            &w24_d1_inputs(0..24)
         ));
         // Two witnesses in one capacity input lane.
-        let mut two = w24_d1_inputs(0..20);
+        let mut two = w24_d1_inputs(0..24);
         two[13].push(WitnessId(7));
         assert!(refused(w24_d1_executor(true, false, 0), &two));
 

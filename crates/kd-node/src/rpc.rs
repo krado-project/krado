@@ -42,7 +42,7 @@
 //!   [`gate::ReadBudget`]), each with
 //!   `verified` (false for a block at or below the snapshot base that the `HISTORY` replay has
 //!   not checked yet: its state transition is covered by the chain proof, its bytes not) and
-//!   `state` (`σ_h`, 160 bytes hex, 05 §5.3; hashes to the header's `state_root`); the list
+//!   `state` (`σ_h`, 188 bytes hex, 05 §5.3; hashes to the header's `state_root`); the list
 //!   stops before the first block whose body the node does not hold (below its base)
 //! - `get_witnesses {id}` → witness body of a block (if not pruned)
 //! - `send_raw_transaction {tx, witness}` † → txid; a transaction that a trusted client submits
@@ -133,6 +133,7 @@ use jsonrpsee::server::{
 };
 use jsonrpsee::types::ErrorObjectOwned;
 use kd_consensus::state::{ConsensusCrypto, ProofVerifier};
+use kd_core::field::{ID_BYTES, WIDE_BYTES};
 use kd_core::types::{BlockBody, Header, Tx, Witness, decode_witnesses};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -205,7 +206,7 @@ const ANCHOR_DEPTH: u64 = 9;
 /// (0: 2→2, 1: 8→2).
 fn plain_weight(params: &kd_consensus::params::Params, i: usize) -> u64 {
     let inputs: u64 = if i == 0 { 2 } else { 8 };
-    let bytes = MIN_TX_BYTES + 32 * (inputs - 2);
+    let bytes = MIN_TX_BYTES + 36 * (inputs - 2);
     kd_consensus::weight::nominal_weight(params, bytes, params.witness_max[i])
 }
 
@@ -284,7 +285,7 @@ pub trait RpcEvents: Send + Sync {
     }
     /// A transaction was admitted to the mempool by `send_raw_transaction`
     /// (an own transaction: relayed through Dandelion++).
-    fn tx_submitted(&self, txid: [u8; 32]);
+    fn tx_submitted(&self, txid: [u8; ID_BYTES]);
     /// A block was accepted by `submit_block`.
     fn block_submitted(&self);
     /// An epoch proof for `epoch` became pending through `submit_epoch_proof`.
@@ -324,7 +325,7 @@ impl RpcEvents for NetEvents {
     fn own_txs_use_stem_pool(&self) -> bool {
         RpcEvents::own_txs_use_stem_pool(&self.0)
     }
-    fn tx_submitted(&self, txid: [u8; 32]) {
+    fn tx_submitted(&self, txid: [u8; ID_BYTES]) {
         RpcEvents::tx_submitted(&self.0, txid);
     }
     fn block_submitted(&self) {
@@ -457,7 +458,7 @@ impl<'de> serde::de::Visitor<'de> for NumberOrField {
 pub struct NoEvents;
 
 impl RpcEvents for NoEvents {
-    fn tx_submitted(&self, _: [u8; 32]) {}
+    fn tx_submitted(&self, _: [u8; ID_BYTES]) {}
     fn block_submitted(&self) {}
     fn epoch_proof_submitted(&self, _: u64) {}
 }
@@ -467,7 +468,7 @@ pub struct Ctx<C, V, P> {
     node: Shared<C, V, P>,
     events: Arc<dyn RpcEvents>,
     /// Recently built epoch manifests: `(epoch, block_id(last(E)), result)`, newest last.
-    manifests: Mutex<VecDeque<(u64, [u8; 32], Value)>>,
+    manifests: Mutex<VecDeque<(u64, [u8; ID_BYTES], Value)>>,
     /// Held while a manifest is built: one build at a time, so concurrent requests for an
     /// epoch walk the chain under the node lock once and find the result cached.
     manifest_build: Mutex<()>,
@@ -492,14 +493,14 @@ impl<C, V, P> std::fmt::Debug for Ctx<C, V, P> {
 }
 
 impl<C, V, P> Ctx<C, V, P> {
-    fn cached_manifest(&self, epoch: u64, last: &[u8; 32]) -> Option<Value> {
+    fn cached_manifest(&self, epoch: u64, last: &[u8; ID_BYTES]) -> Option<Value> {
         let c = self.manifests.lock().ok()?;
         c.iter()
             .find(|(e, id, _)| *e == epoch && id == last)
             .map(|x| x.2.clone())
     }
 
-    fn cache_manifest(&self, epoch: u64, last: [u8; 32], v: Value) {
+    fn cache_manifest(&self, epoch: u64, last: [u8; ID_BYTES], v: Value) {
         if let Ok(mut c) = self.manifests.lock() {
             c.retain(|(e, id, _)| !(*e == epoch && *id == last));
             c.push_back((epoch, last, v));
@@ -581,7 +582,7 @@ fn charge_read<C, V, P>(ctx: &Ctx<C, V, P>, ext: &jsonrpsee::types::Extensions, 
 /// True if the Dandelion++ stem pool holds `txid` or spends one of `nullifiers` (06 §6.3).
 fn touches_stem_pool<C: ConsensusCrypto, V: ProofVerifier, P: PowHasher>(
     n: &NodeCore<C, V, P>,
-    txid: &[u8; 32],
+    txid: &[u8; ID_BYTES],
     nullifiers: &[kd_core::types::Digest],
 ) -> bool {
     let sp = n.stem_pool();
@@ -596,8 +597,23 @@ fn unhex(s: &str) -> Result<Vec<u8>, ErrorObjectOwned> {
     hex::decode(s).map_err(|_| err(-32602, "invalid hex"))
 }
 
+fn hex_n<const N: usize>(s: &str) -> Result<[u8; N], ErrorObjectOwned> {
+    <[u8; N]>::try_from(unhex(s)?.as_slice())
+        .map_err(|_| err(-32602, format!("expected {N} bytes")))
+}
+
 fn id32(s: &str) -> Result<[u8; 32], ErrorObjectOwned> {
-    <[u8; 32]>::try_from(unhex(s)?.as_slice()).map_err(|_| err(-32602, "expected 32 bytes"))
+    hex_n::<32>(s)
+}
+
+/// A 48-byte chain id (block id, txid; D340).
+fn id48(s: &str) -> Result<[u8; ID_BYTES], ErrorObjectOwned> {
+    hex_n::<ID_BYTES>(s)
+}
+
+/// A 52-byte payment destination (a wide digest, D338, D369).
+fn pd_wide(s: &str) -> Result<[u8; WIDE_BYTES], ErrorObjectOwned> {
+    hex_n::<WIDE_BYTES>(s)
 }
 
 /// Accept parameters either as a named object or as a one-element positional array.
@@ -662,7 +678,7 @@ fn template_options(p: &TemplateParams) -> Result<crate::node::TemplateOptions, 
             }
             let mut entries = Vec::with_capacity(s.entries.len());
             for e in &s.entries {
-                let pd = id32(&e.pd)?;
+                let pd = pd_wide(&e.pd)?;
                 if !kd_core::wire::is_canonical(&pd) {
                     return Err(err(-32602, "miner_split: non-canonical pd"));
                 }
@@ -743,7 +759,7 @@ where
             format!("at most {VALIDATE_MAX_TXS} transactions"),
         ));
     }
-    let txids: Vec<[u8; 32]> = p.txids.iter().map(|t| id32(t)).collect::<Result<_, _>>()?;
+    let txids: Vec<[u8; ID_BYTES]> = p.txids.iter().map(|t| id48(t)).collect::<Result<_, _>>()?;
     let mut supplied = Vec::with_capacity(p.txs.len());
     for t in &p.txs {
         let tx = Tx::decode(&unhex(&t.tx)?).map_err(|e| err(-32602, e.to_string()))?;
@@ -1074,8 +1090,8 @@ where
             let p: TemplateParams = obj(p)?;
             let opts = template_options(&p)?;
             let pd = match (&p.miner_pd, &opts.split) {
-                (Some(s), _) => id32(s)?,
-                (None, Some(_)) => [0; 32],
+                (Some(s), _) => pd_wide(s)?,
+                (None, Some(_)) => [0; WIDE_BYTES],
                 (None, None) => return Err(err(-32602, "miner_pd or miner_split required")),
             };
             let extra = p
@@ -1110,7 +1126,7 @@ where
                 "body": hex::encode(b.encode()),
                 "witnesses": hex::encode(kd_core::types::encode_witnesses(&w)),
                 "target": format!("{:#066x}", n.next_target()),
-                "seed": hex::encode(n.next_seed_id()),
+                "seed": hex::encode(kd_pow::rx_key(&n.next_seed_id())),
             }))
         },
     )?;
@@ -1241,7 +1257,7 @@ where
                 // replay yet (05 §5.10, D73); wallets check the body roots and σ themselves (07
                 // §7.1).
                 let verified = n.is_verified(&id);
-                // σ_h (160 B, 05 §5.3): wallets check it against the header's state_root.
+                // σ_h (188 B, 05 §5.3): wallets check it against the header's state_root.
                 let state = r.sigma(h).map_err(unavailable)?;
                 raw.push((h, id, header, body, verified, state));
             }
@@ -1262,7 +1278,7 @@ where
         "get_witnesses",
         |p, ctx, _| -> Result<Value, ErrorObjectOwned> {
             let p: IdParams = obj(p)?;
-            let id = id32(&p.id)?;
+            let id = id48(&p.id)?;
             let n = ctx.lock()?;
             let r = n.store().read().map_err(|e| err(-32603, e.to_string()))?;
             match r.witnesses(&id).map_err(|e| err(-32603, e.to_string()))? {
@@ -1406,10 +1422,10 @@ where
             let vk = kd_consensus::params::VK_C;
             let statement = match (&p.y, commitment, n_leaves) {
                 (Some(y), Some(_), Some(n_leaves)) => {
-                    let y: [u8; 48] = hex::decode(y)
+                    let y: [u8; 52] = hex::decode(y)
                         .ok()
                         .and_then(|b| b.try_into().ok())
-                        .ok_or_else(|| err(-32602, "y: expected 48 bytes of hex"))?;
+                        .ok_or_else(|| err(-32602, "y: expected 52 bytes of hex"))?;
                     s.econ()
                         .chain_statement(p.epoch, y, n_leaves)
                         .map(|st| hex::encode(st.encode()))
@@ -1499,7 +1515,7 @@ where
 
     m.register_blocking_method("get_block_statements", |p, ctx, _| -> Result<Value, ErrorObjectOwned> {
         let p: IdParams = obj(p)?;
-        let id = id32(&p.id)?;
+        let id = id48(&p.id)?;
         let n = ctx.lock()?;
         let st = n.block_statements(&id).map_err(|e| err(-32603, e.to_string()))?;
         Ok(json!({"statements": hex::encode(kd_core::statement::TxStatement::encode_list(&st))}))

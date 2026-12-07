@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use kd_epoch::config::F;
 use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext};
 use kd_epoch::native::synth::{
-    EpochBuilder, SynthBlock, digest, genesis_start, synthetic_start, testkit_tx,
+    EpochBuilder, SynthBlock, genesis_start, synthetic_start, testkit_tx, wide,
 };
 use kd_epoch::native::{EpochData, LeafJob, replay};
 use kd_epoch::statement::{PAYEE_DEPTH, ZERO, root_level, y_task};
@@ -29,14 +29,14 @@ fn genesis_epoch() -> EpochData {
                 .payee_group(12, 3, 100)
                 .payee_group(13, 60, 6000);
             b.coinbase
-                .extend((0..3).map(|k| (digest(500 + k), 1_000_000 + k)));
+                .extend((0..3).map(|k| (wide(500 + k), 1_000_000 + k)));
             b
         }
         2 => SynthBlock::default(),
         5 => {
             let mut b = SynthBlock::miner(h, MINER);
-            b.coinbase.push((digest(45), 1_000_000));
-            b.coinbase.push((digest(46), u64::MAX / 2));
+            b.coinbase.push((wide(45), 1_000_000));
+            b.coinbase.push((wide(46), u64::MAX / 2));
             b
         }
         6 => SynthBlock::default().payee_group(16, 2, 9),
@@ -44,7 +44,7 @@ fn genesis_epoch() -> EpochData {
             .payee_group(17, 3, 0)
             .payee_group(18, 1, 0),
         9 => SynthBlock {
-            coinbase: (0..130).map(|k| (digest(900 + k), 1_000_000 + k)).collect(),
+            coinbase: (0..130).map(|k| (wide(900 + k), 1_000_000 + k)).collect(),
             ..SynthBlock::default()
         },
         10 => SynthBlock {
@@ -114,11 +114,11 @@ fn check_epoch(
     })
     .expect("replay");
     let d = root_level(r.n);
-    let payee: [F; 8] = core::array::from_fn(|i| F::from_usize(31 + i));
+    let payee: [F; kd_epoch::statement::PD] = core::array::from_fn(|i| F::from_usize(31 + i));
     let pd = if d <= PAYEE_DEPTH + 1 {
         payee
     } else {
-        [F::ZERO; 8]
+        [F::ZERO; kd_epoch::statement::PD]
     };
     eprintln!(
         "{name}: {} leaves, d = {d}, templates {:?}",

@@ -31,7 +31,7 @@ The model is adapted to four constraints that Monero does not have:
    services. The only clearnet presence is read-only git mirrors created over Tor.
 3. **There is no protocol funding.** No premine, no founders' reward, no dev fund (D7, spec 05
    §5.11). The only protocol payments are the block reward to miners and the epoch-proof share
-   to whoever proves epochs (`AGG_EMISSION_SHARE` 1%, `AGG_FEE_SHARE` 25%, D18); neither goes to
+   to whoever proves epochs (`AGG_EMISSION_SHARE` 3%, `AGG_FEE_SHARE` 50%, D18, D367); neither goes to
    developers. Development is funded by donations in XKD after mainnet, and is unpaid before it
    (§7).
 4. **No founder remains as a fallback.** Every critical function has several independent holders

@@ -27,7 +27,7 @@ pub enum WalletError {
     #[error("delivery of transaction {} is unconfirmed: {cause}", hex::encode(.txid))]
     SendUnconfirmed {
         /// The id computed locally from the transaction bytes.
-        txid: [u8; 32],
+        txid: kd_core::ids::Id,
         /// Why the acknowledgement could not be established.
         #[source]
         cause: Box<WalletError>,
@@ -36,7 +36,7 @@ pub enum WalletError {
     #[error("node accepted transaction {} but recording it locally failed: {cause}", hex::encode(.txid))]
     SendRecordingFailed {
         /// Exact transaction id acknowledged by the node.
-        txid: [u8; 32],
+        txid: kd_core::ids::Id,
         /// The local recording failure, not a node rejection.
         #[source]
         cause: Box<WalletError>,
@@ -77,7 +77,7 @@ pub enum WalletError {
     #[error("counter gap limit reached on the {0} channel: wait for confirmations")]
     GapLimit(&'static str),
     /// The channel counter bound `MAX_CHANNEL_COUNTER = 2^20` (07 §7.3, D190): the deposit
-    /// address (pay another one) or an authorized account's self channel has no counter left.
+    /// address has no counter left (pay another one).
     #[error("no counter below 2^20 is left on the {0} channel (07 §7.3)")]
     CounterLimit(&'static str),
     /// Proving failed.
@@ -126,23 +126,8 @@ pub enum WalletError {
     /// The operation was cancelled by the caller (e.g. a front end stopping a sync).
     #[error("cancelled")]
     Cancelled,
-    /// The signer of an authorized account refused or failed (07 §7.13–7.14), or its
-    /// signature does not verify.
-    #[error("signer: {0}")]
-    Signer(#[from] crate::signer::SignerError),
-    /// This recovery scan did not reach its captured verified chain tip.
-    #[error("signer recovery needs a complete verified scan: finish syncing before signing")]
-    SignerRestoreIncomplete,
-    /// A payment batch requires more signatures than the authorized account can make.
-    #[error("not enough signing leaves: this payment needs {needed}, only {remaining} remain")]
-    SigningCapacity {
-        /// Number of transaction signatures in the plan.
-        needed: usize,
-        /// Leaves available at the scanned state, including a pending restore floor.
-        remaining: u64,
-    },
     /// A transaction differs from the breakdown the user confirmed (07 §7.14): the chain, the
-    /// fee rule or the spendable notes changed since the preview. Nothing was signed for it.
+    /// fee rule or the spendable notes changed since the preview. Nothing was built for it.
     #[error(
         "the transaction differs from the confirmed summary (the chain, the fee or the spendable \
          notes changed): nothing was sent, review the new summary"
@@ -152,7 +137,7 @@ pub enum WalletError {
 
 impl WalletError {
     /// A matching node acknowledgement retained in a local recording error.
-    pub fn accepted_txid(&self) -> Option<[u8; 32]> {
+    pub fn accepted_txid(&self) -> Option<kd_core::ids::Id> {
         match self {
             Self::SendRecordingFailed { txid, .. } => Some(*txid),
             _ => None,

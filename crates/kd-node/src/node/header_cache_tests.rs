@@ -49,7 +49,7 @@ fn open(store: Store) -> Core {
 fn mine(node: &mut Core, payee: u8) -> (Header, BlockBody, Vec<Witness>) {
     let timestamp = node.state().tip().timestamp + 120;
     let block = node
-        .block_template([payee; 32], timestamp, vec![payee])
+        .block_template([payee; 52], timestamp, vec![payee])
         .expect("template");
     node.submit_block(block.0.clone(), block.1.clone(), block.2.clone())
         .expect("block");
@@ -64,7 +64,7 @@ fn extend(node: &mut Core, height: u64) {
 
 #[test]
 fn trial_restoration_stops_at_each_failed_step() {
-    let (a, b, c, d) = ([1; 32], [2; 32], [3; 32], [4; 32]);
+    let (a, b, c, d) = ([1; 48], [2; 48], [3; 48], [4; 48]);
     let expected = [
         RestoreStep::Disconnect(b),
         RestoreStep::Disconnect(a),
@@ -151,7 +151,7 @@ fn retained_candidate_can_retry_after_the_local_checker_recovers() {
     node.set_clock(|| 4_000_000_000);
     let timestamp = node.state().tip().timestamp + 120;
     let (header, body, witnesses) = node
-        .block_template([7; 32], timestamp, vec![7])
+        .block_template([7; 52], timestamp, vec![7])
         .expect("candidate");
     let id = ids::block_id(&header);
     node.pow.0.store(0, Ordering::SeqCst);
@@ -204,7 +204,7 @@ fn staged_snapshot_must_still_improve_checked_live_work() {
 
     let timestamp = node.state().tip().timestamp + 120;
     let header = node
-        .block_template([7; 32], timestamp, vec![7])
+        .block_template([7; 52], timestamp, vec![7])
         .expect("next header")
         .0;
     let (_, jobs) = node
@@ -293,7 +293,7 @@ fn checkpoint_attach_defers_only_mismatch_and_never_below_checkpoint() {
     }
     let attach = mine(&mut branch, 2).0;
     let next = mine(&mut branch, 2).0;
-    node.set_checkpoints(Checkpoints::new([(3, [0x55; 32])], U256::ZERO))
+    node.set_checkpoints(Checkpoints::new([(3, [0x55; 48])], U256::ZERO))
         .expect("future checkpoint");
     let econ = branch
         .econ_at(&ids::block_id(&attach), false)
@@ -386,7 +386,7 @@ fn decoded_main_suffix_is_bounded_and_cold_headers_survive_restart() {
         "full fork facts intentionally remain"
     );
     let served = node
-        .headers_after(&[old], &[0; 32], 3)
+        .headers_after(&[old], &[0; 48], 3)
         .expect("historical serving");
     assert_eq!(served.len(), 3);
     assert_eq!(served[0].height, 2);
@@ -429,7 +429,7 @@ fn missing_corrupt_and_wrong_id_cold_rows_are_local_errors_not_absence() {
     batch.delete_block(1, &id).expect("missing row");
     batch.commit().expect("commit");
     assert!(matches!(node.header(&id), Err(NodeError::Corrupt)));
-    assert!(node.header(&[0xee; 32]).expect("true absence").is_none());
+    assert!(node.header(&[0xee; 48]).expect("true absence").is_none());
     // The encoded ID can be correct while local graph/index height metadata is wrong.
     let mut wrong_height = Header::decode(&original).expect("original");
     wrong_height.height = 2;
@@ -524,7 +524,7 @@ fn old_history_correction_promotes_cold_main_headers_before_they_become_side() {
     let id = node.main_id_at(1).expect("read").expect("main");
     let header = node.header(&id).expect("read").expect("cold");
     assert!(!node.headers.contains_key(&id));
-    node.set_checkpoints(Checkpoints::new([(1, [0x55; 32])], U256::ZERO))
+    node.set_checkpoints(Checkpoints::new([(1, [0x55; 48])], U256::ZERO))
         .expect("corrective rollback");
     assert_eq!(node.state().tip().height, 0);
     assert!(!node.is_main(&id).expect("membership"));
@@ -663,7 +663,7 @@ fn old_canonical_template_context_is_bounded_and_matches_the_recent_check() {
     let mut proof = kd_core::types::EpochProof {
         epoch: 0,
         n_leaves: leaves,
-        payees: vec![[3; 32]; kd_consensus::payee::payee_count(leaves)],
+        payees: vec![[3; 52]; kd_consensus::payee::payee_count(leaves)],
         proof: kd_core::types::Proof {
             system_id: kd_consensus::state::EPOCH_SYSTEM_ID,
             bytes: Vec::new(),
@@ -677,7 +677,7 @@ fn old_canonical_template_context_is_bounded_and_matches_the_recent_check() {
     node.submit_epoch_proof(proof).expect("pending claim proof");
     let timestamp = node.state().tip().timestamp + 120;
     let header = node
-        .block_template([9; 32], timestamp, vec![1])
+        .block_template([9; 52], timestamp, vec![1])
         .expect("candidate")
         .0;
     let expected = node.check_template_header(&header).expect("recent context");
@@ -897,7 +897,7 @@ fn forced_cold_snapshot_sync_and_state_only_restart_keep_historical_headers() {
     let mut proof = EpochProof {
         epoch: 0,
         n_leaves: leaves,
-        payees: vec![[3; 32]; payee_count(leaves)],
+        payees: vec![[3; 52]; payee_count(leaves)],
         proof: Proof {
             system_id: EPOCH_SYSTEM_ID,
             bytes: Vec::new(),
@@ -917,7 +917,7 @@ fn forced_cold_snapshot_sync_and_state_only_restart_keep_historical_headers() {
     assert!(!source.headers.contains_key(&boundary_id));
     let genesis = source.tree.genesis();
     let chain = source
-        .headers_after(&[genesis], &[0; 32], 2000)
+        .headers_after(&[genesis], &[0; 48], 2000)
         .expect("cold serving");
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("state-only.redb");
@@ -1052,7 +1052,7 @@ fn ordinary_nonzero_root_header_sync_accepts_absolute_header_heights() {
     assert_eq!(sync.root_height(), root_height);
     assert_eq!(sync.best(), (root, root_height, root_work));
     let headers = source
-        .headers_after(&[root], &[0; 32], 2000)
+        .headers_after(&[root], &[0; 48], 2000)
         .expect("headers");
     let (known, jobs) = receiver.sync_header_jobs(&headers).expect("header checks");
     assert_eq!(known, 0);

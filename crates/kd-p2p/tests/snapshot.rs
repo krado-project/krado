@@ -46,21 +46,21 @@ fn elems<const N: usize>(seed: u32) -> [u8; N] {
     out
 }
 
-fn wide(seed: u32) -> [u8; 40] {
+fn wide(seed: u32) -> [u8; 52] {
     elems(seed)
 }
 
-fn digest(seed: u32) -> [u8; 32] {
+fn digest(seed: u32) -> [u8; 36] {
     elems(seed)
 }
 
-fn h2(a: &[u8; 40], b: &[u8; 40]) -> [u8; 40] {
+fn h2(a: &[u8; 52], b: &[u8; 52]) -> [u8; 52] {
     kd_core::crypto::h2(a, b).unwrap()
 }
 
 /// `E_k`, computed here independently of the crate.
-fn e(k: usize) -> [u8; 40] {
-    let mut x = [0u8; 40];
+fn e(k: usize) -> [u8; 52] {
+    let mut x = [0u8; 52];
     for _ in 0..k {
         x = h2(&x, &x);
     }
@@ -68,7 +68,7 @@ fn e(k: usize) -> [u8; 40] {
 }
 
 /// Root of a left-packed subtree of height `height` whose items are at level `base`.
-fn naive_root(items: &[[u8; 40]], height: usize, base: usize) -> [u8; 40] {
+fn naive_root(items: &[[u8; 52]], height: usize, base: usize) -> [u8; 52] {
     if items.is_empty() {
         return e(base + height);
     }
@@ -83,34 +83,34 @@ fn naive_root(items: &[[u8; 40]], height: usize, base: usize) -> [u8; 40] {
     )
 }
 
-/// `nf_leaf(v, u) = H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])` over byte digests.
-fn leaf_hash(l: &NfLeaf) -> [u8; 40] {
-    let mut a = [0u8; 40];
-    let mut b = [0u8; 40];
-    a[..32].copy_from_slice(&l.value);
-    a[32..36].copy_from_slice(&20u32.to_le_bytes());
-    b[..32].copy_from_slice(&l.next);
-    h2(&a, &b)
+/// `nf_leaf(v, u) = f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` over byte digests (05 §5.3, D371), written
+/// out with the compression `f`.
+fn leaf_hash(l: &NfLeaf) -> [u8; 52] {
+    let mut x = [Fe::ZERO; 24];
+    x[..9].copy_from_slice(&fes::<9>(&l.value));
+    x[9] = Fe::new(20).unwrap();
+    x[10..19].copy_from_slice(&fes::<9>(&l.next));
+    poseidon::wide_to_bytes(&poseidon::compress(&x))
 }
 
-/// The digest order: element 7 most significant.
-fn key(d: &[u8; 32]) -> Vec<u32> {
-    (0..8)
+/// The digest order: element 8 most significant.
+fn key(d: &[u8; 36]) -> Vec<u32> {
+    (0..9)
         .rev()
         .map(|i| u32::from_le_bytes(d[4 * i..4 * i + 4].try_into().unwrap()))
         .collect()
 }
 
 /// An indexed Merkle tree built by the insertion rule of 05 §5.3.
-fn imt(nullifiers: &[[u8; 32]]) -> Vec<NfLeaf> {
+fn imt(nullifiers: &[[u8; 36]]) -> Vec<NfLeaf> {
     let mut leaves = vec![NfLeaf {
-        value: [0; 32],
-        next: [0; 32],
+        value: [0; 36],
+        next: [0; 36],
     }];
     for v in nullifiers {
         let i = leaves
             .iter()
-            .position(|l| key(&l.value) < key(v) && (l.next == [0; 32] || key(v) < key(&l.next)))
+            .position(|l| key(&l.value) < key(v) && (l.next == [0; 36] || key(v) < key(&l.next)))
             .unwrap();
         let lu = leaves[i].next;
         leaves[i].next = *v;
@@ -126,7 +126,7 @@ fn limbs(v: u64) -> [Fe; 4] {
     kd_crypto::encoding::u64_to_limbs(v).map(|x| Fe::new(x).unwrap())
 }
 
-fn s12(ds: u32, x: &[Fe]) -> [u8; 48] {
+fn s12(ds: u32, x: &[Fe]) -> [u8; 52] {
     poseidon::proof_digest_to_bytes(&poseidon::sponge_proof(ds, x).unwrap())
 }
 
@@ -162,11 +162,11 @@ fn get_requests_bounds() {
         Message::decode(&cat(&[&[0x54], &varint(u64::MAX), &[0]])),
         Err(DecodeError::TooLarge { .. })
     ));
-    let gsf = |n: u64| cat(&[&[0x56], &[7; 32], &varint(n)]);
+    let gsf = |n: u64| cat(&[&[0x56], &[7; 48], &varint(n)]);
     assert_eq!(
         Message::decode(&gsf(2000)),
         Ok(Message::GetStateFields {
-            block_id: [7; 32],
+            block_id: [7; 48],
             n: 2000
         })
     );
@@ -194,7 +194,7 @@ fn snapshot_chunk_bounds() {
         }))
     );
     // Non-canonical value / next.
-    for at in [0, 28, 32, 60] {
+    for at in [0, 32, 36, 68] {
         let mut l = leaf.clone();
         l[at..at + 4].copy_from_slice(&P.to_le_bytes());
         assert_eq!(body_err(&chunk(0, 1, &l)), WireError::NonCanonical, "{at}");
@@ -207,9 +207,9 @@ fn snapshot_chunk_bounds() {
 
 fn zero_state() -> SnapshotState {
     SnapshotState {
-        sigma: Sigma::from_bytes([0; 160]).unwrap(),
+        sigma: Sigma::from_bytes([0; 188]).unwrap(),
         frontier: vec![],
-        stale: [[0; 48]; QUEUE_STALE],
+        stale: [[0; 52]; QUEUE_STALE],
         queue: std::array::from_fn(|_| vec![]),
     }
 }
@@ -219,7 +219,7 @@ fn manifest(start: u64, n_chunks: u64, state: &[u8], roots: Option<(u64, &[u8])>
     let mut b = cat(&[
         &[0x51],
         &varint(5),
-        &[0xAA; 32],
+        &[0xAA; 48],
         &varint(start),
         &varint(n_chunks),
     ]);
@@ -233,12 +233,12 @@ fn manifest(start: u64, n_chunks: u64, state: &[u8], roots: Option<(u64, &[u8])>
 
 /// Encoded state part with the given frontier count and first queue-list count.
 fn state_bytes(n_f: u8, list0: u64) -> Vec<u8> {
-    let mut b = vec![0u8; 160];
+    let mut b = vec![0u8; 188];
     b.push(n_f);
-    b.extend(std::iter::repeat_n(0u8, 40 * usize::from(n_f)));
-    b.extend(std::iter::repeat_n(0u8, 4 * 48));
+    b.extend(std::iter::repeat_n(0u8, 52 * usize::from(n_f)));
+    b.extend(std::iter::repeat_n(0u8, 4 * 52));
     b.extend_from_slice(&varint(list0));
-    b.extend(std::iter::repeat_n(0u8, 40 * list0 as usize));
+    b.extend(std::iter::repeat_n(0u8, 52 * list0 as usize));
     b.extend(std::iter::repeat_n(0u8, 59));
     b
 }
@@ -247,7 +247,7 @@ fn state_bytes(n_f: u8, list0: u64) -> Vec<u8> {
 fn snapshot_manifest_bounds() {
     let st = state_bytes(0, 0);
     // Unavailable reply: n_chunks = 0, block_id = 0, nothing else; it echoes epoch and start.
-    let un = cat(&[&[0x51], &varint(5), &[0; 32], &varint(17), &[0]]);
+    let un = cat(&[&[0x51], &varint(5), &[0; 48], &varint(17), &[0]]);
     assert_eq!(
         Message::decode(&un),
         Ok(Message::SnapshotManifest(Box::new(
@@ -255,7 +255,7 @@ fn snapshot_manifest_bounds() {
         )))
     );
     assert!(matches!(
-        body_err(&cat(&[&[0x51], &varint(5), &[1; 32], &[0], &[0]])),
+        body_err(&cat(&[&[0x51], &varint(5), &[1; 48], &[0], &[0]])),
         WireError::Invalid(_)
     ));
     assert_eq!(body_err(&cat(&[&un, &[0]])), WireError::Trailing(1));
@@ -313,12 +313,12 @@ fn snapshot_manifest_bounds() {
         WireError::NonCanonical
     );
     let mut s = state_bytes(1, 1);
-    s[40..44].copy_from_slice(&0x1_0000u32.to_le_bytes()); // note_count limb 0
+    s[52..56].copy_from_slice(&0x1_0000u32.to_le_bytes()); // note_count limb 0
     assert!(matches!(
         body_err(&manifest(0, 1, &s, Some((0, &[])))),
         WireError::Invalid(_)
     ));
-    for at in [161, 201, 201 + 4 * 48 + 1] {
+    for at in [189, 241, 241 + 4 * 52 + 1] {
         let mut s = state_bytes(1, 1);
         s[at..at + 4].copy_from_slice(&bad);
         assert_eq!(
@@ -328,20 +328,20 @@ fn snapshot_manifest_bounds() {
         );
     }
     let mut r = roots2.clone();
-    r[76..80].copy_from_slice(&bad);
+    r[84..88].copy_from_slice(&bad);
     assert_eq!(
         body_err(&manifest(1, 3, &[], Some((2, &r)))),
         WireError::NonCanonical
     );
 }
 
-/// `epoch ‖ n_leaves ‖ n_pd digests ‖ system_id 2 ‖ len ‖ len bytes` (05 §5.10); not
+/// `epoch ‖ n_leaves ‖ n_pd wide digests ‖ system_id 2 ‖ len ‖ len bytes` (05 §5.10); not
 /// necessarily well formed.
 fn enc_ep(epoch: u64, n_leaves: u64, n_pd: usize, len: usize) -> Vec<u8> {
     let mut b = varint(epoch);
     b.extend(varint(n_leaves));
     for i in 0..n_pd {
-        b.extend_from_slice(&digest(u32::try_from(i).unwrap() % 5));
+        b.extend_from_slice(&wide(u32::try_from(i).unwrap() % 5));
     }
     b.push(2);
     b.extend(varint(len as u64));
@@ -412,9 +412,9 @@ fn chain_proof_bounds() {
     let mut nc = enc_ep(9, 3, 6, 0);
     nc[2..6].copy_from_slice(&P.to_le_bytes());
     assert_eq!(body_err(&chain_proof(9, &nc)), WireError::NonCanonical);
-    // Proof bytes ≤ MAX_EPOCH_PROOF_BYTES = 2 000 000 (D126).
-    assert!(Message::decode(&chain_proof(9, &enc_ep(9, 1, 2, 2_000_000))).is_ok());
-    assert!(too_large(&chain_proof(9, &enc_ep(9, 1, 2, 2_000_001))));
+    // Proof bytes ≤ MAX_EPOCH_PROOF_BYTES = 3 955 917 (D126, D363, D395).
+    assert!(Message::decode(&chain_proof(9, &enc_ep(9, 1, 2, 3_955_917))).is_ok());
+    assert!(too_large(&chain_proof(9, &enc_ep(9, 1, 2, 3_955_918))));
     // Overlong epoch varint inside the proof.
     let mut o = vec![0x89, 0x00];
     o.extend_from_slice(&ok[1..]);
@@ -423,28 +423,28 @@ fn chain_proof_bounds() {
 
 #[test]
 fn state_fields_bounds() {
-    let sf = |n: u64, body: &[u8]| cat(&[&[0x57], &[1; 32], &varint(n), body]);
-    let s = Sigma::new(&wide(1), 12, &wide(2), 34, &elems::<48>(3)).unwrap();
+    let sf = |n: u64, body: &[u8]| cat(&[&[0x57], &[1; 48], &varint(n), body]);
+    let s = Sigma::new(&wide(1), 12, &wide(2), 34, &elems::<52>(3)).unwrap();
     let m = Message::decode(&sf(1, s.as_bytes())).unwrap();
     assert_eq!(
         m,
         Message::StateFields {
-            block_id: [1; 32],
+            block_id: [1; 48],
             sigmas: vec![s]
         }
     );
     assert!(too_large(&sf(2001, &[])));
     assert_eq!(body_err(&sf(2000, s.as_bytes())), WireError::Eof);
-    assert_eq!(body_err(&sf(1, &s.as_bytes()[..159])), WireError::Eof);
+    assert_eq!(body_err(&sf(1, &s.as_bytes()[..187])), WireError::Eof);
     // Every element canonical, every limb < 2^16.
     for (at, v, want_nc) in [
         (0, P, true),
-        (156, P, true),
-        (40, 1 << 16, false),
+        (184, P, true),
         (52, 1 << 16, false),
-        (96, 0xFFFF_FFFF, true),
-        (108, 1 << 16, false),
-        (112, P, true),
+        (64, 1 << 16, false),
+        (120, 0xFFFF_FFFF, true),
+        (132, 1 << 16, false),
+        (136, P, true),
     ] {
         let mut b = *s.as_bytes();
         b[at..at + 4].copy_from_slice(&u32::to_le_bytes(v));
@@ -464,29 +464,29 @@ fn sigma_accessors_and_state_root() {
         0x0123_4567_89AB_CDEF,
         &wide(2),
         (1 << 40) - 1,
-        &elems::<48>(3),
+        &elems::<52>(3),
     )
     .unwrap();
-    assert_eq!(s.as_bytes().len(), 160);
+    assert_eq!(s.as_bytes().len(), 188);
     assert_eq!(s.note_root(), wide(1));
     assert_eq!(s.note_count(), 0x0123_4567_89AB_CDEF);
     assert_eq!(s.nf_root(), wide(2));
     assert_eq!(s.nf_count(), (1 << 40) - 1);
-    assert_eq!(s.cbq_root(), elems::<48>(3));
+    assert_eq!(s.cbq_root(), elems::<52>(3));
     // Limb layout: 16-bit limbs, least significant first.
-    assert_eq!(&s.as_bytes()[40..44], &0xCDEFu32.to_le_bytes());
-    assert_eq!(&s.as_bytes()[52..56], &0x0123u32.to_le_bytes());
-    assert_eq!(&s.as_bytes()[112..160], &elems::<48>(3));
-    // R_h = S12(DS_STATE, limbs16_u64(h) ‖ σ_h) over 4 + 40 elements.
+    assert_eq!(&s.as_bytes()[52..56], &0xCDEFu32.to_le_bytes());
+    assert_eq!(&s.as_bytes()[64..68], &0x0123u32.to_le_bytes());
+    assert_eq!(&s.as_bytes()[136..188], &elems::<52>(3));
+    // R_h = S12(DS_STATE, limbs16_u64(h) ‖ σ_h) over 4 + 47 elements.
     let mut x = limbs(719).to_vec();
-    x.extend_from_slice(&fes::<40>(s.as_bytes()));
-    assert_eq!(x.len(), 44);
+    x.extend_from_slice(&fes::<47>(s.as_bytes()));
+    assert_eq!(x.len(), 51);
     assert_eq!(s.state_root(719), s12(19, &x));
     assert_ne!(s.state_root(719), s.state_root(720));
     let mut bad = wide(1);
     bad[0..4].copy_from_slice(&P.to_le_bytes());
-    assert!(Sigma::new(&bad, 0, &wide(2), 0, &elems::<48>(3)).is_err());
-    assert!(Sigma::new(&wide(1), 0, &bad, 0, &elems::<48>(3)).is_err());
+    assert!(Sigma::new(&bad, 0, &wide(2), 0, &elems::<52>(3)).is_err());
+    assert!(Sigma::new(&wide(1), 0, &bad, 0, &elems::<52>(3)).is_err());
 }
 
 #[test]
@@ -516,7 +516,7 @@ fn snapshot_request_types_are_rate_limited_data_requests() {
 // Snapshot checks
 // ---------------------------------------------------------------------------
 
-fn nullifiers(n: u32) -> Vec<[u8; 32]> {
+fn nullifiers(n: u32) -> Vec<[u8; 36]> {
     (1..=n).map(|i| digest(1000 + i)).collect()
 }
 
@@ -525,7 +525,7 @@ fn chunk_root_matches_naive_tree() {
     let leaves = imt(&nullifiers(10));
     assert_eq!(leaves.len(), 11);
     check_sorted_leaves(&leaves).unwrap();
-    let hashes: Vec<[u8; 40]> = leaves.iter().map(leaf_hash).collect();
+    let hashes: Vec<[u8; 52]> = leaves.iter().map(leaf_hash).collect();
     for (l, h) in leaves.iter().zip(&hashes) {
         assert_eq!(&l.hash().unwrap(), h);
     }
@@ -557,7 +557,7 @@ fn multi_chunk_tree() {
         .collect();
     let (c0, c1) = leaves.split_at(CHUNK_LEAVES);
     let roots = [chunk_root(c0).unwrap(), chunk_root(c1).unwrap()];
-    let hashes: Vec<[u8; 40]> = leaves.iter().map(leaf_hash).collect();
+    let hashes: Vec<[u8; 52]> = leaves.iter().map(leaf_hash).collect();
     let mut acc = ChunkRootAccumulator::new();
     acc.push(&roots[0]).unwrap();
     acc.push(&roots[1]).unwrap();
@@ -580,7 +580,7 @@ fn multi_chunk_tree() {
 #[test]
 fn chunk_root_accumulator_matches_naive_top_tree() {
     for m in 0..=9u32 {
-        let roots: Vec<[u8; 40]> = (0..m).map(wide).collect();
+        let roots: Vec<[u8; 52]> = (0..m).map(wide).collect();
         assert_eq!(
             nf_root_from_chunk_roots(&roots).unwrap(),
             naive_root(&roots, 24, 16),
@@ -588,7 +588,7 @@ fn chunk_root_accumulator_matches_naive_top_tree() {
         );
     }
     let mut bad = wide(1);
-    bad[36..40].copy_from_slice(&P.to_le_bytes());
+    bad[40..44].copy_from_slice(&P.to_le_bytes());
     assert_eq!(
         nf_root_from_chunk_roots(&[bad]),
         Err(SnapshotError::NonCanonical)
@@ -641,14 +641,14 @@ fn sorted_list_check() {
     dup.push(dup[5]);
     assert!(check_sorted_leaves(&dup).is_err());
     let mut tail = leaves.clone();
-    let last = tail.iter().position(|l| l.next == [0; 32]).unwrap();
+    let last = tail.iter().position(|l| l.next == [0; 36]).unwrap();
     tail[last].next = digest(1);
     assert!(check_sorted_leaves(&tail).is_err());
     assert!(check_sorted_leaves(&[]).is_err());
 }
 
 /// The frontier of a note tree with the given leaves (06 §6.9), from naive subtree roots.
-fn frontier_of(cms: &[[u8; 40]]) -> Vec<[u8; 40]> {
+fn frontier_of(cms: &[[u8; 52]]) -> Vec<[u8; 52]> {
     let n = cms.len();
     (0..32)
         .filter(|k| (n >> k) & 1 == 1)
@@ -662,7 +662,7 @@ fn frontier_of(cms: &[[u8; 40]]) -> Vec<[u8; 40]> {
 #[test]
 fn frontier_matches_naive_note_tree() {
     for n in [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 31, 33] {
-        let cms: Vec<[u8; 40]> = (0..n as u32).map(|i| wide(500 + i)).collect();
+        let cms: Vec<[u8; 52]> = (0..n as u32).map(|i| wide(500 + i)).collect();
         let f = frontier_of(&cms);
         assert_eq!(f.len(), n.count_ones() as usize);
         assert_eq!(
@@ -671,7 +671,7 @@ fn frontier_matches_naive_note_tree() {
             "{n}"
         );
     }
-    let cms: Vec<[u8; 40]> = (0..5).map(wide).collect();
+    let cms: Vec<[u8; 52]> = (0..5).map(wide).collect();
     let f = frontier_of(&cms);
     assert_eq!(
         frontier_root(5, &f[..1]),
@@ -688,7 +688,7 @@ fn frontier_matches_naive_note_tree() {
     assert_eq!(frontier_root(0, &[]).unwrap(), e(32));
 }
 
-fn queue_lists(b: u64) -> [Vec<[u8; 40]>; QUEUE_LISTS] {
+fn queue_lists(b: u64) -> [Vec<[u8; 52]>; QUEUE_LISTS] {
     std::array::from_fn(|i| {
         (0..(i + b as usize) % 3)
             .map(|k| wide((i * 7 + k) as u32))
@@ -697,8 +697,8 @@ fn queue_lists(b: u64) -> [Vec<[u8; 40]>; QUEUE_LISTS] {
 }
 
 /// `cbq_root` computed here from 05 §5.3.
-fn naive_queue_root(b: u64, stale: &[[u8; 48]; 4], lists: &[Vec<[u8; 40]>; 60]) -> [u8; 48] {
-    let mut slots = vec![[0u8; 48]; 64];
+fn naive_queue_root(b: u64, stale: &[[u8; 52]; 4], lists: &[Vec<[u8; 52]>; 60]) -> [u8; 52] {
+    let mut slots = vec![[0u8; 52]; 64];
     for (i, q) in stale.iter().enumerate() {
         slots[((b - 63 + i as u64) % 64) as usize] = *q;
     }
@@ -708,8 +708,8 @@ fn naive_queue_root(b: u64, stale: &[[u8; 48]; 4], lists: &[Vec<[u8; 40]>; 60]) 
         x.push(Fe::new(cms.len() as u32).unwrap());
         let mut q = s12(21, &x);
         for cm in cms {
-            let mut y = fes::<12>(&q).to_vec();
-            y.extend_from_slice(&fes::<10>(cm));
+            let mut y = fes::<13>(&q).to_vec();
+            y.extend_from_slice(&fes::<13>(cm));
             q = s12(26, &y);
         }
         slots[(j % 64) as usize] = q;
@@ -718,8 +718,8 @@ fn naive_queue_root(b: u64, stale: &[[u8; 48]; 4], lists: &[Vec<[u8; 40]>; 60]) 
         slots = slots
             .chunks(2)
             .map(|p| {
-                let mut y = fes::<12>(&p[0]).to_vec();
-                y.extend_from_slice(&fes::<12>(&p[1]));
+                let mut y = fes::<13>(&p[0]).to_vec();
+                y.extend_from_slice(&fes::<13>(&p[1]));
                 s12(27, &y)
             })
             .collect();
@@ -730,7 +730,7 @@ fn naive_queue_root(b: u64, stale: &[[u8; 48]; 4], lists: &[Vec<[u8; 40]>; 60]) 
 #[test]
 fn queue_root_matches_naive() {
     for b in [63u64, 719, 720, 1000] {
-        let stale: [[u8; 48]; 4] = std::array::from_fn(|i| elems(90 + i as u32));
+        let stale: [[u8; 52]; 4] = std::array::from_fn(|i| elems(90 + i as u32));
         let lists = queue_lists(b);
         assert_eq!(
             queue_root(b, &stale, &lists).unwrap(),
@@ -740,13 +740,13 @@ fn queue_root_matches_naive() {
     }
     let lists = queue_lists(0);
     assert_eq!(
-        queue_root(62, &[[0; 48]; 4], &lists),
+        queue_root(62, &[[0; 52]; 4], &lists),
         Err(SnapshotError::Boundary(62))
     );
     let mut long = queue_lists(0);
     long[0] = vec![wide(0); MAX_QUEUE_LIST + 1];
     assert!(matches!(
-        queue_root(100, &[[0; 48]; 4], &long),
+        queue_root(100, &[[0; 52]; 4], &long),
         Err(SnapshotError::QueueList(_))
     ));
     // The digest of a block without coinbase outputs.
@@ -758,10 +758,10 @@ fn queue_root_matches_naive() {
 #[test]
 fn manifest_state_verification() {
     let b = 719u64;
-    let cms: Vec<[u8; 40]> = (0..13).map(|i| wide(300 + i)).collect();
+    let cms: Vec<[u8; 52]> = (0..13).map(|i| wide(300 + i)).collect();
     let leaves = imt(&nullifiers(6));
     let nf_root = nf_root_from_chunk_roots(&[chunk_root(&leaves).unwrap()]).unwrap();
-    let stale: [[u8; 48]; 4] = std::array::from_fn(|i| elems(70 + i as u32));
+    let stale: [[u8; 52]; 4] = std::array::from_fn(|i| elems(70 + i as u32));
     let queue = queue_lists(b);
     let cbq = naive_queue_root(b, &stale, &queue);
     let sigma = Sigma::new(&naive_root(&cms, 32, 0), 13, &nf_root, 7, &cbq).unwrap();
@@ -790,7 +790,7 @@ fn manifest_state_verification() {
     // The manifest's message form carries the same state.
     let m = Message::SnapshotManifest(Box::new(SnapshotManifest {
         epoch: 0,
-        block_id: [3; 32],
+        block_id: [3; 48],
         start: 0,
         n_chunks: 1,
         state: Some(Box::new(state.clone())),
@@ -817,7 +817,7 @@ fn chunk_window() {
     assert!(!w.has_room());
     assert!(!w.reserve(64, 0, t0));
     assert_eq!(w.len(), 64);
-    assert!(w.bytes_in_flight_max() <= 64 * 4_194_322);
+    assert!(w.bytes_in_flight_max() <= 64 * 4_718_610);
     // Replies only from the peer asked.
     assert!(!w.complete(0, 1));
     assert!(w.complete(0, 0));

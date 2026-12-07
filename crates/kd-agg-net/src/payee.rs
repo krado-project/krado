@@ -12,7 +12,7 @@
 //! step).
 //!
 //! This module is pure (no overlay state) so that it can move into the consensus crates with
-//! packing v1. The wire encoding of a positional list is `n: varint ‖ n × pd (32 B)`; the
+//! packing v1. The wire encoding of a positional list is `n: varint ‖ n × pd (52 B)`; the
 //! consensus digest `Y` of the positional payee tree is defined by 04 §4.5.7 (the mock backend
 //! uses a SHA3 stand-in of the same positional form).
 
@@ -24,13 +24,13 @@ use kd_core::wire::{self, Reader, Writer};
 use crate::consts::{MAX_EPOCH_PAYEES, U_CHAIN, U_INNER};
 use crate::position::{Pos, Tree};
 
-/// Bytes of a payout destination (8 field elements).
-pub const PD_BYTES: usize = 32;
+/// Bytes of a payout destination (a wide digest, 11 field elements, D338).
+pub const PD_BYTES: usize = kd_core::field::WIDE_BYTES;
 
 /// Largest encoding of a positional payee list: a 2-byte count and 128 `pd`s.
 pub const MAX_PAYEE_LIST_LEN: usize = 2 + MAX_EPOCH_PAYEES * PD_BYTES;
 
-/// A payout destination: a digest of 8 canonical field elements (4 bytes LE each).
+/// A payout destination: a wide digest of 11 canonical field elements (4 bytes LE each).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Pd([u8; PD_BYTES]);
 
@@ -284,14 +284,14 @@ mod tests {
     use super::*;
 
     fn pd(i: u8) -> Pd {
-        let mut b = [0u8; 32];
+        let mut b = [0u8; 52];
         b[0] = i;
         Pd::new(b).unwrap()
     }
 
     #[test]
     fn non_canonical_pd_rejected() {
-        assert!(Pd::new([0xFF; 32]).is_none());
+        assert!(Pd::new([0xFF; 52]).is_none());
     }
 
     #[test]

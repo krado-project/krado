@@ -317,14 +317,14 @@ mod tests {
 
     #[test]
     fn canonical_digest_check() {
-        let mut ok = [0u8; 32];
+        let mut ok = [0u8; 36];
         ok[..4].copy_from_slice(&(P - 1).to_le_bytes());
         assert!(is_canonical(&ok));
         let mut bad = ok;
         bad[..4].copy_from_slice(&P.to_le_bytes());
         assert!(!is_canonical(&bad));
         assert_eq!(
-            Reader::new(&bad).canonical::<32>(),
+            Reader::new(&bad).canonical::<36>(),
             Err(DecodeError::NonCanonical)
         );
     }

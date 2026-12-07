@@ -30,7 +30,10 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&h[..32]);
+        Ok(out)
     }
 }
 
@@ -45,11 +48,13 @@ fn params() -> Params {
 
 fn mine_one(n: &mut Core) -> BlockBody {
     let t = n.state().tip().timestamp + 120;
-    let (mut h, b, w) = n.block_template([1; 32], t, vec![]).unwrap();
+    let (mut h, b, w) = n.block_template([1; 52], t, vec![]).unwrap();
     let seed = n.next_seed_id();
     let target = n.next_target();
     while !kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&seed[..32].try_into().unwrap(), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;
@@ -71,7 +76,7 @@ fn claim(n: &mut Core, epoch: u64) -> u64 {
     let mut e = EpochProof {
         epoch,
         n_leaves,
-        payees: vec![[4; 32]; kd_consensus::payee::payee_count(n_leaves)],
+        payees: vec![[4; 52]; kd_consensus::payee::payee_count(n_leaves)],
         proof: Proof {
             system_id: EPOCH_SYSTEM_ID,
             bytes: vec![],
@@ -160,7 +165,7 @@ async fn a_fresh_follower_replays_claims_whose_proofs_were_pruned() {
     // The next epoch can be proven: its native data replays to the node's manifest.
     let data = f.epoch_data(3).expect("native data of epoch 3");
     let work =
-        tokio::task::block_in_place(|| EpochWork::new(data, Pd::new([5; 32]).unwrap())).unwrap();
+        tokio::task::block_in_place(|| EpochWork::new(data, Pd::new([5; 52]).unwrap())).unwrap();
     assert_eq!(work.id(), node_manifest.id());
     handle.stop().unwrap();
 }

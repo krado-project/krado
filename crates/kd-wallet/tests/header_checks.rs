@@ -215,7 +215,7 @@ fn reorgs_need_a_valid_branch_with_more_work() {
 struct AwaitingHistory(InProc, u64);
 
 impl NodeClient for AwaitingHistory {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.0.tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -233,7 +233,7 @@ impl NodeClient for AwaitingHistory {
         &self,
         tx: &kd_core::types::Tx,
         w: &kd_core::types::Witness,
-    ) -> kd_wallet::Result<[u8; 32]> {
+    ) -> kd_wallet::Result<kd_core::ids::Id> {
         self.0.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<kd_core::types::Tx>> {
@@ -293,7 +293,7 @@ fn a_heavier_header_chain_without_checked_bodies_keeps_the_wallet_view() {
 struct HugeTip(InProc);
 
 impl NodeClient for HugeTip {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         Ok((u64::MAX, self.0.tip()?.1))
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -310,7 +310,7 @@ impl NodeClient for HugeTip {
         &self,
         tx: &kd_core::types::Tx,
         w: &kd_core::types::Witness,
-    ) -> kd_wallet::Result<[u8; 32]> {
+    ) -> kd_wallet::Result<kd_core::ids::Id> {
         self.0.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<kd_core::types::Tx>> {

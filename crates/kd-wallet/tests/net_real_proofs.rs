@@ -102,17 +102,17 @@ async fn start(node: RealNode, verified: Arc<AtomicUsize>, peers: Vec<SocketAddr
 }
 
 impl TestNode {
-    fn tip(&self) -> [u8; 32] {
+    fn tip(&self) -> kd_core::ids::Id {
         self.node.lock().unwrap().state().tip().id
     }
     fn calls(&self) -> usize {
         self.verified.load(Ordering::SeqCst)
     }
-    fn has(&self, txid: &[u8; 32]) -> bool {
+    fn has(&self, txid: &kd_core::ids::Id) -> bool {
         let n = self.node.lock().unwrap();
         n.mempool().get(txid).is_some() || n.stem_pool().get(txid).is_some()
     }
-    fn mined(&self, txid: &[u8; 32]) -> bool {
+    fn mined(&self, txid: &kd_core::ids::Id) -> bool {
         let n = self.node.lock().unwrap();
         let r = n.store().read().unwrap();
         r.tx_location(txid).unwrap().is_some()
@@ -122,7 +122,7 @@ impl TestNode {
     }
 }
 
-fn mine(node: &RealNode, pd: [u8; 32], count: usize) {
+fn mine(node: &RealNode, pd: [u8; 52], count: usize) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + 120;
@@ -130,7 +130,9 @@ fn mine(node: &RealNode, pd: [u8; 32], count: usize) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -155,7 +157,7 @@ async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 struct Client(RealNode);
 
 impl NodeClient for Client {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         let n = self.0.lock().unwrap();
         Ok((n.state().tip().height, n.state().tip().id))
     }
@@ -192,7 +194,7 @@ impl NodeClient for Client {
             .ok_or_else(|| WalletError::Node("outside window".into()))
     }
 
-    fn send_raw_transaction(&self, _: &Tx, _: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, _: &Tx, _: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         // The test broadcasts through the network service instead.
         Err(WalletError::Node("not used".into()))
     }

@@ -1076,8 +1076,6 @@ dependencies = [
 [[package]]
 name = "p3-koala-bear"
 version = "0.9.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d298600089b470d3236e48386776f0bc2391087a00c46be25db2598285588a6"
 dependencies = [
  "p3-field",
  "p3-mds",
@@ -1166,8 +1164,6 @@ dependencies = [
 [[package]]
 name = "p3-monty-31"
 version = "0.9.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa494ffaf526118fe49f975babd5b5d9a7fff7d012a2d9e2b2511572a845a450"
 dependencies = [
  "itertools 0.15.0",
  "num-bigint",

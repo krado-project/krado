@@ -3,6 +3,7 @@
 pub mod binary;
 pub mod fri;
 pub mod mmcs;
+pub mod rate_squeeze;
 pub mod whir;
 
 pub use fri::{
@@ -14,6 +15,7 @@ pub use fri::{
     RecExtensionValMmcsArity4, RecValHidingMmcs, RecValMmcs, RecValMmcsArity4,
     RecursiveFriInputOpenings, RecursiveMultiProofTargets, TwoAdicFriProofTargets,
     ValidatedFriContext, Witness, fri_proof_num_queries, verify_fri_circuit,
+    verify_fri_circuit_with_geometry,
 };
 pub use mmcs::{
     FriQueryLayout, FriQueryPaths, convert_merkle_proof_to_siblings, replay_fri_query_layout,

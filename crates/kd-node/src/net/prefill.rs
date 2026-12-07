@@ -161,7 +161,7 @@ mod tests {
         let reads = RefCell::new(Vec::<(BlockId, usize)>::new());
         let hits: Vec<ChainHit> = (0..8000u32)
             .map(|k| {
-                let mut block = [0u8; 32];
+                let mut block = [0u8; 48];
                 block[..4].copy_from_slice(&k.to_le_bytes());
                 ChainHit {
                     slot: k as usize,
@@ -195,8 +195,8 @@ mod tests {
 
     #[tokio::test]
     async fn hits_of_one_block_are_read_together_most_hits_first() {
-        let a = [1u8; 32];
-        let b = [2u8; 32];
+        let a = [1u8; 48];
+        let b = [2u8; 48];
         let hits = vec![
             ChainHit {
                 slot: 0,

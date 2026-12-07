@@ -6,19 +6,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use kd_circuit::codec::TxProof;
-use kd_crypto::poseidon::{DS_CBQ, DS_CBQNODE, DS_CBQSTEP, DS_NFLEAF, DS_PREC, DS_PRECNODE};
-use kd_epoch::config::{Challenge, F};
+use kd_crypto::poseidon::{DS_CBQ, DS_CBQNODE, DS_CBQSTEP, DS_PREC, DS_PRECNODE};
+use kd_epoch::config::{Challenge, DIGEST, F};
 use kd_epoch::gadgets::basic::{Cb, constrain_equal};
 use kd_epoch::gadgets::items::{Consts, rl};
 use kd_epoch::geometry::enable_ops;
-use kd_epoch::leaf::{OpCounts, Template, op_counts};
+use kd_epoch::leaf::{OpCounts, Template, TxProof, op_counts};
 use kd_epoch::native::Record;
 use kd_epoch::native::witness::{
     AccW, BoundaryW, CbqPathW, CloseW, CoinbaseOutW, LeafWitness, MaturedW, NfInsertW, NoteAppendW,
     OpenW, RecordW, RhoW, SigmaW, SlotW, TxW,
 };
-use kd_epoch::statement::{Dig8, Digest, Wide, ZERO, h2, limbs16_u64, s12};
+use kd_epoch::statement::{Dig8, Digest, Pd, WIDE, Wide, ZERO, h2, limbs16_u64, s12};
 use p3_circuit::ExprId;
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 
@@ -178,7 +177,7 @@ pub fn rec_node(a: &Digest, b: &Digest) -> Digest {
 /// The note tree.
 #[derive(Clone)]
 pub struct Notes {
-    pub tree: Sparse<10>,
+    pub tree: Sparse<13>,
     pub count: u64,
 }
 
@@ -202,17 +201,12 @@ impl Notes {
 
 /// `nf_leaf(v, u)`.
 pub fn nf_leaf(v: &Dig8, u: &Dig8) -> Wide {
-    let mut a = [F::ZERO; 10];
-    a[..8].copy_from_slice(v);
-    a[8] = F::from_u32(DS_NFLEAF);
-    let mut b = [F::ZERO; 10];
-    b[..8].copy_from_slice(u);
-    h2(&a, &b)
+    kd_epoch::statement::nf_leaf(v, u)
 }
 
-/// `a < b` (element 7 most significant).
+/// `a < b` (element 8 most significant).
 pub fn nf_lt(a: &Dig8, b: &Dig8) -> bool {
-    for i in (0..8).rev() {
+    for i in (0..9).rev() {
         let (x, y) = (a[i].as_canonical_u32(), b[i].as_canonical_u32());
         if x != y {
             return x < y;
@@ -224,14 +218,14 @@ pub fn nf_lt(a: &Dig8, b: &Dig8) -> bool {
 /// The nullifier tree.
 #[derive(Clone)]
 pub struct Nfs {
-    pub tree: Sparse<10>,
+    pub tree: Sparse<13>,
     pub leaves: Vec<(Dig8, Dig8)>,
 }
 
 impl Default for Nfs {
     fn default() -> Self {
         let mut tree = Sparse::new(40, h2);
-        let z = [F::ZERO; 8];
+        let z = [F::ZERO; 9];
         tree.set(0, nf_leaf(&z, &z));
         Self {
             tree,
@@ -292,7 +286,7 @@ pub fn queue_digest(j: u64, cms: &[Wide]) -> Digest {
 /// The coinbase-queue tree.
 #[derive(Clone)]
 pub struct Queue {
-    pub tree: Sparse<12>,
+    pub tree: Sparse<13>,
 }
 
 impl Default for Queue {
@@ -318,7 +312,7 @@ impl Queue {
 }
 
 /// The header-record tree over 1 024 slots.
-pub fn record_tree(records: &BTreeMap<u64, Vec<F>>) -> Sparse<12> {
+pub fn record_tree(records: &BTreeMap<u64, Vec<F>>) -> Sparse<13> {
     let mut t = Sparse::new(10, rec_node);
     for (&slot, r) in records {
         t.set(slot, s12(DS_PREC, r));
@@ -442,7 +436,7 @@ impl Model {
     pub fn anchor_record(&mut self, a: u64, sigma_a: &SigmaW, f_min: u128) {
         let r = Record {
             height: a,
-            block_id: [7; 32],
+            block_id: [7; 48],
             state_root: kd_epoch::statement::digest_bytes(&sigma_a.root(a)),
             f_min,
             w_prime: 0,
@@ -510,7 +504,7 @@ impl Model {
         }
     }
 
-    pub fn out(&mut self, pd: Dig8, v: u64, advance: bool) -> CoinbaseOutW {
+    pub fn out(&mut self, pd: Pd, v: u64, advance: bool) -> CoinbaseOutW {
         let n = self.n_out;
         self.start_coinbase(n);
         let h = self.h;
@@ -526,9 +520,9 @@ impl Model {
             a.grp_n += 1;
             a.grp_acc = a.grp_acc.wrapping_add(v);
         } else {
-            a.weight = a
-                .weight
-                .wrapping_add(perm * (32 + kd_core::wire::varint_len(v) as u64));
+            a.weight = a.weight.wrapping_add(
+                perm * (kd_core::field::WIDE_BYTES as u64 + kd_core::wire::varint_len(v) as u64),
+            );
         }
         let cm = coinbase_cm(&pd, v, h, a.out_index);
         let mut x = a.q_new.to_vec();
@@ -560,7 +554,7 @@ impl Model {
         let w_prime = a.weight + self.consts.perm_mult * (len + u64::from(extra_nonce_len));
         let rec = Record {
             height: h,
-            block_id: [u8::try_from(h % 251).expect("byte"); 32],
+            block_id: [u8::try_from(h % 251).expect("byte"); 48],
             state_root: kd_epoch::statement::digest_bytes(&r_h),
             f_min: self.f_min,
             w_prime,
@@ -589,25 +583,25 @@ impl Model {
         tier: u8,
         f_min_a: u128,
     ) -> TxW {
-        let root: Wide = pv[1..11].try_into().expect("root");
+        let root: Wide = pv[1..1 + WIDE].try_into().expect("root");
         let sigma_a = SigmaW {
             note_root: root,
             note_count: 77,
-            nf_root: [F::from_u32(5); 10],
+            nf_root: [F::from_u32(5); WIDE],
             nf_count: 33,
-            cbq_root: [F::from_u32(9); 12],
+            cbq_root: [F::from_u32(9); DIGEST],
         };
         self.anchor_record(a, &sigma_a, f_min_a);
         let mut nfs = Vec::new();
         for i in 0..n_in {
             let off = kd_circuit::layout::pv::nf(i);
-            let v: Dig8 = pv[off..off + 8].try_into().expect("nf");
+            let v: Dig8 = pv[off..off + 9].try_into().expect("nf");
             nfs.push(self.nfs.insert(&v).expect("fresh nullifier"));
         }
         let mut cms = Vec::new();
         for j in 0..2 {
             let off = kd_circuit::layout::pv::cm_out(n_in, j);
-            let cm: Wide = pv[off..off + 10].try_into().expect("cm");
+            let cm: Wide = pv[off..off + WIDE].try_into().expect("cm");
             cms.push(self.notes.append(&cm));
         }
         let off = kd_circuit::layout::pv::fee(n_in);
@@ -642,7 +636,7 @@ impl Model {
                 .records
                 .get(&slot)
                 .cloned()
-                .unwrap_or_else(|| vec![F::ZERO; 72]);
+                .unwrap_or_else(|| vec![F::ZERO; kd_epoch::native::records::REC_LEN]);
             r.siblings = t.siblings(slot);
         };
         for w in leaves.iter_mut() {
@@ -671,15 +665,15 @@ impl Model {
 }
 
 /// `cm` of coinbase output `k` at height `h` (kd-core).
-pub fn coinbase_cm(pd: &Dig8, v: u64, h: u64, k: u32) -> Wide {
+pub fn coinbase_cm(pd: &Pd, v: u64, h: u64, k: u32) -> Wide {
     use kd_crypto::poseidon::Fe;
-    let pdf: [Fe; 8] = core::array::from_fn(|i| Fe::new(pd[i].as_canonical_u32()).expect("fe"));
+    let pdf: [Fe; WIDE] = core::array::from_fn(|i| Fe::new(pd[i].as_canonical_u32()).expect("fe"));
     let cm = kd_core::note::coinbase_cm(&pdf, v, h, k).expect("cm");
     core::array::from_fn(|i| F::from_u32(cm[i].value()))
 }
 
 /// A test payout destination.
-pub fn pd(x: u32) -> Dig8 {
+pub fn pd(x: u32) -> Pd {
     core::array::from_fn(|i| F::from_u32(x * 100 + 1) + F::from_usize(i))
 }
 

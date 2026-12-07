@@ -45,13 +45,13 @@ fn open(store: Store, params: Params) -> Core {
 }
 fn mine(node: &mut Core) {
     let block = node
-        .block_template([1; 32], node.state.tip().timestamp + 120, vec![1])
+        .block_template([1; 52], node.state.tip().timestamp + 120, vec![1])
         .expect("template");
     node.submit_block(block.0, block.1, block.2).expect("block");
 }
 fn source_headers(source: &Core) -> Vec<Header> {
     source
-        .headers_after(&[source.tree.genesis()], &[0; 32], 16)
+        .headers_after(&[source.tree.genesis()], &[0; 48], 16)
         .expect("source headers")
 }
 
@@ -84,7 +84,7 @@ fn history_verdict_reselects_the_unaffected_staged_sibling() {
     }
     let prior_winner = node.state.tip().id;
     let b = sibling
-        .block_template([2; 32], sibling.state.tip().timestamp + 120, vec![2])
+        .block_template([2; 52], sibling.state.tip().timestamp + 120, vec![2])
         .expect("sibling template");
     sibling.submit_block(b.0, b.1, b.2).expect("sibling block");
     mine(&mut sibling);
@@ -203,16 +203,16 @@ fn transaction(node: &Core, tag: u8, fee_tier: u8) -> (Tx, Witness) {
         shape: Shape::TwoToTwo,
         fee_tier,
         anchor: u8::try_from(node.state.tip().height % 256).expect("anchor"),
-        nullifiers: vec![[tag; 32], [tag + 1; 32]],
+        nullifiers: vec![[tag; 36], [tag + 1; 36]],
         outputs: [
             Output {
-                cm: [tag; 40],
+                cm: [tag; 52],
                 tag: [tag; 8],
                 enc_v: [1; 8],
                 kem_ct: None,
             },
             Output {
-                cm: [tag + 1; 40],
+                cm: [tag + 1; 52],
                 tag: [tag + 1; 8],
                 enc_v: [2; 8],
                 kem_ct: None,
@@ -238,7 +238,7 @@ fn next_epoch_proof(node: &Core) -> EpochProof {
     let mut proof = EpochProof {
         epoch,
         n_leaves: leaves,
-        payees: vec![[3; 32]; payee_count(leaves)],
+        payees: vec![[3; 52]; payee_count(leaves)],
         proof: Proof {
             system_id: EPOCH_SYSTEM_ID,
             bytes: Vec::new(),
@@ -291,7 +291,7 @@ fn fixture(receiver_store: Store, receiver_params: Params) -> (Core, Core, u64) 
     );
     receiver.begin_header_sync(true).expect("header sync");
     let chain = source
-        .headers_after(&[source.tree.genesis()], &[0; 32], 2000)
+        .headers_after(&[source.tree.genesis()], &[0; 48], 2000)
         .expect("headers");
     let (skip, jobs) = receiver.sync_header_jobs(&chain).expect("header checks");
     assert_eq!(skip, 0);
@@ -712,7 +712,7 @@ fn invalid_retained_tip_cannot_mine_or_advertise_verified_history() {
     let epoch = node.base.expect("base").epoch;
     assert!(node.chain_proof(epoch).is_some());
     assert!(node.snapshot_manifest(epoch, 0).state.is_some());
-    assert!(node.block_template([1; 32], ts, vec![]).is_ok());
+    assert!(node.block_template([1; 52], ts, vec![]).is_ok());
 
     let checkpoint = boundary - 1;
     let prefix = node
@@ -720,7 +720,7 @@ fn invalid_retained_tip_cannot_mine_or_advertise_verified_history() {
         .expect("read")
         .expect("prefix");
     node.set_checkpoints(Checkpoints::new(
-        [(checkpoint, [8; 32])],
+        [(checkpoint, [8; 48])],
         Default::default(),
     ))
     .expect("checkpoint invalidates the base; new state is not available");
@@ -734,7 +734,7 @@ fn invalid_retained_tip_cannot_mine_or_advertise_verified_history() {
     assert!(node.snapshot_manifest(epoch, 0).state.is_none());
     assert!(node.snapshot_chunk(epoch, 0).leaves.is_empty());
     assert!(matches!(
-        node.block_template([1; 32], ts, vec![]),
+        node.block_template([1; 52], ts, vec![]),
         Err(NodeError::BaseDisconnected)
     ));
 }

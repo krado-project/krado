@@ -157,7 +157,7 @@ last field (Stratum convention D54). Extra-nonce changes do not change `state_ro
 **Header-derived quantities.** For every header `h` a node computes from headers only (no
 bodies): `M_L(h)`, `M_S(h)` (from `weight`), `G(h)` = `generated` of `h − 1` (`G(1) = 0`),
 `base_full(h)`, `base(h)`, `base'(h)` (penalty with `weight_h`, `M_S(h)`), `F_min(h)`,
-`agg(h) = floor(base'(h)/100) + floor(fees_h/4)`, `k_h = epochs_proven_h − epochs_proven_{h−1}`,
+`agg(h) = floor(3 · base'(h)/100) + floor(fees_h/2)` (D367), `k_h = epochs_proven_h − epochs_proven_{h−1}`,
 the claimed epochs `E_i = epochs_proven_{h−1} + i` (`i < k_h`),
 `AGG[E] = Σ_{h ∈ E} agg(h)`, `incl_i = min(AGG[E_i], F_min(h) · EPOCH_PROOF_WEIGHT)`,
 `payout_i = AGG[E_i] − incl_i`, `miner_cap(h) = base'(h) + fees_h − agg(h) + Σ incl_i`,
@@ -428,8 +428,8 @@ is possible with the vendored Keccak table but is a separate trade-off (open que
 ### 4.1 Claims in order; proofs are prunable
 
 * A block may claim only the next unproven epochs (`epochs_proven` in the header). Each claim
-  carries its `C_E`. The reward of each claimed epoch is its own `AGG[E]` (1 % of the epoch's
-  emission + 25 % of its fees, D18).
+  carries its `C_E`. The reward of each claimed epoch is its own `AGG[E]` (3 % of the epoch's
+  emission + 50 % of its fees, D18, D367; 1 % + 25 % before).
 * **The rollover rule (`AGG[E+1] += AGG[E]` for transaction-free epochs) is removed**: every
   epoch changes the state (coinbase maturity), needs a proof and is paid by its own reward.
 * `EpochProof` bytes move from the permanent body to the prunable part (with the witnesses).

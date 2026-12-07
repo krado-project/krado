@@ -171,7 +171,7 @@ impl Journal {
                 let incumbent = match flag[0] {
                     0 => None,
                     1 => {
-                        let mut id = [0; 32];
+                        let mut id = [0; kd_core::field::ID_BYTES];
                         file.read_exact(&mut id)?;
                         Some(id)
                     }
@@ -313,7 +313,7 @@ fn restore_publication(dir: &Path, by_id: &HashMap<Id, Record>) -> io::Result<Pu
         if &magic != PUBLIC_MAGIC {
             return Err(invalid("unknown share publication record version"));
         }
-        let mut id = [0; 32];
+        let mut id = [0; kd_core::field::ID_BYTES];
         while read_part(&mut old, &mut id)? {
             if by_id.contains_key(&id) {
                 ids.insert(id);

@@ -39,7 +39,7 @@ pub struct NodeInfo {
     /// Tip height.
     pub height: u64,
     /// Tip id.
-    pub tip: [u8; 32],
+    pub tip: [u8; kd_core::field::ID_BYTES],
     /// Epochs claimed on the node's chain (`epochs_proven` of the tip header).
     pub epochs_proven: u64,
 }
@@ -64,7 +64,7 @@ pub struct EpochInfo {
     /// `n(E)` (complete epochs only).
     pub n_leaves: Option<u64>,
     /// `VK_C` the node pins.
-    pub vk: Option<[u8; 48]>,
+    pub vk: Option<[u8; 52]>,
 }
 
 /// One main-chain block from `get_blocks`.
@@ -73,7 +73,7 @@ pub struct RpcBlock {
     /// Height.
     pub height: u64,
     /// Block id.
-    pub id: [u8; 32],
+    pub id: [u8; kd_core::field::ID_BYTES],
     /// Header.
     pub header: Header,
     /// Permanent body.
@@ -226,8 +226,8 @@ impl NodeRpc {
         let v = self
             .call("get_epoch_info", Some(json!({ "epoch": epoch })))
             .await?;
-        let root = opt_array::<48>(&v, "state_root")?;
-        let acc = opt_array::<48>(&v, "accumulator")?;
+        let root = opt_array::<52>(&v, "state_root")?;
+        let acc = opt_array::<52>(&v, "accumulator")?;
         let claimed = bool_field(&v, "claimed");
         Ok(EpochInfo {
             epoch,
@@ -241,7 +241,7 @@ impl NodeRpc {
                 .unwrap_or(!claimed && bool_field(&v, "complete")),
             commitment: root.zip(acc),
             n_leaves: v["n_leaves"].as_u64(),
-            vk: opt_array::<48>(&v, "vk")?,
+            vk: opt_array::<52>(&v, "vk")?,
         })
     }
 
@@ -288,7 +288,10 @@ impl NodeRpc {
     }
 
     /// The main-chain block id at `height`, if the node has one.
-    pub async fn block_id_at(&self, height: u64) -> Result<Option<[u8; 32]>, AggError> {
+    pub async fn block_id_at(
+        &self,
+        height: u64,
+    ) -> Result<Option<[u8; kd_core::field::ID_BYTES]>, AggError> {
         let v = self
             .call("get_blocks", Some(json!({ "from": height, "count": 1 })))
             .await?;
@@ -302,7 +305,7 @@ impl NodeRpc {
     /// (pruned or unknown) or they do not fit the response bound.
     pub async fn witnesses(
         &self,
-        id: &[u8; 32],
+        id: &[u8; kd_core::field::ID_BYTES],
         n: usize,
     ) -> Result<Option<Vec<Witness>>, AggError> {
         if n == 0 {

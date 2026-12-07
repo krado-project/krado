@@ -162,7 +162,7 @@ pub const fn packed_fixed_len(len: usize) -> usize {
 }
 
 /// Fixed-length packing: 3-byte little-endian chunks, last chunk zero-padded, no
-/// length element. 32 bytes → 11 elements; the empty string → no elements.
+/// length element. 48 bytes (a `txid`) → 16 elements; the empty string → no elements.
 #[must_use]
 pub fn pack_bytes_fixed(bytes: &[u8]) -> Vec<u32> {
     let mut out = Vec::with_capacity(packed_fixed_len(bytes.len()));

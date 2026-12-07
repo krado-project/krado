@@ -177,7 +177,7 @@ impl Wallet {
     }
 
     /// Set the note of a transaction (any txid; empty: remove it).
-    pub fn set_tx_note(&mut self, txid: &[u8; 32], note: &str) -> Result<()> {
+    pub fn set_tx_note(&mut self, txid: &kd_core::ids::Id, note: &str) -> Result<()> {
         if note.len() > MAX_LABEL_BYTES {
             return Err(WalletError::Invalid("note too long".into()));
         }
@@ -192,7 +192,7 @@ impl Wallet {
     }
 
     /// Note of a transaction.
-    pub fn tx_note(&self, txid: &[u8; 32]) -> Result<Option<String>> {
+    pub fn tx_note(&self, txid: &kd_core::ids::Id) -> Result<Option<String>> {
         let r = self.db.read()?;
         r.get(T::User, &key(NOTE, txid))?.map(utf8).transpose()
     }

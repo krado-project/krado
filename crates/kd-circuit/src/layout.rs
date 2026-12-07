@@ -1,21 +1,17 @@
-//! Trace layout of the transaction AIR with the authorization signature slot (D153; spec 04
-//! §4.2, `docs/design/hw-wallets-multisig.md` §11–12): columns, the block schedule, the
+//! Trace layout of the transaction AIR (spec 04 §4.2, D390): columns, the block schedule, the
 //! logical selectors and their factorisation into short periodic columns.
 //!
-//! # Columns (81)
+//! # Columns (79)
 //!
 //! ```text
 //! S    0..24    permutation state block
 //! A    24..48   permutation auxiliary block
-//! R    48..64   registers (input segments: R_a = R[0..8], R_b = R[8..16]; Merkle rows:
-//!               R[0..10] left child, R[10] position bit)
-//! DM   64       dummy flag of the current input segment
-//! V    65..69   value limbs of the current segment's note
-//! ACC  69..73   running sum Σ v_in − Σ v_out per limb
-//! AR   73..81   auth root `A`, constant from the end of the signature slot through the inputs
+//! R    48..70   registers (input segments: R_a = R[0..13], R_b = R[13..22]; Merkle rows:
+//!               FF = R[0..13] feed-forward, C2 = R[13..15] MD2 carry, R[15] position bit)
+//! DM   70       dummy flag of the current input segment
+//! V    71..75   value limbs of the current segment's note
+//! ACC  75..79   running sum Σ v_in − Σ v_out per limb
 //! ```
-//!
-//! Inside the slot `R ‖ V ‖ AR` are slot registers ([`slot`]).
 //!
 //! # Blocks
 //!
@@ -23,20 +19,26 @@
 //! permutation slots (rows `5p .. 5p + 4`, `p = 0, 1, 2`), each a permutation of the protocol or
 //! an *idle* permutation (free input, nothing reads it); row 15 is the **gap** row. A gap row is
 //! either a *copy* row (its `S` block becomes the next row's `S`, so a permutation output can
-//! feed the first permutation of the next block) or a special row: the digest bits of the slot,
-//! a range check, the fee check, the balance. Padding blocks (after the tail) hold idle
+//! feed the first permutation of the next block) or a special row: a range check, the fee check,
+//! the balance. Padding blocks (after the tail) hold idle
 //! permutations and free gap rows.
 //!
 //! ```text
-//! slot     84 blocks   HEAD [MSG, idle, idle | QB], 76 × CHAIN [STEP 2t, STEP 2t+1, ABS t | gap],
-//!                      7 × PATH [levels 0..19, AUTH | gap]
-//! input i  16 blocks   NK AK OK1 | OK2 PD1 PD2 | NF1 NF2 CM1 | CM2 CM3 M0 | M1 .. M30 (10 blocks) |
-//!                      M31 idle idle (gap: range check) | idle idle idle
-//! output j  2 blocks   RHO CM1 CM2 | CM3 idle idle (gap: range check)
+//! input i  28 blocks   NK AK OK1 | OK2 OK3 PD1 | PD2 PD3 NF1 | NF2 CM1 CM2 | CM3 CM4 CM5 |
+//!                      MA0 MB0 MA1 | MB1 MA2 MB2 | … (levels 0..29, 20 blocks, period 2 blocks) |
+//!                      MA30 MB30 MA31 | MB31 idle idle (gap: range check) | idle idle idle
+//! output j  3 blocks   RHO1 RHO2 CM1 | CM2 CM3 CM4 | CM5 idle idle (gap: range check)
 //! tail      2 blocks   idle × 3 (gap: fee check) | idle × 3 (gap: balance)
 //! ```
 //!
 //! # Selectors
+//!
+//! `H` has rate 11 (spec 01 §1.2, D368): a 13-element digest (`ok`, `pd`, `cm`) takes one more
+//! *squeeze* permutation `SQ` (`OK3`, `PD3`, `CM5`): `R_a[0..11] = A[0..11]` at phase 4 of
+//! the last absorbing permutation (which also hands its whole state to `SQ`), `R_a[11..13] =
+//! SQ.A[0..2]` at `SQ.4`. A Merkle level is the MD2 node of D371 (`[RISK]`):
+//! `MA = f(left ‖ right[0..11])`, `MB = f(h1 ‖ right[11..13] ‖ [DS_NODE] ‖ 0^8)`, `f(x) =
+//! first13(π(x) + x)`; `right[11..13]` waits in `C2` from the node's placement to `MB.0`.
 //!
 //! The constraints are written against **logical selectors** (one value per row, as in v1).
 //! The verifier of the epoch circuit evaluates every periodic column by a Horner scheme over its
@@ -64,24 +66,24 @@ pub const A: usize = S + WIDTH;
 pub const R: usize = A + WIDTH;
 /// Register `R_a`.
 pub const RA: usize = R;
-/// Register `R_b`.
-pub const RB: usize = R + 8;
+/// Register `R_b` (9 elements).
+pub const RB: usize = R + 13;
+/// Merkle rows: the MD2 carry `right[11..13]` (inside `R`).
+pub const C2: usize = R + 13;
 /// Merkle position bit (inside `R`).
-pub const BIT: usize = R + 10;
+pub const BIT: usize = R + 15;
 /// Dummy flag.
-pub const DM: usize = R + 16;
+pub const DM: usize = R + 22;
 /// Value limbs.
 pub const V: usize = DM + 1;
 /// Running limb sums.
 pub const ACC: usize = V + 4;
-/// Auth-root register.
-pub const AR: usize = ACC + 4;
 /// Trace width.
-pub const TRACE_WIDTH: usize = AR + 8;
+pub const TRACE_WIDTH: usize = ACC + 4;
 /// Bit cells of a range-check row (`S ‖ A ‖ R`).
 pub const RC_CELLS: usize = 64;
 
-const _: () = assert!(TRACE_WIDTH == 81 && R + 16 == RC_CELLS);
+const _: () = assert!(TRACE_WIDTH == 79 && R + 16 == RC_CELLS && DM == R + 22 && RB + 9 == DM);
 
 /// Merkle tree depth.
 pub const MERKLE_DEPTH: usize = 32;
@@ -96,24 +98,27 @@ pub const SLOTS: usize = 3;
 pub const GAP: usize = BLOCK - 1;
 const _: () = assert!(SLOTS * ROWS_PER_PERM == GAP);
 
-/// Blocks of an input segment (43 permutations, the range check, one idle block: the input
-/// patterns have period 256).
-pub const INPUT_BLOCKS: usize = 16;
+/// Blocks of an input segment (79 permutations, the range check, one idle block: an even
+/// number of blocks keeps every input's Merkle blocks on the same period-32 phase).
+pub const INPUT_BLOCKS: usize = 28;
 /// Rows per input segment.
 pub const ROWS_PER_INPUT: usize = INPUT_BLOCKS * BLOCK;
 /// Blocks of an output segment.
-pub const OUTPUT_BLOCKS: usize = 2;
+pub const OUTPUT_BLOCKS: usize = 3;
 /// Rows per output segment.
 pub const ROWS_PER_OUTPUT: usize = OUTPUT_BLOCKS * BLOCK;
 /// Blocks of the tail (fee check, balance).
 pub const TAIL_BLOCKS: usize = 2;
-/// Permutations per input.
-pub const PERMS_PER_INPUT: usize = 11 + MERKLE_DEPTH;
+/// Permutations per input (15 hash permutations, two per MD2 Merkle level).
+pub const PERMS_PER_INPUT: usize = 15 + 2 * MERKLE_DEPTH;
 /// Permutations per output.
-pub const PERMS_PER_OUTPUT: usize = 4;
-
-/// Rows of the signature slot at the start of the trace.
-pub const SLOT_ROWS: usize = slot::ROWS;
+pub const PERMS_PER_OUTPUT: usize = 7;
+/// First block of the Merkle levels inside an input (`MERKLE_BLOCKS` blocks of the shared
+/// period-32 Merkle region; levels 30 and 31 follow in the junction region).
+pub const MERKLE_BLOCK0: usize = 5;
+/// Blocks of the period-32 Merkle region per input (levels 0..30).
+pub const MERKLE_BLOCKS: usize = 20;
+const _: () = assert!(INPUT_BLOCKS.is_multiple_of(2) && MERKLE_BLOCK0 * SLOTS == 15);
 
 /// Row of permutation slot `k` of a segment starting at `base` (three per block).
 pub const fn perm_at(base: usize, k: usize) -> usize {
@@ -127,7 +132,7 @@ pub const fn gap_at(base: usize, b: usize) -> usize {
 
 /// First row of input segment `i`.
 pub const fn input_row(i: usize) -> usize {
-    SLOT_ROWS + i * ROWS_PER_INPUT
+    i * ROWS_PER_INPUT
 }
 
 /// First row of output segment `j`.
@@ -151,44 +156,63 @@ pub mod inp {
     pub const NK: usize = 0;
     /// `ak`.
     pub const AK: usize = 1;
-    /// `ok`, chunk 1.
+    /// `ok`, chunks 1, 2 and the squeeze.
     pub const OK1: usize = 2;
     /// `ok`, chunk 2.
     pub const OK2: usize = 3;
+    /// `ok`, squeeze.
+    pub const OK3: usize = 4;
     /// `pd`, chunk 1.
-    pub const PD1: usize = 4;
+    pub const PD1: usize = 5;
     /// `pd`, chunk 2.
-    pub const PD2: usize = 5;
+    pub const PD2: usize = 6;
+    /// `pd`, squeeze.
+    pub const PD3: usize = 7;
     /// `nf`, chunk 1.
-    pub const NF1: usize = 6;
+    pub const NF1: usize = 8;
     /// `nf`, chunk 2.
-    pub const NF2: usize = 7;
+    pub const NF2: usize = 9;
     /// `cm`, chunk 1.
-    pub const CM1: usize = 8;
+    pub const CM1: usize = 10;
     /// `cm`, chunk 2.
-    pub const CM2: usize = 9;
+    pub const CM2: usize = 11;
     /// `cm`, chunk 3.
-    pub const CM3: usize = 10;
-    /// Merkle level `l`.
-    pub const fn m(l: usize) -> usize {
-        11 + l
+    pub const CM3: usize = 12;
+    /// `cm`, chunk 4.
+    pub const CM4: usize = 13;
+    /// `cm`, squeeze.
+    pub const CM5: usize = 14;
+    /// Merkle level `l`, first MD2 block (`MA`).
+    pub const fn ma(l: usize) -> usize {
+        15 + 2 * l
+    }
+    /// Merkle level `l`, second MD2 block (`MB`).
+    pub const fn mb(l: usize) -> usize {
+        16 + 2 * l
     }
     /// Block whose gap is the range check.
-    pub const RC_BLOCK: usize = 14;
+    pub const RC_BLOCK: usize = 26;
+    const _: () = assert!(mb(super::MERKLE_DEPTH - 1) / super::SLOTS == RC_BLOCK);
 }
 
 /// Output permutation indices.
 pub mod out {
-    /// `rho_out`.
-    pub const RHO: usize = 0;
+    /// `rho_out`, chunk 1.
+    pub const RHO1: usize = 0;
+    /// `rho_out`, chunk 2 (`[j]`).
+    pub const RHO2: usize = 1;
     /// `cm`, chunk 1.
-    pub const CM1: usize = 1;
+    pub const CM1: usize = 2;
     /// `cm`, chunk 2.
-    pub const CM2: usize = 2;
+    pub const CM2: usize = 3;
     /// `cm`, chunk 3.
-    pub const CM3: usize = 3;
+    pub const CM3: usize = 4;
+    /// `cm`, chunk 4.
+    pub const CM4: usize = 5;
+    /// `cm`, squeeze.
+    pub const CM5: usize = 6;
     /// Block whose gap is the range check.
-    pub const RC_BLOCK: usize = 1;
+    pub const RC_BLOCK: usize = 2;
 }
 
 /// Row of permutation `k` (phase 0) of input `i`.
@@ -221,104 +245,6 @@ pub const fn bal_row(n_in: usize) -> usize {
     gap_at(tail_row(n_in), 1)
 }
 
-/// The signature slot (scheme in [`crate::hwsig`]).
-///
-/// ```text
-/// HEAD   block 0          MSG: μ = π([DS_SIGMSG, q, ρ, txid, 0^7]), output μ[0..6] into MU;
-///                         gap QB: S ‖ A cells 8e..8e+7 = the 7 bits of q_e = μ_e >> 24 and
-///                         1/(q_e − 127); MU ← μ − 2^24·q (the remainders r_e)
-/// CHAIN  blocks 1..77     block 1 + t: STEP(2t), STEP(2t+1), ABS(t)
-///                         STEP(k) = F(k, x): S = [DS_WCHAIN, k, x, 0^14]; end_k = β_k ? x : out
-///                         ABS(t):  acc ← π(acc ‖ end_2t ‖ end_2t+1)[0..8] + acc
-/// PATH   blocks 77..84    level l = N(l, ·, ·) or pass-through (l ≥ h) at slot l; AUTH at slot 20:
-///                         A = π([DS_AUTH, h, root, 0^14])[0..8] into AR
-/// ```
-///
-/// Digest element `e` covers the chain blocks `12e .. 12e + 11` (24 bits, two per block); the
-/// 8 checksum chains are the last four chain blocks. Its bits are peeled off a remainder
-/// register: the first step of an element loads `REM` from the head of the `MU` shift register
-/// (which then shifts), each step writes `REM = β + 2·REM'`.
-///
-/// Registers (the pool `R ‖ V ‖ AR` is free in slot rows): head and chains `ACCW = R[0..8]`,
-/// `PEND = R[8..16]`, `MU = AR[0..6]`, `Q = AR[6]`, `REM = AR[7]`, `CSUM = V[0]`, `BETA = V[1]`
-/// (on the step's phase-4 row), `KC = V[2]` (the chain index `k`); path `LEFT = R[0..8]`,
-/// `NPASS = V[0]`, `BITP = V[1]`, `PASS = V[2]`, `QACC = V[3]`, `Q`.
-pub mod slot {
-    use super::{AR, BLOCK, GAP, R, ROWS_PER_PERM, SLOTS, V};
-    pub use crate::hwsig::{
-        BITS_PER_ELEM, CSUM_BITS, H_MAX, MSG_BITS, MSG_ELEMS, N_CHAINS, N_PAIRS,
-    };
-
-    /// Head blocks.
-    pub const HEAD_BLOCKS: usize = 1;
-    /// Chain blocks (one per chain pair).
-    pub const CHAIN_BLOCKS: usize = N_PAIRS;
-    /// Chain blocks of the message chains.
-    pub const MSG_BLOCKS: usize = MSG_BITS / 2;
-    /// Chain blocks per digest element.
-    pub const ELEM_BLOCKS: usize = BITS_PER_ELEM / 2;
-    /// Path blocks (`H_MAX` levels and AUTH).
-    pub const PATH_BLOCKS: usize = (H_MAX + 1).div_ceil(SLOTS);
-    /// Slot blocks.
-    pub const BLOCKS: usize = HEAD_BLOCKS + CHAIN_BLOCKS + PATH_BLOCKS;
-    /// Slot rows.
-    pub const ROWS: usize = BLOCKS * BLOCK;
-
-    /// Message permutation.
-    pub const MSG_ROW: usize = 0;
-    /// Bit row of the digest quotients (the head's gap).
-    pub const QB_ROW: usize = GAP;
-    /// First chain row.
-    pub const CHAIN_ROW: usize = HEAD_BLOCKS * BLOCK;
-    /// First path row.
-    pub const PATH_ROW: usize = CHAIN_ROW + CHAIN_BLOCKS * BLOCK;
-
-    /// First row of chain step `k`.
-    pub const fn step_row(k: usize) -> usize {
-        CHAIN_ROW + (k / 2) * BLOCK + (k % 2) * ROWS_PER_PERM
-    }
-    /// First row of compression `t`.
-    pub const fn absorb_row(t: usize) -> usize {
-        CHAIN_ROW + t * BLOCK + 2 * ROWS_PER_PERM
-    }
-    /// First row of path level `l` (`l = H_MAX`: AUTH).
-    pub const fn path_row(l: usize) -> usize {
-        PATH_ROW + (l / SLOTS) * BLOCK + (l % SLOTS) * ROWS_PER_PERM
-    }
-    /// AUTH permutation.
-    pub const AUTH_ROW: usize = path_row(H_MAX);
-
-    /// Leaf accumulator.
-    pub const ACCW: usize = R;
-    /// End of the even chain of a pair.
-    pub const PEND: usize = R + 8;
-    /// Node entering a path level.
-    pub const LEFT: usize = R;
-    /// Digest elements, later remainders `r_e` (a shift register).
-    pub const MU: usize = AR;
-    /// Leaf index.
-    pub const Q: usize = AR + 6;
-    /// Unconsumed bits of the current element.
-    pub const REM: usize = AR + 7;
-    /// Number of zero message bits so far.
-    pub const CSUM: usize = V;
-    /// Chain bit `β_k` (on the step's phase-4 row).
-    pub const BETA: usize = V + 1;
-    /// Chain index `k` of the next step.
-    pub const KC: usize = V + 2;
-    /// Pass-through levels so far.
-    pub const NPASS: usize = V;
-    /// Path bit.
-    pub const BITP: usize = V + 1;
-    /// Pass-through flag.
-    pub const PASS: usize = V + 2;
-    /// `Σ bit_l·2^l` so far.
-    pub const QACC: usize = V + 3;
-
-    const _: () = assert!(ROWS == 1344 && PATH_ROW == 1232 && AUTH_ROW == 1338);
-    const _: () = assert!(MSG_BLOCKS.is_multiple_of(ELEM_BLOCKS) && N_CHAINS == 2 * N_PAIRS);
-}
-
 /// Permutation kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Perm {
@@ -330,10 +256,14 @@ pub enum Perm {
     Ok1,
     /// `ok`, second chunk.
     Ok2,
+    /// `ok`, squeeze.
+    Ok3,
     /// `pd = H(DS_PD, ok ‖ d)`, first chunk.
     Pd1,
     /// `pd`, second chunk.
     Pd2,
+    /// `pd`, squeeze.
+    Pd3,
     /// `nf`, first chunk.
     Nf1,
     /// `nf`, second chunk.
@@ -344,20 +274,18 @@ pub enum Perm {
     Cm2,
     /// `cm`, chunk 3.
     Cm3,
-    /// Merkle level (`H2`).
-    Merkle(usize),
-    /// `rho_out = H(DS_RHO, nf0 ‖ [j])`.
-    Rho,
-    /// Slot: message digest.
-    SigMsg,
-    /// Slot: Winternitz chain step `k`.
-    Chain(usize),
-    /// Slot: compression `t` of two chain ends.
-    Absorb(usize),
-    /// Slot: XMSS path level `l`.
-    XNode(usize),
-    /// Slot: auth root.
-    Auth,
+    /// `cm`, chunk 4.
+    Cm4,
+    /// `cm`, squeeze.
+    Cm5,
+    /// Merkle level `l`, first MD2 block `f(left ‖ right[0..11])`.
+    MerkleA(usize),
+    /// Merkle level `l`, second MD2 block `f(h1 ‖ right[11..13] ‖ [DS_NODE] ‖ 0^8)`.
+    MerkleB(usize),
+    /// `rho_out = H(DS_RHO, nf0 ‖ [j])`, chunk 1.
+    Rho1,
+    /// `rho_out`, chunk 2 (`[j]`).
+    Rho2,
     /// An idle permutation (free input, read by nothing).
     Idle,
 }
@@ -365,8 +293,6 @@ pub enum Perm {
 /// Segment a row belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seg {
-    /// Signature slot.
-    Slot,
     /// Input `i`.
     In(usize),
     /// Output `j`.
@@ -395,8 +321,6 @@ pub enum Row {
     FeeCheck,
     /// Balance with signed carries.
     Balance,
-    /// Slot: digest quotient bits.
-    SlotBits,
 }
 
 /// One row of the schedule.
@@ -418,27 +342,43 @@ impl RowKind {
     }
 }
 
-/// Permutations of an input segment (43).
+/// Permutations of an input segment (79).
 pub fn input_perms() -> Vec<Perm> {
     let mut v = vec![
         Perm::Nk,
         Perm::Ak,
         Perm::Ok1,
         Perm::Ok2,
+        Perm::Ok3,
         Perm::Pd1,
         Perm::Pd2,
+        Perm::Pd3,
         Perm::Nf1,
         Perm::Nf2,
         Perm::Cm1,
         Perm::Cm2,
         Perm::Cm3,
+        Perm::Cm4,
+        Perm::Cm5,
     ];
-    v.extend((0..MERKLE_DEPTH).map(Perm::Merkle));
+    for l in 0..MERKLE_DEPTH {
+        v.push(Perm::MerkleA(l));
+        v.push(Perm::MerkleB(l));
+    }
+    debug_assert_eq!(v.len(), PERMS_PER_INPUT);
     v
 }
 
 /// Permutations of an output segment.
-pub const OUTPUT_PERMS: [Perm; PERMS_PER_OUTPUT] = [Perm::Rho, Perm::Cm1, Perm::Cm2, Perm::Cm3];
+pub const OUTPUT_PERMS: [Perm; PERMS_PER_OUTPUT] = [
+    Perm::Rho1,
+    Perm::Rho2,
+    Perm::Cm1,
+    Perm::Cm2,
+    Perm::Cm3,
+    Perm::Cm4,
+    Perm::Cm5,
+];
 
 /// Row schedule for `n_in` inputs and trace height `height`.
 pub fn schedule(n_in: usize, height: usize) -> Vec<RowKind> {
@@ -469,20 +409,6 @@ pub fn schedule(n_in: usize, height: usize) -> Vec<RowKind> {
             rows[at + phase].row = Row::Perm { perm, phase };
         }
     };
-    // Slot.
-    seg_blocks(&mut rows, 0, slot::BLOCKS, Seg::Slot);
-    put(&mut rows, slot::MSG_ROW, Perm::SigMsg);
-    rows[slot::QB_ROW].row = Row::SlotBits;
-    for k in 0..slot::N_CHAINS {
-        put(&mut rows, slot::step_row(k), Perm::Chain(k));
-    }
-    for t in 0..slot::N_PAIRS {
-        put(&mut rows, slot::absorb_row(t), Perm::Absorb(t));
-    }
-    for l in 0..slot::H_MAX {
-        put(&mut rows, slot::path_row(l), Perm::XNode(l));
-    }
-    put(&mut rows, slot::AUTH_ROW, Perm::Auth);
     // Inputs.
     for i in 0..n_in {
         let base = input_row(i);
@@ -529,61 +455,74 @@ pub enum Sel {
     LenV,
     /// Value: domain separator on `First` rows.
     DsV,
-    /// NK.0, AK.0: `S[2..10] = R_a`, `S[10..12] = 0`.
+    /// NK.0, AK.0: `S[2..11] = R_a[0..9]` (`sk`).
     SkIn,
-    /// OK1.0.
+    /// AK.4: `R_a[12] = ak[8]`.
+    SetX,
+    /// OK1.0: the owner type `S[2]` is 0 (D390).
     Ok1In,
-    /// NF1.0.
+    /// NF1.0: `S[2..11] = R_b` (`nk`).
     Nf1In,
-    /// CM1.0 of an input.
+    /// CM1.0 of an input: `S[2..11] = pd[0..9]`.
     Cm1In,
-    /// CM1.0 of an output.
-    Cm1Out,
-    /// RHO.0.
+    /// RHO1.0: `S[2..11] = nf_0`.
     RhoIn,
-    /// Value: `j` on RHO.0 of output `j`.
+    /// Value: `j` on RHO1.4 of output `j`.
     JV,
-    /// Phase 0 of a Merkle permutation.
-    MerkleIn,
-    /// AK.4: `ak` (type 0) or `A` (type 1) into OK1.
+    /// RHO1.4: chunk 2 `[j]` of `rho_out`.
+    ChainRho,
+    /// AK.4: `ak[0..8]` into OK1.
     ChainAk,
-    /// OK1.4: chunk 2 of `ok`.
+    /// OK1.4: chunk 2 `[ak[8]] ‖ nk` of `ok`.
     ChainOk,
-    /// OK2.4: `ok` into PD1.
+    /// Last absorbing permutation of a 13-element `H`, phase 4 (`OK2`, `PD2`, `CM4`): the whole
+    /// state into the squeeze permutation, its rate `A[0..11]` into `R_a[0..11]`.
+    SqChain,
+    /// Squeeze phase 4: `R_a[11..13] = A[0..2]`.
+    SqOut,
+    /// OK3.4: `ok[0..9]` into PD1.
     ChainPd,
-    /// PD1.4: chunk 2 of `pd`.
+    /// PD1.4: chunk 2 `ok[9..13] ‖ d` of `pd`.
     ChainPd2,
-    /// PD2.4: `nk` into NF1 (through the gap).
-    ChainNf1,
-    /// NF1.4: chunk 2 of `nf`.
+    /// NF1.4: chunk 2 `rho` of `nf`.
     ChainNf2,
-    /// CM1.4 of an input: chunk 2 of `cm`.
+    /// CM1.4 of an input: `pd[9..13] ‖ v ‖ rho[0..3]` into CM2.
     ChainCm2In,
-    /// CM2.4 of an input: chunk 3 of `cm`.
+    /// CM2.4 of an input: `rho[3..9]` into CM3.
     ChainCm3In,
-    /// CM1.4 of an output.
+    /// CM3.4 of an input: chunk 4 (free `rcm[5..9]`).
+    ChainCm4In,
+    /// CM1.4 of an output: `v ‖ rho_out[0..3]` into CM2 (`pd[9..13]` free).
     ChainCm2Out,
-    /// CM2.4 of an output.
+    /// CM2.4 of an output: `rho_out[3..9]` into CM3.
     ChainCm3Out,
-    /// CM3.4 of an input: leaf into Merkle level 0.
+    /// CM3.4 of an output: chunk 4.
+    ChainCm4Out,
+    /// CM5.4 of an input: the leaf `cm` into Merkle level 0, placed by its bit.
     ChainLeaf,
-    /// Merkle level `l < 31`, phase 4: node into level `l + 1`.
+    /// MA.0: `FF = S[0..13]`, the position bit is a bit.
+    MaIn,
+    /// MA.4: `h1 = π(x)[0..13] + FF` into MB.
+    MaOut,
+    /// MB.0: `FF = S[0..13]`, `S[13..15] = C2`, `S[15] = DS_NODE`, `S[16..24] = 0`.
+    MbIn,
+    /// MB.4 of level `l < 31`: the node into level `l + 1`, placed by its bit.
     ChainNode,
-    /// Merkle level 31, phase 4: root check.
+    /// MB.4 of level 31: root check.
     Root,
     /// NK.4: `R_b = nk`.
     SetNk,
-    /// PD2.4: `R_a = pd`.
-    SetPd,
-    /// RHO.4: `R_b = rho_out`.
+    /// RHO2.4: `R_b = rho_out`.
     SetRho,
-    /// Carry `R_a` to the next row.
+    /// Carry `R_a` (13 cells) to the next row.
     CarryA,
-    /// Carry `R_b` to the next row.
+    /// Carry `R_b` (9 cells) to the next row.
     CarryB,
-    /// Carry `R[0..10]` (Merkle feed-forward) to the next row.
+    /// Carry `FF = R[0..13]` (MD2 feed-forward) to the next row.
     CarryFf,
-    /// Carry the Merkle position bit `R[10]` from a gap row into the next level.
+    /// Carry the MD2 carry `C2 = R[13..15]` to the next row.
+    CarryC2,
+    /// Carry the Merkle position bit `R[15]` from a gap row into the next level.
     CarryBit,
     /// Carry `V` (same segment).
     CarryV,
@@ -599,80 +538,11 @@ pub enum Sel {
     RcFee,
     /// Balance row.
     Bal,
-    /// Slot value: domain separator on `MsgIn`, `StepIn`, `PathIn`, `AuthIn`.
-    SDsV,
-    /// Slot value: level `l` on `PathIn`.
-    SLevV,
-    /// Slot value: `2^l` on the phase-4 row of level `l < 19` (it multiplies the bit itself:
-    /// a factored value cannot also be gated).
-    Pow2V,
-    /// Slot value: `2^19` on the phase-4 row of level 19.
-    Pow2VRoot,
-    /// MSG.0.
-    MsgIn,
-    /// MSG.4.
-    MsgOut,
-    /// Digest bit row (also initialises `ACCW`, `CSUM`, `KC`).
-    QbRow,
-    /// Phase 0 of a chain step.
-    StepIn,
-    /// Phase 4 of any chain step.
-    StepOut,
-    /// Phase 4 of an even chain step (`PEND`).
-    Step1Out,
-    /// Phase 4 of an odd chain step (end into the compression).
-    Step2Out,
-    /// Step-4 rows that continue the current element (`REM` is the input).
-    ContRem,
-    /// Step-4 rows that load the next digest element (`MU[0]`; `MU` shifts).
-    LoadMu,
-    /// Step-4 row that loads the checksum.
-    LoadCs,
-    /// Step-4 rows whose element has bits left (`REM` of the next row is the rest).
-    RemNext,
-    /// Step-4 rows of message chains: `CSUM += 1 − β`.
-    CsUpd,
-    /// Phase 0 of a compression.
-    AbsIn,
-    /// Phase 4 of a compression: `ACCW ← out + ACCW`.
-    AbsOut,
-    /// Phase 0 of a path level.
-    PathIn,
-    /// The last chain row (a gap): the leaf `ACCW` into path level 0, placed by its bit.
-    PathLeaf,
-    /// Path level 0, phase 0: `QACC = NPASS = 0`.
-    PathInit,
-    /// Phase 4 of path level `l < 19`.
-    PathOut,
-    /// Phase 4 of path level 19: root and `h` into AUTH; leaf-index check.
-    PathRoot,
-    /// AUTH.0.
-    AuthIn,
-    /// AUTH.4: `AR` of the next row.
-    AuthOut,
-    /// Carry `Q`.
-    CarryQ,
-    /// Carry `MU`.
-    CarryMu,
-    /// Carry `REM`.
-    CarryRem,
-    /// Carry `CSUM`.
-    CarryCs,
-    /// Carry `KC`.
-    CarryKc,
-    /// Carry `PEND`.
-    CarryPend,
-    /// Carry `ACCW`.
-    CarryAccW,
-    /// Carry `LEFT`, `BITP`, `PASS`, `QACC`, `NPASS` (within a level and across a gap).
-    CarryPath,
-    /// Carry `AR` (after the slot, through the inputs).
-    CarryAr,
 }
 
 impl Sel {
     /// Number of fixed logical selectors.
-    pub const COUNT: usize = Sel::CarryAr as usize + 1;
+    pub const COUNT: usize = Sel::Bal as usize + 1;
 }
 
 /// Number of logical selectors for `n_in` inputs.
@@ -685,7 +555,7 @@ pub const fn sel_nf_out(i: usize) -> usize {
     Sel::COUNT + i
 }
 
-/// Logical selector "commitment `j` output" (CM3.4 of output `j`).
+/// Logical selector "commitment `j` output" (CM5.4 of output `j`: `R_a`).
 pub const fn sel_cm_out(n_in: usize, j: usize) -> usize {
     Sel::COUNT + n_in + j
 }
@@ -694,13 +564,13 @@ pub const fn sel_cm_out(n_in: usize, j: usize) -> usize {
 pub fn header(p: Perm) -> Option<(u32, u32)> {
     use kd_crypto::poseidon::{DS_AK, DS_CM, DS_NF, DS_NK, DS_OK, DS_PD, DS_RHO};
     match p {
-        Perm::Nk => Some((8, DS_NK)),
-        Perm::Ak => Some((8, DS_AK)),
-        Perm::Ok1 => Some((17, DS_OK)),
-        Perm::Pd1 => Some((12, DS_PD)),
-        Perm::Nf1 => Some((16, DS_NF)),
-        Perm::Cm1 => Some((28, DS_CM)),
-        Perm::Rho => Some((9, DS_RHO)),
+        Perm::Nk => Some((9, DS_NK)),
+        Perm::Ak => Some((9, DS_AK)),
+        Perm::Ok1 => Some((19, DS_OK)),
+        Perm::Pd1 => Some((17, DS_PD)),
+        Perm::Nf1 => Some((18, DS_NF)),
+        Perm::Cm1 => Some((35, DS_CM)),
+        Perm::Rho1 => Some((10, DS_RHO)),
         _ => None,
     }
 }
@@ -708,7 +578,6 @@ pub fn header(p: Perm) -> Option<(u32, u32)> {
 /// The logical selector columns (period `N`) of a schedule: one value per row.
 #[allow(clippy::too_many_lines, clippy::needless_range_loop)]
 pub fn logical_columns(n_in: usize, rows: &[RowKind]) -> Vec<Vec<F>> {
-    use crate::hwsig::{DS_AUTH, DS_SIGMSG, DS_WCHAIN, DS_XNODE};
     let n = rows.len();
     let mut cols = vec![vec![F::ZERO; n]; num_logical(n_in)];
     let ph4 = ROWS_PER_PERM - 1;
@@ -755,167 +624,88 @@ pub fn logical_columns(n_in: usize, rows: &[RowKind]) -> Vec<Vec<F>> {
         let base = input_row(i);
         set!(Sel::SkIn, p(inp::NK));
         set!(Sel::SkIn, p(inp::AK));
+        set!(Sel::SetX, p(inp::AK) + ph4);
         set!(Sel::Ok1In, p(inp::OK1));
         set!(Sel::Nf1In, p(inp::NF1));
         set!(Sel::Cm1In, p(inp::CM1));
         set!(Sel::ChainAk, p(inp::AK) + ph4);
         set!(Sel::ChainOk, p(inp::OK1) + ph4);
-        set!(Sel::ChainPd, p(inp::OK2) + ph4);
+        for (last, sq) in [
+            (inp::OK2, inp::OK3),
+            (inp::PD2, inp::PD3),
+            (inp::CM4, inp::CM5),
+        ] {
+            set!(Sel::SqChain, p(last) + ph4);
+            set!(Sel::SqOut, p(sq) + ph4);
+            range!(Sel::CarryA, p(last) + ph4, p(sq) + ph4);
+        }
+        set!(Sel::ChainPd, p(inp::OK3) + ph4);
         set!(Sel::ChainPd2, p(inp::PD1) + ph4);
-        set!(Sel::ChainNf1, p(inp::PD2) + ph4);
         set!(Sel::ChainNf2, p(inp::NF1) + ph4);
         set!(Sel::ChainCm2In, p(inp::CM1) + ph4);
         set!(Sel::ChainCm3In, p(inp::CM2) + ph4);
-        set!(Sel::ChainLeaf, p(inp::CM3) + ph4);
+        set!(Sel::ChainCm4In, p(inp::CM3) + ph4);
+        set!(Sel::ChainLeaf, p(inp::CM5) + ph4);
         set!(Sel::SetNk, p(inp::NK) + ph4);
-        set!(Sel::SetPd, p(inp::PD2) + ph4);
         set!(sel_nf_out(i), p(inp::NF2) + ph4);
+        // MD2 levels. `place` is the row that places the node entering level `l` (and its
+        // `right[11..13]` into `C2` of the next row).
+        let mut place = p(inp::CM5) + ph4;
         for l in 0..MERKLE_DEPTH {
-            let m = p(inp::m(l));
-            set!(Sel::MerkleIn, m);
+            let ma = p(inp::ma(l));
+            let mb = p(inp::mb(l));
+            set!(Sel::MaIn, ma);
+            set!(Sel::MaOut, ma + ph4);
+            set!(Sel::MbIn, mb);
             let out = if l + 1 < MERKLE_DEPTH {
                 Sel::ChainNode
             } else {
                 Sel::Root
             };
-            set!(out, m + ph4);
-            range!(Sel::CarryFf, m, m + ph4);
-            // A gap between this level and the next carries the next level's bit.
-            if l + 1 < MERKLE_DEPTH && m + ROWS_PER_PERM != p(inp::m(l + 1)) {
-                set!(Sel::CarryBit, m + ROWS_PER_PERM);
+            set!(out, mb + ph4);
+            range!(Sel::CarryFf, ma, ma + ph4);
+            range!(Sel::CarryFf, mb, mb + ph4);
+            range!(Sel::CarryC2, place + 1, mb);
+            // A gap between the placement and MA.0 carries the bit.
+            if place + 1 != ma {
+                set!(Sel::CarryBit, place + 1);
             }
+            place = mb + ph4;
         }
         set!(Sel::RcIn, in_rc(i));
         // Register lifetimes.
         range!(Sel::CarryA, p(inp::NK), p(inp::AK)); // sk
-        range!(Sel::CarryA, p(inp::PD2) + ph4, p(inp::CM1)); // pd
-        range!(Sel::CarryB, p(inp::NK) + ph4, p(inp::PD2) + ph4); // nk
-        range!(Sel::CarryB, p(inp::NF1), p(inp::CM1) + ph4); // rho
+        range!(Sel::CarryA, p(inp::AK) + ph4, p(inp::OK1) + ph4); // ak[8] in R_a[12]
+        range!(Sel::CarryA, p(inp::OK3) + ph4, p(inp::PD1) + ph4); // ok
+        range!(Sel::CarryA, p(inp::PD3) + ph4, p(inp::CM1) + ph4); // pd
+        range!(Sel::CarryB, p(inp::NK) + ph4, p(inp::NF1)); // nk
+        range!(Sel::CarryB, p(inp::NF1) + 1, p(inp::CM2) + ph4); // rho
         range!(Sel::CarryV, base, base + ROWS_PER_INPUT - 1);
         range!(Sel::CarryDm, base, base + ROWS_PER_INPUT - 1);
-        // AR (the auth root) is constant through every input.
-        range!(Sel::CarryAr, base, base + ROWS_PER_INPUT);
     }
 
     // ---------------------------------------------------------------- outputs, tail
     for j in 0..N_OUT {
         let p = |k: usize| out_perm(n_in, j, k);
         let base = output_row(n_in, j);
-        set!(Sel::RhoIn, p(out::RHO));
-        set!(Sel::JV, p(out::RHO), F::from_usize(j));
-        set!(Sel::SetRho, p(out::RHO) + ph4);
-        set!(Sel::Cm1Out, p(out::CM1));
+        set!(Sel::RhoIn, p(out::RHO1));
+        set!(Sel::ChainRho, p(out::RHO1) + ph4);
+        set!(Sel::JV, p(out::RHO1) + ph4, F::from_usize(j));
+        set!(Sel::SetRho, p(out::RHO2) + ph4);
         set!(Sel::ChainCm2Out, p(out::CM1) + ph4);
         set!(Sel::ChainCm3Out, p(out::CM2) + ph4);
-        set!(sel_cm_out(n_in, j), p(out::CM3) + ph4);
+        set!(Sel::ChainCm4Out, p(out::CM3) + ph4);
+        set!(Sel::SqChain, p(out::CM4) + ph4);
+        set!(Sel::SqOut, p(out::CM5) + ph4);
+        range!(Sel::CarryA, p(out::CM4) + ph4, p(out::CM5) + ph4);
+        set!(sel_cm_out(n_in, j), p(out::CM5) + ph4);
         set!(Sel::RcOut, out_rc(n_in, j));
-        range!(Sel::CarryB, p(out::RHO) + ph4, p(out::CM1) + ph4); // rho_out
+        range!(Sel::CarryB, p(out::RHO2) + ph4, p(out::CM2) + ph4); // rho_out
         range!(Sel::CarryV, base, base + ROWS_PER_OUTPUT - 1);
     }
     set!(Sel::RcFee, fee_row(n_in));
     set!(Sel::Bal, bal_row(n_in));
 
-    // ---------------------------------------------------------------- slot
-    {
-        use slot::*;
-        set!(Sel::MsgIn, MSG_ROW);
-        set!(Sel::SDsV, MSG_ROW, F::from_u32(DS_SIGMSG));
-        set!(Sel::MsgOut, MSG_ROW + ph4);
-        set!(Sel::QbRow, QB_ROW);
-        // MU: loaded at MSG.4 (into the next row), reduced at QB, shifted at element loads.
-        range!(Sel::CarryMu, MSG_ROW + ROWS_PER_PERM, QB_ROW);
-        range!(Sel::CarryQ, MSG_ROW, path_row(H_MAX - 1) + ph4);
-        for k in 0..N_CHAINS {
-            let r0 = step_row(k);
-            let r4 = r0 + ph4;
-            set!(Sel::StepIn, r0);
-            set!(Sel::SDsV, r0, F::from_u32(DS_WCHAIN));
-            set!(Sel::StepOut, r4);
-            set!(
-                if k % 2 == 0 {
-                    Sel::Step1Out
-                } else {
-                    Sel::Step2Out
-                },
-                r4
-            );
-            let (j, last) = if k < MSG_BITS {
-                (k % BITS_PER_ELEM, BITS_PER_ELEM - 1)
-            } else {
-                (k - MSG_BITS, CSUM_BITS - 1)
-            };
-            let load = match (j, k < MSG_BITS) {
-                (0, true) => Sel::LoadMu,
-                (0, false) => Sel::LoadCs,
-                _ => Sel::ContRem,
-            };
-            set!(load, r4);
-            if j != last {
-                set!(Sel::RemNext, r4);
-            }
-            if k < MSG_BITS {
-                set!(Sel::CsUpd, r4);
-            }
-        }
-        for t in 0..N_PAIRS {
-            set!(Sel::AbsIn, absorb_row(t));
-            set!(Sel::AbsOut, absorb_row(t) + ph4);
-        }
-        // Chain-region carries: every chain row except where the register is written. The
-        // last chain row (a gap) hands only the leaf to the path (`PathLeaf`): the path reuses
-        // the register cells.
-        let msg_end = CHAIN_ROW + MSG_BLOCKS * BLOCK;
-        let last = PATH_ROW - 1;
-        for r in CHAIN_ROW..last {
-            let in_block = (r - CHAIN_ROW) % BLOCK;
-            let step4 = in_block == ph4 || in_block == ROWS_PER_PERM + ph4;
-            let msg = r < msg_end;
-            if !step4 {
-                set!(Sel::CarryRem, r);
-                set!(Sel::CarryKc, r);
-            }
-            // CSUM: through the message chains, then until the checksum load.
-            if !step4 && (msg || r < step_row(MSG_BITS) + ph4) {
-                set!(Sel::CarryCs, r);
-            }
-            // MU: through the message chains (it shifts at element loads).
-            if msg && cols[Sel::LoadMu as usize][r] == F::ZERO {
-                set!(Sel::CarryMu, r);
-            }
-            // PEND: from the even step's output to the compression's input.
-            if (ph4..2 * ROWS_PER_PERM).contains(&in_block) {
-                set!(Sel::CarryPend, r);
-            }
-            // ACCW: from the gap (written by the previous compression) to this compression.
-            if in_block != 2 * ROWS_PER_PERM + ph4 {
-                set!(Sel::CarryAccW, r);
-            }
-        }
-        set!(Sel::PathLeaf, last);
-        for l in 0..H_MAX {
-            let r0 = path_row(l);
-            set!(Sel::PathIn, r0);
-            set!(Sel::SDsV, r0, F::from_u32(DS_XNODE));
-            set!(Sel::SLevV, r0, F::from_usize(l));
-            let (out, pow) = if l + 1 < H_MAX {
-                (Sel::PathOut, Sel::Pow2V)
-            } else {
-                (Sel::PathRoot, Sel::Pow2VRoot)
-            };
-            set!(out, r0 + ph4);
-            set!(pow, r0 + ph4, F::from_u32(1 << l));
-            range!(Sel::CarryPath, r0, r0 + ph4);
-            if l + 1 < H_MAX && r0 + ROWS_PER_PERM != path_row(l + 1) {
-                set!(Sel::CarryPath, r0 + ROWS_PER_PERM);
-            }
-        }
-        set!(Sel::PathInit, PATH_ROW);
-        set!(Sel::AuthIn, AUTH_ROW);
-        set!(Sel::SDsV, AUTH_ROW, F::from_u32(DS_AUTH));
-        set!(Sel::AuthOut, AUTH_ROW + ph4);
-        // AR from the row after AUTH.4 (the last slot gap) into the first input.
-        set!(Sel::CarryAr, AUTH_ROW + ROWS_PER_PERM);
-    }
     cols
 }
 
@@ -934,59 +724,44 @@ pub struct Region {
 
 /// The regions of an `n_in`-input trace (disjoint; padding is in none).
 pub fn regions(n_in: usize) -> Vec<Region> {
-    use slot::*;
     let reg = |name: &str, blocks: Vec<usize>, period: usize| Region {
         name: name.into(),
         blocks,
         period,
     };
-    let chain0 = HEAD_BLOCKS;
-    let msg: Vec<usize> = (0..MSG_BLOCKS).collect();
-    let elem = |f: &dyn Fn(usize) -> bool| -> Vec<usize> {
-        msg.iter()
-            .copied()
-            .filter(|&b| f(b % ELEM_BLOCKS))
-            .map(|b| chain0 + b)
-            .collect()
-    };
-    let mut v = vec![
-        reg("head", (0..HEAD_BLOCKS).collect(), BLOCK),
-        reg("element start", elem(&|x| x == 0), BLOCK),
-        reg(
-            "element middle",
-            elem(&|x| x != 0 && x + 1 != ELEM_BLOCKS),
-            BLOCK,
-        ),
-        reg("element end", elem(&|x| x + 1 == ELEM_BLOCKS), BLOCK),
-        reg(
-            "checksum",
-            (chain0 + MSG_BLOCKS..chain0 + CHAIN_BLOCKS).collect(),
-            4 * BLOCK,
-        ),
-        reg(
-            "path",
-            (chain0 + CHAIN_BLOCKS..BLOCKS).collect(),
-            PATH_BLOCKS.next_power_of_two() * BLOCK,
-        ),
-    ];
-    for i in 0..n_in {
-        let b0 = input_row(i) / BLOCK;
+    // Input 0's hash blocks are the head region; every later input's hash blocks join the end
+    // of the previous input (a "junction", period 128); the Merkle levels 0..29 of every input
+    // share one period-32 region (3 levels per 2 blocks); the last input's end, the outputs and
+    // the tail form the final region.
+    let in_b = |i: usize| input_row(i) / BLOCK;
+    let mut v = vec![reg(
+        "head",
+        (in_b(0)..in_b(0) + MERKLE_BLOCK0).collect(),
+        MERKLE_BLOCK0.next_power_of_two() * BLOCK,
+    )];
+    let end_blocks = INPUT_BLOCKS - MERKLE_BLOCK0 - MERKLE_BLOCKS;
+    for i in 1..n_in {
+        let from = in_b(i - 1) + MERKLE_BLOCK0 + MERKLE_BLOCKS;
+        let to = in_b(i) + MERKLE_BLOCK0;
         v.push(reg(
-            &format!("input {i}"),
-            (b0..b0 + INPUT_BLOCKS).collect(),
-            ROWS_PER_INPUT,
+            &format!("junction {i}"),
+            (from..to).collect(),
+            (end_blocks + MERKLE_BLOCK0).next_power_of_two() * BLOCK,
         ));
     }
-    let o0 = output_row(n_in, 0) / BLOCK;
     v.push(reg(
-        "output 0",
-        (o0..o0 + OUTPUT_BLOCKS).collect(),
-        OUTPUT_BLOCKS * BLOCK,
+        "merkle",
+        (0..n_in)
+            .flat_map(|i| in_b(i) + MERKLE_BLOCK0..in_b(i) + MERKLE_BLOCK0 + MERKLE_BLOCKS)
+            .collect(),
+        2 * BLOCK,
     ));
+    let last = in_b(n_in - 1) + MERKLE_BLOCK0 + MERKLE_BLOCKS;
+    let fin = end_blocks + N_OUT * OUTPUT_BLOCKS + TAIL_BLOCKS;
     v.push(reg(
-        "output 1 and tail",
-        (o0 + OUTPUT_BLOCKS..o0 + 2 * OUTPUT_BLOCKS + TAIL_BLOCKS).collect(),
-        (OUTPUT_BLOCKS + TAIL_BLOCKS).next_power_of_two() * BLOCK,
+        "final",
+        (last..last + fin).collect(),
+        fin.next_power_of_two() * BLOCK,
     ));
     v
 }
@@ -1143,29 +918,29 @@ impl Factored {
 pub mod pv {
     /// `pool_id`.
     pub const POOL_ID: usize = 0;
-    /// `root` (10).
+    /// `root` (13).
     pub const ROOT: usize = 1;
-    /// First nullifier (8 each).
-    pub const NF: usize = 11;
+    /// First nullifier (9 each).
+    pub const NF: usize = 14;
     /// `nf[i]`.
     pub const fn nf(i: usize) -> usize {
-        NF + 8 * i
+        NF + 9 * i
     }
-    /// `cm_out[j]` (10 each).
+    /// `cm_out[j]` (13 each).
     pub const fn cm_out(n_in: usize, j: usize) -> usize {
-        NF + 8 * n_in + 10 * j
+        NF + 9 * n_in + 13 * j
     }
     /// `fee` limbs (4).
     pub const fn fee(n_in: usize) -> usize {
         cm_out(n_in, 2)
     }
-    /// `txid` (11).
+    /// `txid` (16).
     pub const fn txid(n_in: usize) -> usize {
         fee(n_in) + 4
     }
     /// Number of public values.
     pub const fn len(n_in: usize) -> usize {
-        txid(n_in) + 11
+        txid(n_in) + kd_core::statement::TXID_ELEMS
     }
 }
 
@@ -1175,10 +950,13 @@ mod tests {
 
     #[test]
     fn row_counts() {
-        assert_eq!(used_rows(2), 1952);
-        assert_eq!(used_rows(8), 3488);
-        assert_eq!(pv::len(2), 62);
-        assert_eq!(pv::len(8), 110);
+        assert_eq!(used_rows(2), 1024);
+        assert_eq!(used_rows(8), 3712);
+        assert_eq!(pv::len(2), 78);
+        assert_eq!(pv::len(8), 132);
+        for n_in in [2, 8] {
+            assert_eq!(pv::len(n_in), kd_core::statement::tx_statement_len(n_in));
+        }
     }
 
     #[test]
@@ -1197,7 +975,7 @@ mod tests {
 
     #[test]
     fn factorisation_is_cheap() {
-        for (n_in, budget) in [(2, 40_000), (8, 90_000)] {
+        for (n_in, budget) in [(2, 60_000), (8, 150_000)] {
             let rows = schedule(n_in, used_rows(n_in).next_power_of_two());
             let f = Factored::new(n_in, &rows);
             eprintln!(

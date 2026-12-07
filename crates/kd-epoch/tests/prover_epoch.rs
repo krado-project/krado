@@ -16,7 +16,7 @@ use kd_consensus::sigma::elements;
 use kd_core::types::Proof;
 use kd_epoch::config::F;
 use kd_epoch::prover::{NodeStore, Progress, Prover};
-use kd_epoch::statement::{ChainStmt, Dig8, digest_bytes, elements_n, positional_y, root_level};
+use kd_epoch::statement::{ChainStmt, Pd, digest_bytes, elements_n, positional_y, root_level};
 use kd_epoch::{EpochVerifier, ParamSet, RelationId};
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 use support::chain::{BlockPlan, Builder, Scenario, devnet};
@@ -77,7 +77,7 @@ fn epochs_prove_and_verify_against_the_consensus_statement() {
     let mut prev = None;
     for e in 0..3u64 {
         let data = chain.tracker.epoch_data(e).expect("epoch data");
-        let pd: Dig8 = core::array::from_fn(|i| F::from_u64(10 * e + i as u64 + 1));
+        let pd: Pd = core::array::from_fn(|i| F::from_u64(10 * e + i as u64 + 1));
         let mut store = MemStore::default();
         let out = prover
             .prove_epoch(&data, prev.as_ref(), &pd, &mut store, &mut |p| {
@@ -97,11 +97,11 @@ fn epochs_prove_and_verify_against_the_consensus_statement() {
         let (r_last, a_e) = econ.epoch_commitment(e).expect("epoch commitment");
         let y = positional_y(out.n, &out.payees).expect("Y");
         // The circuit's positional digest equals the consensus one (kd-consensus::payee).
-        let pd_bytes: Vec<[u8; 32]> = out
+        let pd_bytes: Vec<[u8; kd_core::field::WIDE_BYTES]> = out
             .payees
             .iter()
             .map(|p| {
-                let mut b = [0u8; 32];
+                let mut b = [0u8; kd_core::field::WIDE_BYTES];
                 b.copy_from_slice(&kd_epoch::statement::bytes_of(p));
                 b
             })

@@ -12,7 +12,7 @@ use kd_storage::Store;
 
 fn mine(node: &mut Node) -> (Header, BlockBody, Vec<Witness>) {
     let t = node.state().tip().timestamp + 120;
-    let (h, b, w) = node.block_template([1; 32], t, vec![1]).expect("template");
+    let (h, b, w) = node.block_template([1; 52], t, vec![1]).expect("template");
     let h = solve_with(node.next_seed_id(), node.next_target(), h);
     node.submit_block(h.clone(), b.clone(), w.clone())
         .expect("submit");
@@ -95,7 +95,7 @@ fn startup_checks_the_stored_queue_slots() {
             mine(&mut n);
         }
         let b = n.store().batch().expect("batch");
-        b.put_cbq_slot(5, &[9; 48]).expect("write");
+        b.put_cbq_slot(5, &[9; 52]).expect("write");
         b.commit().expect("commit");
     }
     let n = node_with(Store::open(&path).expect("reopen"));

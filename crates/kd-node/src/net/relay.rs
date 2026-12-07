@@ -4,13 +4,17 @@
 //!
 //! Reconstruction is bounded (spec 06 §6.8): the manager checks the header (linkage, proof of
 //! work) and the number of short ids (at most what fits into the maximum block weight)
-//! before anything is matched; short ids must be pairwise distinct, so every mempool entry
-//! is cloned at most once; the partially reconstructed blocks are budgeted in bytes per peer
-//! and in total ([`PartialSet`]), the oldest being dropped first; and every transaction
+//! before anything is matched; short ids must be pairwise distinct, so every pool entry is
+//! matched at most once; matched pool transactions are referenced, not copied, until the
+//! block is complete (D364, see [`Partial`]); the partially reconstructed blocks are budgeted
+//! by the bytes the announcing peer made the node store, per peer and in total
+//! ([`PartialSet`]), the oldest being dropped first; a block whose missing transactions alone
+//! could exceed the per-peer budget is downloaded in full instead; and every transaction
 //! filled in by `BlockTxs` must carry a witness within `WITNESS_MAX`.
 
 use std::collections::{HashMap, HashSet};
 
+use kd_core::field::ID_BYTES;
 use kd_core::ids;
 use kd_core::types::{BlockBody, Coinbase, EpochProof, Header, Shape, Tx, Witness};
 use kd_p2p::message::{CompactBlock, MAX_BLOCK_TXS, ShortId, TxWithWitness, short_id};
@@ -22,9 +26,10 @@ use super::sync::witness_len;
 use crate::chain::BlockId;
 use crate::mempool::Entry;
 
-/// Largest block (in bytes) that can be relayed in protocol version 1 (one frame).
+/// One frame (32 MiB): the unit of the partial-block budgets.
 pub(crate) const MAX_BLOCK_BYTES: usize = kd_p2p::MAX_FRAME_LEN as usize;
-/// Budget of partially reconstructed blocks per peer.
+/// Budget of partially reconstructed blocks per peer: bytes the peer made the node store
+/// (fetched transactions and per-block overhead; pool transactions are not counted, D364).
 pub(crate) const PARTIAL_PER_PEER: usize = 2 * MAX_BLOCK_BYTES;
 /// Budget of partially reconstructed blocks in total.
 pub(crate) const PARTIAL_TOTAL: usize = 8 * MAX_BLOCK_BYTES;
@@ -43,7 +48,7 @@ pub(crate) fn compact_block(
     witnesses: &[Witness],
     nonce: u64,
 ) -> CompactBlock {
-    let wtxids: Vec<[u8; 32]> = body
+    let wtxids: Vec<[u8; ID_BYTES]> = body
         .txs
         .iter()
         .zip(witnesses)
@@ -67,19 +72,29 @@ pub(crate) fn compact_block(
     }
 }
 
+/// A pool transaction matched to a short id: only its ids are kept, the transaction itself
+/// stays where it is (mempool, stem pool or recent blocks) until the block is complete
+/// ([`Partial::into_block`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PoolRef {
+    pub(crate) txid: [u8; ID_BYTES],
+    pub(crate) wtxid: [u8; ID_BYTES],
+}
+
 /// For every short id of a block, the pool transaction it matches if it matches exactly
 /// one (a short id shared by two candidates is treated as missing). `pool` is the mempool,
 /// the stem-pool transactions that may be used for this block (see the manager: only those
 /// the announcing peer knows we hold, spec 06 §6.3) and the transactions of the recent
-/// main-chain blocks (D56). The short ids must be pairwise distinct
-/// ([`distinct`]); each entry is cloned at most once.
+/// main-chain blocks (D56). The short ids must be pairwise distinct ([`distinct`]); each
+/// entry is matched at most once. Nothing is copied (D364): the result names the matched
+/// transactions by `(txid, wtxid)`.
 pub(crate) fn match_pool<'a>(
     pool: impl IntoIterator<Item = &'a dyn PoolTx>,
     nonce: u64,
     short_ids: &[ShortId],
-) -> Vec<Option<(Tx, Witness)>> {
+) -> Vec<Option<PoolRef>> {
     let mut map: HashMap<ShortId, Option<&dyn PoolTx>> = HashMap::new();
-    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    let mut seen: HashSet<[u8; ID_BYTES]> = HashSet::new();
     for e in pool {
         // The same transaction from two sources (a pool and a recent block) is one candidate.
         if !seen.insert(*e.wtxid()) {
@@ -89,13 +104,15 @@ pub(crate) fn match_pool<'a>(
             .and_modify(|v| *v = None)
             .or_insert(Some(e));
     }
-    let mut used: HashSet<[u8; 32]> = HashSet::new();
+    let mut used: HashSet<[u8; ID_BYTES]> = HashSet::new();
     short_ids
         .iter()
         .map(|s| {
             let e = map.get(s).copied().flatten()?;
-            used.insert(*e.txid())
-                .then(|| (e.tx().clone(), e.witness().clone()))
+            used.insert(*e.txid()).then(|| PoolRef {
+                txid: *e.txid(),
+                wtxid: *e.wtxid(),
+            })
         })
         .collect()
 }
@@ -103,17 +120,17 @@ pub(crate) fn match_pool<'a>(
 /// A transaction a compact block can be completed from: a pool entry or a transaction of a
 /// recent main-chain block.
 pub(crate) trait PoolTx {
-    fn wtxid(&self) -> &[u8; 32];
-    fn txid(&self) -> &[u8; 32];
+    fn wtxid(&self) -> &[u8; ID_BYTES];
+    fn txid(&self) -> &[u8; ID_BYTES];
     fn tx(&self) -> &Tx;
     fn witness(&self) -> &Witness;
 }
 
 impl PoolTx for Entry {
-    fn wtxid(&self) -> &[u8; 32] {
+    fn wtxid(&self) -> &[u8; ID_BYTES] {
         &self.wtxid
     }
-    fn txid(&self) -> &[u8; 32] {
+    fn txid(&self) -> &[u8; ID_BYTES] {
         &self.txid
     }
     fn tx(&self) -> &Tx {
@@ -125,10 +142,10 @@ impl PoolTx for Entry {
 }
 
 impl PoolTx for crate::node::recent::RecentTx {
-    fn wtxid(&self) -> &[u8; 32] {
+    fn wtxid(&self) -> &[u8; ID_BYTES] {
         &self.wtxid
     }
-    fn txid(&self) -> &[u8; 32] {
+    fn txid(&self) -> &[u8; ID_BYTES] {
         &self.txid
     }
     fn tx(&self) -> &Tx {
@@ -155,7 +172,39 @@ fn tx_len(t: &Tx, w: &Witness) -> usize {
     t.encode().len().saturating_add(witness_len(w))
 }
 
+/// Largest memory one missing transaction can add when it is fetched: the largest encoded
+/// transaction plus the largest witness of any shape.
+pub(crate) fn missing_max(witness_max: [u64; 2]) -> usize {
+    let w = usize::try_from(witness_max[0].max(witness_max[1])).unwrap_or(usize::MAX);
+    usize::try_from(kd_p2p::message::MAX_TX_LEN)
+        .unwrap_or(usize::MAX)
+        .saturating_add(w)
+}
+
+/// One transaction slot of a partial block.
+#[derive(Debug)]
+enum Slot {
+    /// Not known yet: requested with `GetBlockTxs`.
+    Missing,
+    /// Held by the node's pools (or recent blocks): resolved when the block is complete.
+    Pool(PoolRef),
+    /// Sent by the announcing peer (`BlockTxs`): counted in the budget.
+    Fetched(Box<(Tx, Witness)>),
+}
+
 /// A compact block being completed.
+///
+/// Memory (spec 06 §6.8, D364). [`Partial::bytes`] counts only what the announcing peer made
+/// the node store: the coinbase, the epoch proofs, a fixed overhead per short id and the
+/// transactions fetched with `BlockTxs`. Transactions matched from the node's own pools are
+/// not copied: a slot holds their `(txid, wtxid)` and they are taken from the pools (cloned)
+/// only in [`Partial::into_block`], immediately before the block is submitted. They are
+/// therefore held by the pools anyway, bounded by the pool capacities, whatever the peer
+/// announces — so a compact block whose transactions are all in the pools reconstructs at
+/// any size the consensus allows, while a peer still cannot make the node hold more than
+/// [`PARTIAL_PER_PEER`] (and all peers more than [`PARTIAL_TOTAL`]) beyond what it holds
+/// anyway. A matched transaction that left the pools before completion makes
+/// [`Partial::into_block`] fail; the manager then downloads the block in full.
 #[derive(Debug)]
 pub(crate) struct Partial {
     pub(crate) header: Header,
@@ -163,7 +212,7 @@ pub(crate) struct Partial {
     epoch_proofs: Vec<EpochProof>,
     nonce: u64,
     short_ids: Vec<ShortId>,
-    txs: Vec<Option<(Tx, Witness)>>,
+    txs: Vec<Slot>,
     /// Indexes still missing, ascending.
     missing: Vec<u32>,
     /// The peer that announced it (and is asked for the missing transactions).
@@ -172,14 +221,14 @@ pub(crate) struct Partial {
     /// Cumulative work of the chain it ends.
     pub(crate) work: U256,
     witness_max: [u64; 2],
-    /// Estimated memory held.
+    /// Estimated memory held beyond the pools.
     bytes: usize,
 }
 
 impl Partial {
     pub(crate) fn new(
         cb: CompactBlock,
-        matched: Vec<Option<(Tx, Witness)>>,
+        matched: Vec<Option<PoolRef>>,
         from: PeerId,
         now: Instant,
         work: U256,
@@ -191,24 +240,26 @@ impl Partial {
             .filter(|(_, m)| m.is_none())
             .filter_map(|(i, _)| u32::try_from(i).ok())
             .collect::<Vec<u32>>();
-        let filled: usize = matched.iter().flatten().map(|(t, w)| tx_len(t, w)).sum();
-        let bytes = cb
-            .coinbase
-            .encode()
-            .len()
-            .saturating_add(cb.epoch_proofs.iter().map(|e| e.encode().len()).sum())
-            .saturating_add(cb.short_ids.len().saturating_mul(
-                std::mem::size_of::<ShortId>() + std::mem::size_of::<Option<(Tx, Witness)>>() + 4,
-            ))
-            .saturating_add(filled)
-            .saturating_add(512);
+        let bytes =
+            cb.coinbase
+                .encode()
+                .len()
+                .saturating_add(cb.epoch_proofs.iter().map(|e| e.encode().len()).sum())
+                .saturating_add(cb.short_ids.len().saturating_mul(
+                    std::mem::size_of::<ShortId>() + std::mem::size_of::<Slot>() + 4,
+                ))
+                .saturating_add(512);
+        let txs = matched
+            .into_iter()
+            .map(|m| m.map_or(Slot::Missing, Slot::Pool))
+            .collect();
         Self {
             header: cb.header,
             coinbase: cb.coinbase,
             epoch_proofs: cb.epoch_proofs,
             nonce: cb.nonce,
             short_ids: cb.short_ids,
-            txs: matched,
+            txs,
             missing,
             from,
             since: now,
@@ -216,6 +267,17 @@ impl Partial {
             witness_max,
             bytes,
         }
+    }
+
+    /// The most memory the missing transactions can add once fetched
+    /// (`missing × (MAX_TX_LEN + max WITNESS_MAX)`). If this alone exceeds the per-peer
+    /// budget the block is not completed by `GetBlockTxs` but downloaded in full
+    /// (`BlockData` + paged `GetWitness`, which takes the witnesses the node holds from its
+    /// pools and fetches the rest page by page; D364).
+    pub(crate) fn missing_bound(&self) -> usize {
+        self.missing
+            .len()
+            .saturating_mul(missing_max(self.witness_max))
     }
 
     pub(crate) fn complete(&self) -> bool {
@@ -260,7 +322,7 @@ impl Partial {
             let idx = usize::try_from(self.missing[k]).unwrap_or(usize::MAX);
             self.bytes = self.bytes.saturating_add(tx_len(&t.tx, &t.witness));
             if let Some(slot) = self.txs.get_mut(idx) {
-                *slot = Some((t.tx, t.witness));
+                *slot = Slot::Fetched(Box::new((t.tx, t.witness)));
             }
         }
         self.missing.drain(..n);
@@ -268,12 +330,21 @@ impl Partial {
         Ok(())
     }
 
-    /// The complete block (`None` while transactions are missing).
-    pub(crate) fn into_block(self) -> Option<(Header, BlockBody, Vec<Witness>)> {
+    /// The complete block, the matched transactions taken from the pools by `resolve`
+    /// (`txid, wtxid` → transaction with witness). `None` while transactions are missing or if
+    /// a matched transaction is no longer held (the caller downloads the block in full).
+    pub(crate) fn into_block(
+        self,
+        resolve: impl Fn(&PoolRef) -> Option<(Tx, Witness)>,
+    ) -> Option<(Header, BlockBody, Vec<Witness>)> {
         let mut txs = Vec::with_capacity(self.txs.len());
         let mut witnesses = Vec::with_capacity(self.txs.len());
         for slot in self.txs {
-            let (t, w) = slot?;
+            let (t, w) = match slot {
+                Slot::Missing => return None,
+                Slot::Pool(r) => resolve(&r)?,
+                Slot::Fetched(b) => *b,
+            };
             txs.push(t);
             witnesses.push(w);
         }
@@ -287,6 +358,28 @@ impl Partial {
             witnesses,
         ))
     }
+}
+
+/// Takes a matched transaction from the pools a compact block was matched against (mempool,
+/// stem pool, recent main-chain blocks), checking the witness-transaction id.
+pub(crate) fn resolve_pool(
+    mempool: &crate::mempool::Mempool,
+    stem: &crate::mempool::Mempool,
+    recent: &crate::node::recent::RecentTxs,
+    r: &PoolRef,
+) -> Option<(Tx, Witness)> {
+    let pick =
+        |e: &dyn PoolTx| (e.wtxid() == &r.wtxid).then(|| (e.tx().clone(), e.witness().clone()));
+    mempool
+        .get(&r.txid)
+        .and_then(|e| pick(e))
+        .or_else(|| stem.get(&r.txid).and_then(|e| pick(e)))
+        .or_else(|| {
+            recent
+                .iter()
+                .find(|t| t.wtxid == r.wtxid)
+                .and_then(|t| pick(t))
+        })
 }
 
 /// The partially reconstructed blocks, budgeted in bytes per peer and in total.
@@ -432,7 +525,7 @@ mod tests {
 
     fn tx_with(n: u8, wlen: usize) -> (Tx, Witness) {
         let out = Output {
-            cm: [n; 40],
+            cm: [n; 52],
             tag: [0; 8],
             enc_v: [0; 8],
             kem_ct: None,
@@ -442,7 +535,7 @@ mod tests {
                 shape: Shape::TwoToTwo,
                 fee_tier: 0,
                 anchor: 0,
-                nullifiers: vec![[n; 32], [n.wrapping_add(100); 32]],
+                nullifiers: vec![[n; 36], [n.wrapping_add(100); 36]],
                 outputs: [out.clone(), out],
             },
             Witness {
@@ -469,10 +562,10 @@ mod tests {
         let header = Header {
             height: 1,
             timestamp: 0,
-            prev_id: [0; 32],
+            prev_id: [0; 48],
             tx_root: ids::tx_root(&body),
             witness_root: ids::witness_root(&body, &ws),
-            state_root: [0; 48],
+            state_root: [0; 52],
             weight: 0,
             fees: 0,
             generated: 0,
@@ -483,7 +576,7 @@ mod tests {
         (header, body, ws)
     }
 
-    fn partial(cb: CompactBlock, m: Vec<Option<(Tx, Witness)>>, from: PeerId) -> Partial {
+    fn partial(cb: CompactBlock, m: Vec<Option<PoolRef>>, from: PeerId) -> Partial {
         Partial::new(cb, m, from, Instant::now(), U256::ZERO, WMAX)
     }
 
@@ -493,7 +586,11 @@ mod tests {
         let cb = compact_block(&h, &b, &w, 42);
         assert!(distinct(&cb.short_ids));
         // The mempool knows only transaction 1.
-        let matched = vec![None, Some((b.txs[1].clone(), w[1].clone())), None];
+        let r1 = PoolRef {
+            txid: ids::txid(&b.txs[1]),
+            wtxid: ids::wtxid(&b.txs[1], &w[1]),
+        };
+        let matched = vec![None, Some(r1), None];
         let now = Instant::now();
         let mut p = partial(cb, matched, 1);
         assert_eq!(p.request(), vec![0, 2]);
@@ -510,7 +607,10 @@ mod tests {
         assert_eq!(p.request(), vec![2]);
         p.fill(vec![t(2)], now).expect("rest");
         assert!(p.complete());
-        let (h2, b2, w2) = p.into_block().expect("complete");
+        let held = (b.txs[1].clone(), w[1].clone());
+        let (h2, b2, w2) = p
+            .into_block(|r| (*r == r1).then(|| held.clone()))
+            .expect("complete");
         assert_eq!((h2, b2, w2), (h, b, w));
     }
 
@@ -554,9 +654,9 @@ mod tests {
             added: 0,
             statement: kd_core::statement::TxStatement {
                 pool_id: 1,
-                root: [0; 40],
+                root: [0; 52],
                 nullifiers: vec![],
-                cm_out: [[0; 40]; 2],
+                cm_out: [[0; 52]; 2],
                 fee: 0,
                 txid: ids::txid(&t.0),
             },
@@ -564,14 +664,14 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_short_ids_are_detected_and_entries_cloned_once() {
+    fn duplicate_short_ids_are_detected_and_entries_matched_once() {
         let mut m = Mempool::new(1_000);
         let t = tx(5);
         m.admit(entry(&t), 0).expect("admit");
         let sid = short_id(9, &ids::wtxid(&t.0, &t.1));
         let sids = vec![sid; 1000];
         assert!(!distinct(&sids));
-        // Even if called with duplicates, the entry is cloned at most once.
+        // Even if called with duplicates, the entry is matched at most once.
         let matched = match_pool(m.iter().map(|e| e as &dyn PoolTx), 9, &sids);
         assert_eq!(matched.iter().flatten().count(), 1);
         assert!(distinct(&[sid, [0; 6]]));
@@ -606,5 +706,117 @@ mod tests {
         assert!(s.total() <= 3 * size);
         s.remove_peer(2);
         assert!(s.contains(&c) && !s.contains(&d));
+    }
+
+    /// D364: a compact block of 120 maximum-size transactions, all in the mempool, is
+    /// complete at once and its partial costs only the per-block overhead, far below the
+    /// per-peer budget (it held 120 × ~1.18 MB = ~141 MB of copies before).
+    #[test]
+    fn pool_matched_block_of_any_size_costs_only_overhead() {
+        const N: usize = 120;
+        let wmax = kd_consensus::params::WITNESS_MAX;
+        let wlen = usize::try_from(wmax[0]).expect("usize") - 64;
+        let mut m = Mempool::new(u64::MAX);
+        let mut txs = Vec::new();
+        let mut ws = Vec::new();
+        for i in 0..N {
+            let n = u8::try_from(i).expect("u8");
+            let (mut t, _) = tx_with(n, wlen);
+            // Distinct nullifiers for every transaction (tx_with repeats them above 100).
+            t.nullifiers = vec![[n; 36], [n ^ 0xff; 36]];
+            t.nullifiers[1][0] = 0xaa;
+            let w = Witness {
+                proofs: vec![Proof {
+                    system_id: 1,
+                    bytes: vec![n; wlen],
+                }],
+            };
+            m.admit(entry(&(t.clone(), w.clone())), 0).expect("admit");
+            txs.push(t);
+            ws.push(w);
+        }
+        let body = BlockBody {
+            coinbase: Coinbase {
+                height: 1,
+                outputs: vec![],
+                claims: vec![],
+                extra_nonce: vec![],
+            },
+            txs,
+            epoch_proofs: vec![],
+        };
+        let (mut h, _, _) = block(0);
+        h.tx_root = ids::tx_root(&body);
+        h.witness_root = ids::witness_root(&body, &ws);
+        let cb = compact_block(&h, &body, &ws, 7);
+        let matched = match_pool(m.iter().map(|e| e as &dyn PoolTx), cb.nonce, &cb.short_ids);
+        assert_eq!(matched.iter().flatten().count(), N);
+        let p = Partial::new(cb, matched, 1, Instant::now(), U256::ZERO, wmax);
+        assert!(p.complete());
+        assert_eq!(p.missing_bound(), 0);
+        assert!(p.bytes() < 64 * 1024, "overhead only: {}", p.bytes());
+        let mut s = PartialSet::default();
+        let id = ids::block_id(&h);
+        assert!(s.insert(id, p).is_empty(), "within the budget");
+        let p = s.remove(&id).expect("kept");
+        let empty = Mempool::new(1);
+        let recent = crate::node::recent::RecentTxs::default();
+        let (h2, b2, w2) = p
+            .into_block(|r| resolve_pool(&m, &empty, &recent, r))
+            .expect("reconstructed from the mempool");
+        assert_eq!((h2, b2, w2), (h, body, ws));
+    }
+
+    /// D364: the missing part is bounded before anything is fetched, and fetched bytes are
+    /// counted: a peer feeding many partials with fetched transactions is evicted oldest
+    /// first, its total staying within the per-peer budget.
+    #[test]
+    fn fetched_bytes_are_budgeted_and_evicted() {
+        let (h, b, w) = block(2);
+        // Large fetched witnesses: 200 kB each.
+        let big: Vec<(Tx, Witness)> = (0..2).map(|i| tx_with(i, 200_000)).collect();
+        let body = BlockBody {
+            txs: big.iter().map(|t| t.0.clone()).collect(),
+            ..b
+        };
+        let bw: Vec<Witness> = big.iter().map(|t| t.1.clone()).collect();
+        let _ = w;
+        let mk = |nonce: u64| {
+            let mut h = h.clone();
+            h.nonce = nonce;
+            let cb = compact_block(&h, &body, &bw, 1);
+            (ids::block_id(&h), partial(cb, vec![None, None], 1))
+        };
+        let empty_size = mk(0).1.bytes();
+        assert_eq!(mk(0).1.missing_bound(), 2 * missing_max(WMAX));
+        // Room for about three filled partials of this peer.
+        let budget = 3 * (empty_size + 400_000 + 2 * 3_000);
+        let mut s = PartialSet::with_limits(budget, 100 * budget);
+        let mut dropped_total = 0;
+        let mut ids_in = Vec::new();
+        for k in 1..=8 {
+            let (id, p) = mk(k);
+            dropped_total += s.insert(id, p).len();
+            let p = s.get_mut(&id).expect("inserted");
+            let before = p.bytes();
+            let fill = big
+                .iter()
+                .map(|(t, w)| TxWithWitness {
+                    tx: t.clone(),
+                    witness: w.clone(),
+                })
+                .collect();
+            p.fill(fill, Instant::now()).expect("fill");
+            assert!(p.bytes() >= before + 400_000, "fetched bytes are counted");
+            let d = s.grew(&id, before);
+            dropped_total += d.len();
+            ids_in.push(id);
+            assert!(s.total() <= budget, "per-peer budget held");
+        }
+        assert!(dropped_total >= 4, "evicted: {dropped_total}");
+        assert!(
+            s.contains(&ids_in[7]) && !s.contains(&ids_in[0]),
+            "oldest first"
+        );
     }
 }

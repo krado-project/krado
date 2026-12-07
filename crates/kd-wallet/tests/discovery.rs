@@ -35,7 +35,7 @@ impl Public {
 }
 
 impl NodeClient for Public {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, kd_core::ids::Id)> {
         self.get()?.0.tip()
     }
     fn blocks(&self, from: u64, count: u64) -> kd_wallet::Result<Vec<ChainBlock>> {
@@ -50,7 +50,7 @@ impl NodeClient for Public {
     fn f_min(&self, height: u64) -> kd_wallet::Result<u128> {
         self.get()?.0.f_min(height)
     }
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<kd_core::ids::Id> {
         self.get()?.0.send_raw_transaction(tx, w)
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {
@@ -88,7 +88,7 @@ fn connector_through(net: &Net, through: Option<u64>) -> Connector {
     })
 }
 
-fn tip(n: &Shared) -> (u64, [u8; 32]) {
+fn tip(n: &Shared) -> (u64, kd_core::ids::Id) {
     let n = n.lock().unwrap();
     (n.state().tip().height, n.state().tip().id)
 }
@@ -199,7 +199,7 @@ fn incomplete_public_sources_preserve_the_prefix_without_a_conflicting_vote() {
 fn partial_replacement_keeps_the_checked_branch_and_does_not_charge_a_failure() {
     let (a, replacement, _) = same_chain(4);
     mine(&a, BURN, 4);
-    mine(&replacement, [9; 32], 6);
+    mine(&replacement, [9; 52], 6);
     let (net, mut list) = setup(&[(2, &replacement)]);
     let alternate = url(2);
     list.mark_failed(&alternate);
@@ -224,8 +224,8 @@ fn partial_replacement_keeps_the_checked_branch_and_does_not_charge_a_failure() 
 fn cross_check_uses_the_tip_seen_by_the_scan_after_a_reorg() {
     let (a, old, updated) = same_chain(4);
     mine(&a, BURN, 4);
-    mine(&old, [9; 32], 2);
-    mine(&updated, [8; 32], 6);
+    mine(&old, [9; 52], 2);
+    mine(&updated, [8; 52], 6);
     let (net, list) = setup(&[(1, &a), (2, &old)]);
     let alternate = url(2);
     let mut opens = 0;
@@ -331,7 +331,7 @@ fn a_minority_branch_is_detected_and_not_followed() {
         copy_blocks(&a, &m, 1, 4);
         mine(&a, BURN, 4);
         copy_blocks(&a, &b, 5, 8);
-        mine(&m, [9; 32], 2);
+        mine(&m, [9; 52], 2);
         let (net, list) = setup(&[(1, &a), (2, &b), (3, &m)]);
         let (mut d, mut w) = start(&net, list, first);
         let out = d.sync(&mut w).unwrap();

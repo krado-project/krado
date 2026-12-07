@@ -14,8 +14,8 @@ scripts/check-no-tls12.sh
 for c in check_vectors.py check_m1b_vectors.py check_consensus_vectors.py \
          check_bch_asert.py check_m9_vectors.py independent/sponge12_check.py \
          independent/check_d65_vectors.py independent/check_p2pool_vectors.py \
-         independent/check_authsig_vectors.py poseidon_params/check_poseidon_params.py \
-         tests/run_all.py; do
+         poseidon_params/check_poseidon_params.py \
+         field_ext16/check_ext16.py tests/run_all.py; do
     python3 -I "refimpl/$c" >/dev/null || { echo "check.sh: refimpl/$c failed"; python3 -I "refimpl/$c" | grep -v PASS | tail -40; exit 1; }
 done
 # Workspace members only: `--all` would also reformat the vendored Plonky3-recursion

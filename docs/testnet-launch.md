@@ -20,7 +20,7 @@ operators** (run the seed nodes), **aggregator operator(s)**. One person may hol
 | aggregator operator(s) | — | at least one, from the first epoch on (otherwise nothing is claimed or pruned, 05 §5.10); run by the founders, onion-only (O4/O6) |
 | overlay seed endpoints (onion) | `crates/kd-aggregator/src/seeds.rs` `TESTNET` | the launch aggregators' onion overlay endpoints with their ports (D185) |
 | ~~short addresses removed~~ | the whole stack | **done** (D132, 2026-10-23): no short addresses or registry on the testnet |
-| open review items | `docs/state-of-project.md` | the implementation details v1 decisions up to D124 were accepted on 2026-10-22 (D126's derived values, chosen after that review, on 2026-11-19, O19); D127–D173 on 2026-11-15 (O1: accepted where they match Monero, are equivalent, or have no analogue and are sound; the deviations were decided as D176–D186); the implementation details details recorded after that review in `docs/state-of-project.md` were accepted on 2026-11-19 (O19), except the D196 adaptation details (P2Pool zones), still pending |
+| open review items | `docs/state-of-project.md` | the implementation details v1 decisions up to D124 were accepted on 2026-10-22 (D126's derived values, chosen after that review, on 2026-11-19, O19); D127–D173 on 2026-11-15 (O1: accepted where they match Monero, are equivalent, or have no analogue and are sound; the deviations were decided as D176–D186); the implementation details recorded after that review in `docs/state-of-project.md` were accepted on 2026-11-19 (O19), including the D196 adaptation details (P2Pool zones; spec/README.md D196) |
 
 ## 1. Announcement (T − 7…14 days)
 
@@ -133,7 +133,7 @@ scripts/check.sh                                                              # 
 
 `m9_p2p.json` depends on the testnet genesis through the network id and the `Hello` vectors
 (D134); no other vector file does (epoch keys, `R_0` and the RandomX vectors are independent
-of it). The epoch verifier keys do not change.
+of it). The epoch verifier keys do not depend on the genesis either.
 
 ## 3. Release build and checksums
 
@@ -208,7 +208,11 @@ loopback binds), plus `--rpc-onion-bind 127.0.0.1:<port> --rpc-allow-host <name>
 
 ## 5. Aggregator and overlay seeds
 
-On a machine with ≥ 32 cores and ≥ 32 GB RAM, next to its own (preferably `--archive`) node:
+On a large-memory machine, next to its own (preferably `--archive`) node. Roles (measured with the
+default build on a shared 32-vCPU box, `docs/benchmarks/epoch-q128.md` §7.3–§7.5): a leaf prover
+needs ≈ 30 GB per job, an inner or chain prover ≈ 57 GB per job (so `--jobs 2` below wants ≥ 128 GB),
+key generation once 47.9 GB. A full epoch at 28 transactions per block is ≈ 584 box-hours, 25
+32-vCPU boxes for 24 h, with the default build on a quiet box (computed, §7.8); an epoch with fewer transactions needs proportionally less. Start it as:
 
 ```sh
 kd-wallet-rpc --testnet -w aggregator-payouts.db --rpc-bind 127.0.0.1:18490 &
@@ -224,9 +228,10 @@ krado-aggregator --testnet --rpc http://127.0.0.1:28481 \
 
 - The launch aggregators are run by the founders, onion-only (O4/O6): use the Tor-only form
   above.
-- Build it with `scripts/release.sh --flavour native` on the aggregator machine itself (≈ 2×
-  faster provers, `docs/benchmarks/v1-e2e.md` §4, measured before D191 step 2; node proofs are
-  1.50–1.61× slower since, `docs/benchmarks/epoch-params.md` "Poseidon1 node proofs").
+- Build it with `scripts/release.sh --flavour native` on the aggregator machine itself (on a quiet
+  32-vCPU box with AVX-512 at the D396 parameters the native build proved 5.5–6.2× faster than the
+  default build: ≈ 98 box-hours, 5 boxes for a full epoch, computed; prove times per node:
+  `docs/benchmarks/epoch-q128.md` §7.8).
 - The first epoch (720 blocks ≈ 1 day) is claimable once `last(0) + EPOCH_MIN_DEPTH` is reached;
   claims go in epoch order. A pool of operators uses the closed group (`--overlay coordinator` /
   `--overlay helper --follow-assignments-from <coordinator>`, `--overlay-closed`).

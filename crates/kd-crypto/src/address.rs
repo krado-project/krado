@@ -1,7 +1,7 @@
 //! Address and key encoding (spec 01 §1.6, 02 §2.3–2.5, M1a brief).
 //!
 //! Every kind is a long encoding: `payload ‖ chk → F4Jumble → bech32m(hrp)`, with the
-//! 8-byte checksum `chk = SHA3-256("krado/v1/addr-checksum" ‖ u8(len(hrp)) ‖ hrp ‖
+//! 8-byte checksum `chk = SHA3-384("krado/v1/addr-checksum" ‖ u8(len(hrp)) ‖ hrp ‖
 //! payload)[0..8]` (D103, D108). The short address (`kds`) was removed (D132).
 //! bech32m without the 90-character limit, using the same checksum parameters as Zcash
 //! unified addresses (ZIP 316 `Bech32mZip316`: bech32m with code length `4 194 368`).
@@ -28,24 +28,35 @@ use crate::kem::{self, KemError, XWingPublicKey};
 /// Length of the payload checksum `chk` of a long encoding (01 §1.6, D103).
 pub const CHECKSUM_LEN: usize = 8;
 
-/// Length of a payment destination `pd`.
-pub const PD_LEN: usize = 32;
-/// Full address payload: `pd (32) ‖ xwing_pk (1216)`.
+/// Length of a payment destination `pd` or an owner key `ok` (a wide digest, 13 elements; D338,
+/// D369).
+pub const PD_LEN: usize = 52;
+/// Length of `ak` and `nk` (a digest, 9 elements; D337).
+pub const KEY_DIGEST_LEN: usize = 36;
+/// Full address payload: `pd (52) ‖ xwing_pk (1216)`.
 pub const FULL_ADDRESS_LEN: usize = PD_LEN + kem::PUBLIC_KEY_LEN;
-/// Deposit address payload: `pd' (32) ‖ dep (32)`.
-pub const DEPOSIT_ADDRESS_LEN: usize = 64;
-/// Incoming viewing key payload: `view_a (32) ‖ ok_a (32)` (02 §2.3).
-pub const INCOMING_VIEWING_KEY_LEN: usize = 64;
-/// Full viewing key payload: `[t] ‖ view_a (32) ‖ out_a (32) ‖ X_a (32) ‖ nk_a (32)` with the
-/// owner type `t` and `X_a = ak_a` (`t = 0`) or the auth root `A_a` (`t = 1`) (02 §2.3, D172).
-pub const FULL_VIEWING_KEY_LEN: usize = 129;
-/// Mining key payload: `ok_a (32) ‖ mine_a (32)` (02 §2.7, D167).
-pub const MINING_KEY_LEN: usize = 64;
+/// Deposit address payload: `pd' (52) ‖ dep (32)`.
+pub const DEPOSIT_ADDRESS_LEN: usize = PD_LEN + 32;
+/// Incoming viewing key payload: `view_a (32) ‖ ok_a (52)` (02 §2.3).
+pub const INCOMING_VIEWING_KEY_LEN: usize = 32 + PD_LEN;
+/// Full viewing key payload: `[t] ‖ view_a (32) ‖ out_a (32) ‖ ak_a (36) ‖ nk_a (36)` with the
+/// owner type `t`, always 0; types 1 and 2 are reserved (02 §2.3, §2.8, D172, D390).
+pub const FULL_VIEWING_KEY_LEN: usize = 1 + 32 + 32 + 2 * KEY_DIGEST_LEN;
+/// Mining key payload: `ok_a (52) ‖ mine_a (32)` (02 §2.7, D167).
+pub const MINING_KEY_LEN: usize = PD_LEN + 32;
+
+const _: () = assert!(
+    FULL_ADDRESS_LEN == 1268
+        && DEPOSIT_ADDRESS_LEN == 84
+        && INCOMING_VIEWING_KEY_LEN == 84
+        && FULL_VIEWING_KEY_LEN == 137
+        && MINING_KEY_LEN == 84
+);
 
 const BECH32_CHECKSUM_CHARS: usize = 6;
 const MAX_HRP_LEN: usize = 4;
 
-/// Longest valid encoding (a testnet full address, 2 021 characters); longer inputs are
+/// Longest valid encoding (a testnet full address, 2 053 characters); longer inputs are
 /// rejected before parsing.
 pub const MAX_ENCODED_LEN: usize =
     MAX_HRP_LEN + 1 + ((FULL_ADDRESS_LEN + CHECKSUM_LEN) * 8).div_ceil(5) + BECH32_CHECKSUM_CHARS;
@@ -124,7 +135,7 @@ impl AddressKind {
     }
 
     /// Length of the bytes inside the bech32m string: the payload plus the
-    /// [`CHECKSUM_LEN`]-byte checksum (1 256 / 72 / 72 / 136 / 72).
+    /// [`CHECKSUM_LEN`]-byte checksum (1 276 / 92 / 92 / 145 / 92).
     #[must_use]
     pub const fn encoded_len(self) -> usize {
         self.payload_len() + CHECKSUM_LEN
@@ -132,14 +143,14 @@ impl AddressKind {
 
     /// Byte ranges of the payload that hold field-element digests and must be
     /// canonical (every 4-byte little-endian chunk `< p`): `pd` of full and deposit
-    /// addresses, `ok_a` of an IVK, `X_a` (`ak_a` or `A_a`) and `nk_a` of an FVK.
+    /// addresses, `ok_a` of an IVK, `ak_a` and `nk_a` of an FVK.
     #[must_use]
     #[allow(clippy::single_range_in_vec_init)] // a list of ranges, deliberately
     pub const fn digest_ranges(self) -> &'static [Range<usize>] {
         match self {
-            Self::Full | Self::Deposit | Self::MiningKey => &[0..32],
-            Self::IncomingViewingKey => &[32..64],
-            Self::FullViewingKey => &[65..97, 97..129],
+            Self::Full | Self::Deposit | Self::MiningKey => &[0..PD_LEN],
+            Self::IncomingViewingKey => &[32..32 + PD_LEN],
+            Self::FullViewingKey => &[65..101, 101..137],
         }
     }
 
@@ -308,7 +319,7 @@ pub fn validate_payload(kind: AddressKind, payload: &[u8], p: u32) -> Result<(),
 }
 
 /// The payload checksum of an encoding (01 §1.6, D103, D108):
-/// `SHA3-256("krado/v1/addr-checksum" ‖ u8(len(hrp)) ‖ hrp ‖ payload)[0..8]`, with the
+/// `SHA3-384("krado/v1/addr-checksum" ‖ u8(len(hrp)) ‖ hrp ‖ payload)[0..8]`, with the
 /// HRP as written (lowercase, testnet suffix included). HRPs are at most 4 bytes.
 #[must_use]
 pub fn payload_checksum(hrp: &str, payload: &[u8]) -> [u8; CHECKSUM_LEN] {
@@ -437,7 +448,7 @@ pub struct FullAddress {
 }
 
 impl FullAddress {
-    /// The 1248-byte payload.
+    /// The 1268-byte payload.
     #[must_use]
     pub fn to_bytes(&self) -> [u8; FULL_ADDRESS_LEN] {
         let mut out = [0u8; FULL_ADDRESS_LEN];
@@ -446,7 +457,7 @@ impl FullAddress {
         out
     }
 
-    /// Parses a 1248-byte payload, validating `pd` over `p` and the X-Wing key.
+    /// Parses a 1268-byte payload, validating `pd` over `p` and the X-Wing key.
     pub fn from_bytes(bytes: &[u8], p: u32) -> Result<Self, AddressError> {
         check_len(AddressKind::Full, bytes.len())?;
         encoding::check_modulus(p)?;
@@ -562,11 +573,11 @@ mod tests {
             Err(AddressError::UnexpectedKind { .. })
         ));
         assert_eq!(
-            encode(AddressKind::Deposit, Network::Mainnet, &[0u8; 65], P),
+            encode(AddressKind::Deposit, Network::Mainnet, &[0u8; 85], P),
             Err(AddressError::WrongLength {
                 kind: AddressKind::Deposit,
-                expected: 64,
-                actual: 65
+                expected: 84,
+                actual: 85
             })
         );
         // A valid bech32m string with a known HRP but the wrong payload length.
@@ -620,7 +631,7 @@ mod tests {
     #[test]
     fn rejects_nonzero_padding_bits() {
         use bech32::primitives::iter::{ByteIterExt, Fe32IterExt};
-        // A deposit address: 72 encoded bytes = 576 bits → 116 characters with 4 padding
+        // A deposit address: 92 encoded bytes = 736 bits → 148 characters with 4 padding
         // bits. Set one.
         let p = payload(AddressKind::Deposit, 4);
         let hrp = Hrp::parse("kdd").expect("hrp");
@@ -628,7 +639,7 @@ mod tests {
         x.extend_from_slice(&payload_checksum("kdd", &p));
         let data = f4jumble(&x).expect("j");
         let mut fes: Vec<bech32::Fe32> = data.iter().copied().bytes_to_fes().collect();
-        assert_eq!(fes.len(), 116);
+        assert_eq!(fes.len(), 148);
         let last = fes.len() - 1;
         fes[last] = bech32::Fe32::try_from(fes[last].to_u8() | 1).expect("fe");
         let s: String = fes
@@ -659,10 +670,11 @@ mod tests {
     #[test]
     fn encoded_lengths() {
         let want = [
-            (AddressKind::Full, 1256, 2020),
-            (AddressKind::Deposit, 72, 126),
-            (AddressKind::IncomingViewingKey, 72, 126),
-            (AddressKind::FullViewingKey, 137, 230),
+            (AddressKind::Full, 1276, 2052),
+            (AddressKind::Deposit, 92, 158),
+            (AddressKind::IncomingViewingKey, 92, 158),
+            (AddressKind::FullViewingKey, 145, 242),
+            (AddressKind::MiningKey, 92, 158),
         ];
         for (kind, enc, chars) in want {
             assert_eq!(kind.encoded_len(), enc);
@@ -671,7 +683,7 @@ mod tests {
             let t = encode(kind, Network::Testnet, &payload(kind, 5), P).expect("e");
             assert_eq!(t.len(), chars + 1, "{kind:?}");
         }
-        assert_eq!(MAX_ENCODED_LEN, 2021);
+        assert_eq!(MAX_ENCODED_LEN, 2053);
     }
 
     /// bech32m data for `hrp` holding `x` jumbled (no payload checksum added).
@@ -805,7 +817,7 @@ mod tests {
     fn full_address_validates_kem_key() {
         let (_, pk) = kem::keypair_from_seed([1u8; 32]).expect("keygen");
         let fa = FullAddress {
-            pd: [2u8; 32],
+            pd: [2u8; PD_LEN],
             kem_pk: pk,
         };
         let s = fa.encode(Network::Mainnet, P).expect("e");
@@ -815,8 +827,8 @@ mod tests {
             Ok(zeroize::Zeroizing::new(fa.to_bytes().to_vec()))
         );
         let mut bad = fa.to_bytes();
-        bad[32] = 0xff;
-        bad[33] |= 0x0f;
+        bad[PD_LEN] = 0xff;
+        bad[PD_LEN + 1] |= 0x0f;
         assert_eq!(
             encode(AddressKind::Full, Network::Mainnet, &bad, P),
             Err(AddressError::Kem(KemError::InvalidPublicKey))

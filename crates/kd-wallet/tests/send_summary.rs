@@ -1,28 +1,19 @@
-//! The send confirmation shows what the signer shows (07 §7.14): the breakdown of every
-//! transaction from `Wallet::preview_transfer` / `Wallet::preview_consolidation` (payments,
-//! change, fee tier, implied fee) equals the `Summary` of the signing request the transaction
-//! is then built with — for a single payment, a split payment and consolidations, for an
-//! authorized account (the summaries its signer returned) and a type-0 wallet (the summary of
-//! each built transaction). A confirmed build refuses a transaction whose breakdown differs
-//! from the confirmed one before anything is reserved or signed.
+//! The send confirmation shows what is built (07 §7.14): the breakdown of every transaction
+//! from `Wallet::preview_transfer` / `Wallet::preview_consolidation` (payments, change, fee
+//! tier, implied fee) equals the `Summary` of the transaction then built — for a single
+//! payment, a split payment and consolidations. A confirmed build refuses a transaction whose
+//! breakdown differs from the confirmed one before anything is reserved.
 #![allow(clippy::unwrap_used)]
 
 mod common;
 use common::*;
 
-use std::sync::{Arc, Mutex};
-
-use kd_crypto::authsig::{D8, Signature};
-use kd_crypto::seed::Seed;
 use kd_wallet::build::{Consolidation, PendingTx, summary_json};
-use kd_wallet::signer::{
-    Breakdown, Signer, SignerError, SignerStatus, SigningRequest, SoftwareSigner, Summary,
-};
+use kd_wallet::summary::Breakdown;
 use kd_wallet::userdata::CoinStatus;
 use kd_wallet::{TransferRequest, Wallet, WalletError};
 
 const COIN: u64 = 1_000_000_000_000;
-const H: usize = 8;
 
 /// A consolidation of at most `n` transactions.
 fn txs(n: usize) -> Consolidation {
@@ -41,32 +32,6 @@ fn req(dest: &str, amount: u64) -> TransferRequest {
     }
 }
 
-/// The software signer, recording every summary it returned (what it showed the user).
-struct Recorder {
-    inner: SoftwareSigner,
-    shown: Arc<Mutex<Vec<Summary>>>,
-}
-
-impl Signer for Recorder {
-    fn auth_root(&self) -> D8 {
-        self.inner.auth_root()
-    }
-    fn status(&self) -> SignerStatus {
-        Signer::status(&self.inner)
-    }
-    fn restore(&mut self, highest: Option<u32>) -> Result<(), SignerError> {
-        self.inner.restore(highest)
-    }
-    fn sign(&mut self, req: &SigningRequest) -> Result<(Summary, Signature), SignerError> {
-        let (s, sig) = self.inner.sign(req)?;
-        self.shown.lock().unwrap().push(s.clone());
-        Ok((s, sig))
-    }
-    fn next_self_counter(&self) -> Option<u32> {
-        self.inner.next_self_counter()
-    }
-}
-
 fn spendable_total(w: &Wallet) -> u64 {
     w.coins()
         .unwrap()
@@ -80,39 +45,20 @@ fn breakdowns(txs: &[PendingTx]) -> Vec<Breakdown> {
     txs.iter().map(|p| p.summary.breakdown()).collect()
 }
 
-/// An authorized wallet with about 30 spendable coinbase notes whose signer records what it
-/// shows, and a recipient wallet.
-fn setup() -> (Shared, Wallet, Wallet, Arc<Mutex<Vec<Summary>>>) {
+/// A wallet with about 30 spendable coinbase notes and a recipient wallet.
+fn setup() -> (Shared, Wallet, Wallet) {
     let node = new_node();
-    let (a, phrase) = Wallet::create_authorized(
-        None,
-        "",
-        cfg(),
-        Box::new(InProc(node.clone())),
-        "",
-        Some(0),
-        0,
-        H,
-    )
-    .unwrap();
-    let mut a = with_mock_pow(a);
-    let master = Seed::from_phrase(&phrase).unwrap().master("").unwrap();
-    let shown = Arc::new(Mutex::new(Vec::new()));
-    a.set_signer(Box::new(Recorder {
-        inner: SoftwareSigner::new(master.as_bytes(), 0, H, None, &params()).unwrap(),
-        shown: shown.clone(),
-    }))
-    .unwrap();
+    let (mut a, _) = wallet(&node);
     let (b, _) = wallet(&node);
     mine(&node, a.subaddress_pd(0).unwrap(), 100);
     a.sync().unwrap();
-    (node, a, b, shown)
+    (node, a, b)
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn the_preview_is_what_the_signer_shows() {
-    let (node, mut a, b, shown) = setup();
+fn the_preview_is_what_is_built() {
+    let (node, mut a, b) = setup();
     let dest = b.address(0).unwrap();
     let pd_b = b.subaddress_pd(0).unwrap();
 
@@ -130,15 +76,6 @@ fn the_preview_is_what_the_signer_shows() {
         .build_transfer_split_confirmed(&req(&dest, 3 * COIN), &p.txs)
         .unwrap();
     assert_eq!(breakdowns(&built), p.txs);
-    assert_eq!(
-        shown
-            .lock()
-            .unwrap()
-            .iter()
-            .map(Summary::breakdown)
-            .collect::<Vec<_>>(),
-        p.txs
-    );
     let s = &built[0].summary;
     assert_eq!(s.txid, built[0].txid);
     assert_eq!(s.payments[0].0, usize::from(built[0].payment_index));
@@ -158,7 +95,6 @@ fn the_preview_is_what_the_signer_shows() {
     a.broadcast(&built[0].txid).unwrap();
     mine(&node, BURN, 1);
     a.sync().unwrap();
-    shown.lock().unwrap().clear();
 
     // A split payment: one breakdown per transaction, in build order.
     let amount = spendable_total(&a) / 10 * 7;
@@ -177,17 +113,9 @@ fn the_preview_is_what_the_signer_shows() {
         .build_transfer_split_confirmed(&req(&dest, amount), &p.txs)
         .unwrap();
     assert_eq!(breakdowns(&built), p.txs);
-    let seen: Vec<Breakdown> = shown
-        .lock()
-        .unwrap()
-        .iter()
-        .map(Summary::breakdown)
-        .collect();
-    assert_eq!(seen, p.txs);
     for t in &built {
         a.broadcast(&t.txid).unwrap();
     }
-    shown.lock().unwrap().clear();
 
     // Consolidations: no payment, the merged value is change.
     let c = a.preview_consolidation(0, &txs(2)).unwrap();
@@ -195,13 +123,6 @@ fn the_preview_is_what_the_signer_shows() {
     assert!(c.iter().all(|t| t.payments.is_empty() && t.change > 0));
     let built = a.build_consolidation_confirmed(0, &txs(2), &c).unwrap();
     assert_eq!(breakdowns(&built), c);
-    let seen: Vec<Breakdown> = shown
-        .lock()
-        .unwrap()
-        .iter()
-        .map(Summary::breakdown)
-        .collect();
-    assert_eq!(seen, c);
 
     // The JSON the front ends show.
     let j = summary_json(&p.txs, Some(&dest));
@@ -221,10 +142,9 @@ fn the_preview_is_what_the_signer_shows() {
 }
 
 #[test]
-fn a_changed_summary_is_refused_before_signing() {
-    let (_node, mut a, b, shown) = setup();
+fn a_changed_summary_is_refused_before_building() {
+    let (_node, mut a, b) = setup();
     let dest = b.address(0).unwrap();
-    let before = a.signer_status().unwrap().unwrap();
     let locked = a.balance().unwrap().locked;
 
     let p = a.preview_transfer(&req(&dest, 2 * COIN)).unwrap();
@@ -251,9 +171,7 @@ fn a_changed_summary_is_refused_before_signing() {
         a.build_consolidation_confirmed(0, &txs(1), &wrong),
         Err(WalletError::SummaryChanged)
     ));
-    // Nothing was signed (no leaf used) and nothing stays locked.
-    assert_eq!(a.signer_status().unwrap().unwrap(), before);
-    assert!(shown.lock().unwrap().is_empty());
+    // Nothing stays locked.
     assert_eq!(a.balance().unwrap().locked, locked);
     // The confirmed summary itself is built.
     let built = a

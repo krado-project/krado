@@ -2,7 +2,8 @@
 
 from .kdf import sha3_labeled
 
-ZERO32 = b"\x00" * 32
+ID = 48  # SHA3-384 (D340)
+ZERO32 = b"\x00" * ID  # name kept: the zero leaf
 
 
 def leaf(x):
@@ -11,8 +12,8 @@ def leaf(x):
 
 def node(left, right):
     left, right = bytes(left), bytes(right)
-    if len(left) != 32 or len(right) != 32:
-        raise ValueError("node children must be 32 bytes")
+    if len(left) != ID or len(right) != ID:
+        raise ValueError("node children must be 48 bytes")
     return sha3_labeled("node", left + right)
 
 
@@ -20,8 +21,8 @@ def tree_root(leaves):
     """Pad already-leafed values with zero bytes to a power of two, then fold with node()."""
     level = [bytes(x) for x in leaves]
     for x in level:
-        if len(x) != 32:
-            raise ValueError("leaves must be 32 bytes")
+        if len(x) != ID:
+            raise ValueError("leaves must be 48 bytes")
     if not level:
         level = [ZERO32]
     size = 1
@@ -34,6 +35,6 @@ def tree_root(leaves):
 
 
 def merkle_root(leaves):
-    """root(list) = SHA3-256("krado/v1/root" || u64le(len(list)) || tree_root)."""
+    """root(list) = SHA3-384("krado/v1/root" || u64le(len(list)) || tree_root)."""
     leaves = list(leaves)
     return sha3_labeled("root", len(leaves).to_bytes(8, "little") + tree_root(leaves))

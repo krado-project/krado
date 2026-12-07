@@ -22,6 +22,8 @@ kd-pow = { path = "../kd-pow" }
 chacha20poly1305.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+# Parallel first-contact trial decapsulation while scanning (`WalletConfig::scan_threads`).
+rayon = "=1.12.0"
 redb.workspace = true
 ruint.workspace = true
 serde_json.workspace = true

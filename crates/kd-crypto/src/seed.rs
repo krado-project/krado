@@ -1,10 +1,10 @@
-//! 24-word seed (spec 02 §2.1, M1a brief).
+//! 26-word seed (spec 02 §2.1, M1a brief, D341).
 //!
 //! ```text
-//! payload       = entropy (240 bits) ‖ birthday (10 bits) ‖ features (3 bits)      253 bits, MSB-first
-//! payload_bytes = payload packed MSB-first into 32 bytes, last 3 bits zero
-//! checksum      = first 11 bits of SHA3-256("krado/v1/seed-checksum" ‖ payload_bytes)
-//! words         = (payload ‖ checksum) split into 24 groups of 11 bits, MSB-first,
+//! payload       = entropy (256 bits) ‖ birthday (10 bits) ‖ features (3 bits)      269 bits, MSB-first
+//! payload_bytes = payload packed MSB-first into 34 bytes, last 3 bits zero
+//! checksum      = first 17 bits of SHA3-384("krado/v1/seed-checksum" ‖ payload_bytes)
+//! words         = (payload ‖ checksum) split into 26 groups of 11 bits, MSB-first,
 //!                 each indexing the BIP-39 English wordlist
 //! master        = KDF("master", [entropy, passphrase_utf8], 64)
 //! ```
@@ -19,10 +19,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::bip39_english::WORDS;
 use crate::kdf::{self, KdfError, Sha3Label, sha3_labeled};
 
-/// Entropy bytes (240 bits).
-pub const ENTROPY_BYTES: usize = 30;
-/// Number of words of a seed phrase.
-pub const WORD_COUNT: usize = 24;
+/// Entropy bytes (256 bits, Grover ≈ 2^128; D341).
+pub const ENTROPY_BYTES: usize = 32;
+/// Number of words of a seed phrase (286 bits).
+pub const WORD_COUNT: usize = 26;
+/// Checksum bits.
+pub const CHECKSUM_BITS: usize = 17;
+/// Bytes of the packed payload (269 bits).
+pub const PAYLOAD_BYTES: usize = 34;
 /// Largest birthday value (10 bits).
 pub const MAX_BIRTHDAY: u16 = (1 << 10) - 1;
 /// Largest value of the 3-bit features field.
@@ -34,15 +38,21 @@ pub const MASTER_BYTES: usize = 64;
 /// Seconds per birthday month (02 §2.1).
 pub const BIRTHDAY_MONTH_SECONDS: u64 = 2_629_746;
 
-const BITS_BYTES: usize = 33; // 264 bits
+const ENTROPY_BITS: usize = 8 * ENTROPY_BYTES;
+const PAYLOAD_BITS: usize = ENTROPY_BITS + 10 + 3;
+const BITS_BYTES: usize = 36; // 286 bits
+const _: () = assert!(PAYLOAD_BITS + CHECKSUM_BITS == 11 * WORD_COUNT);
+const _: () = assert!(
+    PAYLOAD_BYTES == PAYLOAD_BITS.div_ceil(8) && BITS_BYTES == (11 * WORD_COUNT).div_ceil(8)
+);
 
 /// Errors of the seed module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SeedError {
-    /// The phrase does not have exactly 24 words.
+    /// The phrase does not have exactly 26 words.
     #[error("expected {WORD_COUNT} words, got {count}")]
     WrongWordCount {
-        /// Number of words seen (capped at 25).
+        /// Number of words seen (capped at 27).
         count: usize,
     },
     /// A word is not in the BIP-39 English list.
@@ -71,7 +81,7 @@ pub enum SeedError {
     Kdf(#[from] KdfError),
 }
 
-/// A v1 wallet seed: 240 bits of entropy, a 10-bit birthday and 3 feature bits.
+/// A v1 wallet seed: 256 bits of entropy, a 10-bit birthday and 3 feature bits.
 ///
 /// The `Debug` implementation redacts the entropy; equality is constant-time; the entropy is
 /// zeroised on drop.
@@ -191,7 +201,7 @@ impl Seed {
         })
     }
 
-    /// The 240-bit entropy.
+    /// The 256-bit entropy.
     #[must_use]
     pub const fn entropy(&self) -> &[u8; ENTROPY_BYTES] {
         &self.entropy
@@ -209,31 +219,36 @@ impl Seed {
         self.features
     }
 
-    /// The 253-bit payload packed MSB-first into 32 bytes (last 3 bits zero).
+    /// The 269-bit payload packed MSB-first into 34 bytes (last 3 bits zero).
     #[must_use]
-    pub fn payload_bytes(&self) -> [u8; 32] {
-        let mut out = [0u8; 32];
+    pub fn payload_bytes(&self) -> [u8; PAYLOAD_BYTES] {
+        let mut out = [0u8; PAYLOAD_BYTES];
         out[..ENTROPY_BYTES].copy_from_slice(&self.entropy);
-        put_bits(&mut out, 240, 10, u32::from(self.birthday));
-        put_bits(&mut out, 250, 3, u32::from(self.features));
+        put_bits(&mut out, ENTROPY_BITS, 10, u32::from(self.birthday));
+        put_bits(&mut out, ENTROPY_BITS + 10, 3, u32::from(self.features));
         out
     }
 
-    /// The 11-bit checksum.
+    /// The 17-bit checksum.
     #[must_use]
-    pub fn checksum(&self) -> u16 {
+    pub fn checksum(&self) -> u32 {
         checksum_of(&Zeroizing::new(self.payload_bytes()))
     }
 
     fn bits(&self) -> Zeroizing<[u8; BITS_BYTES]> {
         let mut bits = Zeroizing::new([0u8; BITS_BYTES]);
         let payload = Zeroizing::new(self.payload_bytes());
-        bits[..32].copy_from_slice(&payload[..]);
-        put_bits(&mut bits[..], 253, 11, u32::from(checksum_of(&payload)));
+        bits[..PAYLOAD_BYTES].copy_from_slice(&payload[..]);
+        put_bits(
+            &mut bits[..],
+            PAYLOAD_BITS,
+            CHECKSUM_BITS,
+            checksum_of(&payload),
+        );
         bits
     }
 
-    /// The 24 words of the seed phrase.
+    /// The 26 words of the seed phrase.
     #[must_use]
     pub fn to_words(&self) -> [&'static str; WORD_COUNT] {
         let bits = self.bits();
@@ -246,13 +261,13 @@ impl Seed {
         words
     }
 
-    /// The seed phrase: the 24 words separated by single spaces.
+    /// The seed phrase: the 26 words separated by single spaces.
     #[must_use]
     pub fn to_phrase(&self) -> String {
         self.to_words().join(" ")
     }
 
-    /// Decodes 24 words (exact lowercase BIP-39 English words).
+    /// Decodes 26 words (exact lowercase BIP-39 English words).
     ///
     /// Validates the word count, every word, the checksum, and that features = 0.
     pub fn from_words(words: &[&str]) -> Result<Self, SeedError> {
@@ -269,17 +284,17 @@ impl Seed {
         }
         #[allow(clippy::cast_possible_truncation)] // 10 and 3 bits
         let (birthday, features) = (
-            get_bits(&bits[..], 240, 10) as u16,
-            get_bits(&bits[..], 250, 3) as u8,
+            get_bits(&bits[..], ENTROPY_BITS, 10) as u16,
+            get_bits(&bits[..], ENTROPY_BITS + 10, 3) as u8,
         );
-        let checksum = get_bits(&bits[..], 253, 11);
+        let checksum = get_bits(&bits[..], PAYLOAD_BITS, CHECKSUM_BITS);
         let mut candidate = Self {
             entropy: [0u8; ENTROPY_BYTES],
             birthday,
             features,
         };
         candidate.entropy.copy_from_slice(&bits[..ENTROPY_BYTES]);
-        if u32::from(candidate.checksum()) != checksum {
+        if candidate.checksum() != checksum {
             return Err(SeedError::InvalidChecksum);
         }
         if features != FEATURES_V1 {
@@ -310,9 +325,9 @@ impl Seed {
     }
 }
 
-fn checksum_of(payload_bytes: &[u8; 32]) -> u16 {
+fn checksum_of(payload_bytes: &[u8; PAYLOAD_BYTES]) -> u32 {
     let h = sha3_labeled(Sha3Label::SeedChecksum, payload_bytes);
-    (u16::from(h[0]) << 3) | (u16::from(h[1]) >> 5)
+    (u32::from(h[0]) << 9) | (u32::from(h[1]) << 1) | (u32::from(h[2]) >> 7)
 }
 
 #[cfg(test)]
@@ -360,20 +375,23 @@ mod tests {
     fn bit_layout() {
         let s = Seed::new([0u8; ENTROPY_BYTES], 0b11_0000_0001, 0).expect("seed");
         let p = s.payload_bytes();
-        assert_eq!(p[30], 0b1100_0000);
-        assert_eq!(p[31], 0b0100_0000);
-        // Entropy occupies the first 240 bits verbatim.
+        assert_eq!(p[32], 0b1100_0000);
+        assert_eq!(p[33], 0b0100_0000);
+        // Entropy occupies the first 256 bits verbatim.
         let s = Seed::new(entropy(9), 0, 0).expect("seed");
-        assert_eq!(&s.payload_bytes()[..30], &entropy(9));
-        assert_eq!(&s.payload_bytes()[30..], &[0, 0]);
+        assert_eq!(&s.payload_bytes()[..32], &entropy(9));
+        assert_eq!(&s.payload_bytes()[32..], &[0, 0]);
         // First word = top 11 bits of entropy.
         let e = s.entropy();
         let idx = (usize::from(e[0]) << 3) | (usize::from(e[1]) >> 5);
         assert_eq!(s.to_words()[0], WORDS[idx]);
-        // Bits 253..264 are the checksum, i.e. exactly the last word.
-        let c = usize::from(s.checksum());
-        assert!(c < 2048);
-        assert_eq!(s.to_words()[23], WORDS[c]);
+        // Bits 269..286 are the checksum; its low 11 bits are exactly the last word, its top
+        // 6 bits the low bits of word 24.
+        let c = s.checksum() as usize;
+        assert!(c < 1 << 17);
+        assert_eq!(s.to_words()[25], WORDS[c & 0x7ff]);
+        let w24 = WORDS.binary_search(&s.to_words()[24]).expect("word");
+        assert_eq!(w24 & 0x3f, c >> 11);
     }
 
     #[test]
@@ -381,19 +399,23 @@ mod tests {
         let s = Seed::new(entropy(5), 100, 0).expect("seed");
         let words = s.to_words();
         assert_eq!(
-            Seed::from_words(&words[..23]),
-            Err(SeedError::WrongWordCount { count: 23 })
-        );
-        let mut w25 = words.to_vec();
-        w25.push("abandon");
-        assert_eq!(
-            Seed::from_words(&w25),
+            Seed::from_words(&words[..25]),
             Err(SeedError::WrongWordCount { count: 25 })
+        );
+        assert_eq!(
+            Seed::from_words(&words[..24]),
+            Err(SeedError::WrongWordCount { count: 24 })
+        );
+        let mut w27 = words.to_vec();
+        w27.push("abandon");
+        assert_eq!(
+            Seed::from_words(&w27),
+            Err(SeedError::WrongWordCount { count: 27 })
         );
         let long = format!("{} abandon abandon", s.to_phrase());
         assert_eq!(
             Seed::from_phrase(&long),
-            Err(SeedError::WrongWordCount { count: 25 })
+            Err(SeedError::WrongWordCount { count: 27 })
         );
         let mut bad = words;
         bad[7] = "notaword";
@@ -408,8 +430,8 @@ mod tests {
         );
         // Swap the last word for another: the checksum (or features) must catch it.
         let mut bad = words;
-        let last = WORDS.binary_search(&bad[23]).expect("word");
-        bad[23] = WORDS[(last + 1) % 2048];
+        let last = WORDS.binary_search(&bad[25]).expect("word");
+        bad[25] = WORDS[(last + 1) % 2048];
         assert!(matches!(
             Seed::from_words(&bad),
             Err(SeedError::InvalidChecksum | SeedError::UnsupportedVersion { .. })
@@ -441,8 +463,8 @@ mod tests {
 
     #[test]
     fn checksum_detects_every_single_word_change_mostly() {
-        // Any single-word substitution changes the payload or the checksum; with an 11-bit
-        // checksum, the probability of acceptance is ~2^-11. Check that few slip through.
+        // Any single-word substitution changes the payload or the checksum; with a 17-bit
+        // checksum, the probability of acceptance is ~2^-17. Check that none slips through.
         let s = Seed::new(entropy(11), 3, 0).expect("seed");
         let words = s.to_words();
         let mut accepted = 0;
@@ -456,7 +478,7 @@ mod tests {
                 }
             }
         }
-        assert!(accepted <= 1, "{accepted} corrupted phrases accepted");
+        assert_eq!(accepted, 0, "{accepted} corrupted phrases accepted");
     }
 
     #[test]

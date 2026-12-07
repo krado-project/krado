@@ -1212,15 +1212,9 @@ impl Engine {
                     }
                     let kind = Self::task_kind(ep, e.pos);
                     let cap = eng.task_lease_ms(&ep.m, e.pos);
-                    let stale = eng
-                        .t_ref_ms(&ep.m, e.pos)
-                        .saturating_mul(eng.cfg.steal_refs);
                     let outcome = ep
                         .claims
                         .insert_capped(&e, Origin::Peer(peer), kind, now, cap);
-                    if outcome == ClaimOutcome::New && kind == ClaimKind::Task {
-                        ep.claims.restart_age_if_stale(e.pos, now, stale);
-                    }
                     if matches!(outcome, ClaimOutcome::New | ClaimOutcome::Renewed) {
                         relay.push(e);
                     }
@@ -2446,21 +2440,26 @@ impl Engine {
             // 3. the task claimed for the longest time, once that exceeds `steal_refs · t_ref`
             //    (re-claiming with fresh ids does not reset it: the position's claim age counts).
             if pick.is_none() {
+                // Ties (positions claimed by one message) go by the own random order, so that
+                // idle participants spread over the stale tasks instead of piling onto one.
                 pick = ep
                     .order
                     .iter()
                     .copied()
-                    .filter(|i| !ep.tasks.contains_key(i) && !Self::has_proof(ep, ep.m.task(*i)))
-                    .filter_map(|i| {
+                    .enumerate()
+                    .filter(|(_, i)| {
+                        !ep.tasks.contains_key(i) && !Self::has_proof(ep, ep.m.task(*i))
+                    })
+                    .filter_map(|(rank, i)| {
                         let pos = ep.m.task(i);
                         let since = ep.claims.claimed_since(pos)?;
                         let threshold = self
                             .t_ref_ms(&ep.m, pos)
                             .saturating_mul(self.cfg.steal_refs);
-                        (now.saturating_sub(since) >= threshold).then_some((since, i))
+                        (now.saturating_sub(since) >= threshold).then_some((since, rank, i))
                     })
                     .min()
-                    .map(|(_, i)| (i, true));
+                    .map(|(_, _, i)| (i, true));
             }
             // 4. announced but unavailable.
             if pick.is_none() {

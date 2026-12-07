@@ -172,7 +172,7 @@ mod tests {
     fn a_solved_stamp_verifies_only_for_its_announcement() {
         let mid = [1u8; 32];
         let pid = [2u8; 32];
-        let payees = Payees::from_vec(vec![Pd::new([3; 32]).expect("pd")]).expect("payees");
+        let payees = Payees::from_vec(vec![Pd::new([3; 52]).expect("pd")]).expect("payees");
         let i = input(&mid, &pid, &payees);
         let w = 1 << 10;
         for threads in [1, 4] {
@@ -186,7 +186,7 @@ mod tests {
         assert!(verify(&i, s20, w));
         let other_pid = [9u8; 32];
         let other_mid = [9u8; 32];
-        let other_payees = Payees::from_vec(vec![Pd::new([4; 32]).expect("pd")]).expect("p");
+        let other_payees = Payees::from_vec(vec![Pd::new([4; 52]).expect("pd")]).expect("p");
         for j in [
             StampInput { epoch: 8, ..i },
             StampInput {
@@ -220,7 +220,7 @@ mod tests {
         let pid = [2u8; 32];
         let pds: Vec<Pd> = (0..127u8)
             .map(|k| {
-                let mut b = [0u8; 32];
+                let mut b = [0u8; 52];
                 b[0] = k;
                 Pd::new(b).expect("pd")
             })

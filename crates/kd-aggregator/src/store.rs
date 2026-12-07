@@ -144,13 +144,13 @@ impl DiskStore {
     }
 
     /// The payout `pd` used for `epoch` (kept so that a restart proves under the same one).
-    pub fn pd(&self, epoch: u64) -> Option<[u8; 32]> {
+    pub fn pd(&self, epoch: u64) -> Option<[u8; kd_core::field::WIDE_BYTES]> {
         let b = read_bounded(&self.root.join("pd").join(epoch.to_string()))?;
-        <[u8; 32]>::try_from(b.as_slice()).ok()
+        <[u8; kd_core::field::WIDE_BYTES]>::try_from(b.as_slice()).ok()
     }
 
     /// Records the payout `pd` of `epoch`.
-    pub fn set_pd(&self, epoch: u64, pd: &[u8; 32]) -> std::io::Result<()> {
+    pub fn set_pd(&self, epoch: u64, pd: &[u8; kd_core::field::WIDE_BYTES]) -> std::io::Result<()> {
         write_atomic(&self.root.join("pd").join(epoch.to_string()), pd)
     }
 
@@ -252,14 +252,14 @@ mod tests {
         let bytes = std::fs::read(&p).unwrap();
         std::fs::write(&p, &bytes[..bytes.len() - 1]).unwrap();
         assert_eq!(s.load_node(3, &a, 2, 2), None);
-        s.set_pd(1, &[9; 32]).unwrap();
-        s.set_pd(3, &[8; 32]).unwrap();
+        s.set_pd(1, &[9; 52]).unwrap();
+        s.set_pd(3, &[8; 52]).unwrap();
         assert_eq!(s.gc(2, &[(3, a)]), 2);
         assert_eq!(s.stored_positions(3, &b), vec![]);
         assert_eq!(s.stored_positions(1, &a), vec![]);
         assert_eq!(s.stored_positions(3, &a), vec![(1, 5), (2, 2)]);
         assert!(!s.has_other_manifest(3, &a));
         assert_eq!(s.pd(1), None);
-        assert_eq!(s.pd(3), Some([8; 32]));
+        assert_eq!(s.pd(3), Some([8; 52]));
     }
 }

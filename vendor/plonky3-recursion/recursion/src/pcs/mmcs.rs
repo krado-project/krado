@@ -870,7 +870,7 @@ pub(crate) fn validate_arity4_cap_geometry(
 ///
 /// Total cost: `rate_ext * (2^cap_height - 1)` multiplications, compared to
 /// `(cap_height + rate_ext) * 2^cap_height` for the one-hot + dot-product approach.
-fn select_cap_entry<EF: Field>(
+pub(crate) fn select_cap_entry<EF: Field>(
     circuit: &mut CircuitBuilder<EF>,
     cap: &[Vec<Target>],
     index_bits: &[Target],
@@ -997,6 +997,10 @@ pub struct FriQueryLayout<Challenge> {
     pub group_indices_by_round: Vec<Vec<usize>>,
     /// Per round, per query: the reconstructed evaluation row(s) that round's leaf covers.
     pub rows_by_round: Vec<Vec<Vec<Vec<Challenge>>>>,
+    /// The FRI batching challenge the replayed transcript sampled (krado patch).
+    pub alpha: Challenge,
+    /// The commit-phase folding challenges, one per round (krado patch).
+    pub betas: Vec<Challenge>,
 }
 
 /// Replay the FRI verifier's transcript, returning what its queries depend on.
@@ -1409,6 +1413,8 @@ where
         log_arities,
         group_indices_by_round,
         rows_by_round,
+        alpha,
+        betas,
     })
 }
 

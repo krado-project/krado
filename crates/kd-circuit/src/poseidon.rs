@@ -40,8 +40,8 @@ pub const PARTIAL: usize = KOALABEAR_POSEIDON_PARTIAL_ROUNDS_24;
 pub const HALF_FULL: usize = 4;
 /// Rows per permutation.
 pub const ROWS_PER_PERM: usize = 5;
-/// Rate of the protocol sponge `H` (spec 01 §1.2): `S[0..12]` rate, `S[12..24]` capacity.
-pub const RATE: usize = 12;
+/// Rate of the protocol sponge `H` (spec 01 §1.2, D368): `S[0..11]` rate, `S[11..24]` capacity.
+pub const RATE: usize = 11;
 /// Variables of a partial-round affine form: `S` (24), the S-box outputs `A[0..23]`, and a
 /// constant term.
 pub const FORM_LEN: usize = WIDTH + PARTIAL + 1;

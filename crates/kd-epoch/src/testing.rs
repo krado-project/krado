@@ -16,9 +16,10 @@ use p3_circuit::{Circuit, StatementExport, StatementSchema};
 use p3_circuit_prover::PreparedCircuitProver;
 use p3_field::PrimeCharacteristicRing;
 
-use crate::config::{Challenge, F, NodeConfig, NodeParams};
+use crate::config::{Challenge, DIGEST, F, NodeConfig, NodeParams};
 use crate::error::EpochError;
-use crate::gadgets::basic::{Cb, constant, publics, sponge12_circuit, touch};
+use crate::gadgets::basic::{Cb, constant, publics, touch};
+use crate::gadgets::hash::h13_circuit;
 use crate::geometry::enable_ops;
 use crate::keygen::LeafProvider;
 use crate::leaf::Template;
@@ -34,13 +35,13 @@ use crate::system::{ParamSet, Relation, RelationId};
 pub const SET: ParamSet = ParamSet {
     name: "test-standin",
     node: NodeParams::TEST,
-    tx: kd_circuit::ProofParams::V1,
+    tx: kd_circuit::q128::PARAMS,
     leaf: Profile::fixed([8, 8, 10, 8, 8]),
-    inner: Profile::fixed([12, 10, 14, 13, 14]),
+    inner: Profile::fixed([12, 10, 15, 15, 14]),
 };
 
-/// Public inputs of a stand-in (the statement without its zero tail).
-const INPUTS: usize = STATEMENT_LEN - 2;
+/// Public inputs of a stand-in (the whole statement, D376).
+const INPUTS: usize = STATEMENT_LEN;
 
 fn rel(e: impl core::fmt::Debug) -> EpochError {
     EpochError::Relation(format!("stand-in leaf: {e:?}"))
@@ -98,15 +99,13 @@ pub fn build_circuit_at(
     );
     let mut x = vec![tag];
     x.extend_from_slice(&st);
-    let h = sponge12_circuit(&mut cb, &x).map_err(rel)?;
+    let h = h13_circuit(&mut cb, 0, &x).map_err(rel)?;
     touch(&mut cb, &h);
     let r = cb
-        .recompose_base_coeffs_to_ext_with_coeff_lookups::<F>(&st[..5])
+        .recompose_base_coeffs_to_ext_with_coeff_lookups::<F>(&st[..crate::node::D])
         .map_err(rel)?;
     touch(&mut cb, &[r]);
-    let zero = constant(&mut cb, 0);
-    let mut out = st;
-    out.extend([zero, zero]);
+    let out = st;
     let exports: Vec<StatementExport> = out.iter().map(|&t| StatementExport::Base(t)).collect();
     let schema = cb.set_statement_exports::<F>(&exports).map_err(rel)?;
     let circuit = cb.build().map_err(rel)?;
@@ -188,13 +187,13 @@ impl StandInProver {
         self.run_elements(&st.to_elements())
     }
 
-    /// Witness generation for 56 statement elements (the last two must be zero).
+    /// Witness generation for 58 statement elements.
     pub fn run_elements(&self, st: &[F]) -> Result<Traces<Challenge>, EpochError> {
         let circ = |e: String| EpochError::Circuit(e);
-        if st.len() != STATEMENT_LEN || st[INPUTS..].iter().any(|x| *x != F::ZERO) {
+        if st.len() != STATEMENT_LEN {
             return Err(circ("stand-in statement".into()));
         }
-        let public: Vec<Challenge> = st[..INPUTS].iter().map(|&x| Challenge::from(x)).collect();
+        let public: Vec<Challenge> = st.iter().map(|&x| Challenge::from(x)).collect();
         let mut runner = self.circuit.circuit.runner();
         runner
             .set_public_inputs(&public)
@@ -220,7 +219,7 @@ impl StandInProver {
 }
 
 /// The statement of the keygen sample leaf: one leaf (`c = 1`) of a tree of root level `d`,
-/// epoch 0, `Y = 0^12`.
+/// epoch 0, `Y = 0^DIGEST`.
 pub fn sample_statement(d: u32) -> NodeStatement {
     let dig = |s: u64| core::array::from_fn(|i| F::from_u64(s + i as u64));
     NodeStatement {
@@ -228,7 +227,7 @@ pub fn sample_statement(d: u32) -> NodeStatement {
         d_out: dig(200),
         p: dig(300),
         epoch: 0,
-        y: [F::ZERO; 12],
+        y: [F::ZERO; DIGEST],
         c: 1,
         d,
     }
@@ -245,9 +244,10 @@ pub fn boundary(r: &Digest, tag: u64) -> RecordW {
 /// [`boundary`] with the record at `slot` (tests of the slot pin).
 pub fn boundary_at(r: &Digest, tag: u64, slot: u32) -> RecordW {
     use crate::gadgets::items::rl;
-    let mut rec: Vec<F> = (0..72u64).map(|i| F::from_u64(7 * i + 3)).collect();
+    let n = crate::gadgets::trees::REC_LEN as u64;
+    let mut rec: Vec<F> = (0..n).map(|i| F::from_u64(7 * i + 3)).collect();
     rec[rl::H..rl::H + 4].copy_from_slice(&crate::statement::limbs16_u64(tag));
-    rec[rl::R..rl::R + 12].copy_from_slice(r);
+    rec[rl::R..rl::R + r.len()].copy_from_slice(r);
     let mut z = crate::statement::ZERO;
     let mut siblings = Vec::with_capacity(10);
     for _ in 0..10 {

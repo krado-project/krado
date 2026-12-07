@@ -113,8 +113,20 @@ impl<F: Field> CircuitBuilder<F> {
             let expose = call.out_ctl.get(i).copied().unwrap_or(false);
             output_labels.push(expose.then_some(out_label));
         }
-        for _ in rate_ext..width_ext {
-            output_labels.push(call.return_all_outputs.then_some(out_capacity_label));
+        // krado patch 0019: the compact width-24 shape exposes lane `rate_ext` (a capacity lane)
+        // on the bus as well, when `out_ctl` asks for it.
+        let out_lanes = p3_poseidon_circuit_cols::poseidon_d1_compact_output_lanes(
+            call.config.d(),
+            width_ext,
+            rate_ext,
+        );
+        for i in rate_ext..width_ext {
+            let expose = i < out_lanes && call.out_ctl.get(i).copied().unwrap_or(false);
+            output_labels.push(if expose {
+                Some(out_label)
+            } else {
+                call.return_all_outputs.then_some(out_capacity_label)
+            });
         }
 
         let (op_id, _call_expr_id, outputs) = self.push_non_primitive_op_with_outputs(

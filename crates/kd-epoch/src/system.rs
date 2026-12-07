@@ -3,7 +3,7 @@
 //! `B` and the chain relation `C` — their identifiers, canonical verifier keys and key hashes.
 
 use p3_recursion::artifact::ArtifactLimits;
-use p3_recursion::artifact::custom;
+use p3_recursion::artifact::custom_q128 as custom;
 
 use kd_circuit::ProofParams;
 
@@ -36,31 +36,45 @@ pub struct ParamSet {
 }
 
 /// Fixed heights of the leaf relations (04 §4.5.5).
-const LEAF_V1: Profile = Profile::fixed([17, 11, 17, 15, 11]);
+/// Measured on the transaction proofs without the signature slot (D390; trace heights 2^10 /
+/// 2^12, D384 parameters) with `epoch-tool shapes --set v1-leaf-natural`: natural heights L2
+/// [14, 11, 18, 17, 11], L8 [16, 11, 18, 16, 11], BL/CL [6, 5, 17, 14, 0]. Every height leaves
+/// ≥ 3 % headroom over the largest of the four (D386): CONST 47 572 (L8) of 2^16 (27.4 %),
+/// PUBLIC 1 282 (L2) of 2^11 (37.4 %), ALU 226 084 rows (L2; 1 022 437 operations) of 2^18
+/// (13.8 %), Poseidon1 66 727 (L2) of 2^17 (49.1 %), recompose 1 989 (L2) of 2^12 (51.4 %;
+/// 2^11 would leave 2.9 %).
+const LEAF_V1: Profile = Profile::fixed([16, 11, 18, 17, 12]);
 /// Fixed heights of the inner-profile relations (04 §4.5.5; CONST 2^12 since D193: the
 /// in-circuit verifiers materialise the 2 379 distinct constants of the Poseidon1 table's
 /// constraints).
-const INNER_V1: Profile = Profile::fixed([12, 9, 18, 17, 14]);
+/// Measured at lb3 / 162 queries (D386; `epoch-tool keygen --set v1-lb3q162-i20 --levels 3`):
+/// the largest relations `I03` and `C` use 933 512 / ≈ 933 640 of the 2^20 ALU rows (11.0 %
+/// headroom; 4 198 015 / 4 198 589 ALU ops) and 418 902 / 418 954 of the 2^19 Poseidon rows
+/// (20.1 %); natural heights of I02/I03 are these, B [12, 8, 19, 18, 13]. Under the D390
+/// leaf profile (`epoch-tool keygen --set v1 --levels 3`) `I02`, which verifies leaf
+/// children, uses 910 253 ALU rows (4 104 978 ops, 13.2 %) and 416 316 Poseidon rows
+/// (20.6 %); `I03`, `B` and `C` are unchanged.
+const INNER_V1: Profile = Profile::fixed([12, 9, 20, 19, 14]);
 
 impl ParamSet {
     /// Consensus parameters (v1).
     pub const V1: Self = Self {
         name: "v1",
         node: NodeParams::V1,
-        tx: ProofParams::V1,
+        tx: kd_circuit::q128::PARAMS,
         leaf: LEAF_V1,
         inner: INNER_V1,
     };
 
-    /// Fast, **insecure** node parameters for functional tests (children are real V1
+    /// Fast, **insecure** node parameters for functional tests (children are real Q128
     /// transaction proofs; the consensus leaf profile, a small inner profile that fits the
     /// 2-query in-circuit verifiers).
     pub const TEST: Self = Self {
         name: "test",
         node: NodeParams::TEST,
-        tx: ProofParams::V1,
+        tx: kd_circuit::q128::PARAMS,
         leaf: LEAF_V1,
-        inner: Profile::fixed([12, 10, 14, 13, 14]),
+        inner: Profile::fixed([12, 10, 15, 15, 14]),
     };
 
     /// The verifier-key descriptor: everything the relations depend on besides the circuits.

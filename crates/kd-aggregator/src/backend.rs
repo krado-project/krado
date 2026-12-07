@@ -34,8 +34,8 @@ use kd_core::types::{EpochProof, Proof};
 use kd_epoch::native::{EpochData, LeafJob};
 use kd_epoch::prover::{Node, Prover};
 use kd_epoch::statement::{
-    Dig8, Digest, NodeStatement, PayeeClass, ZERO, elements_n, payee_class, y_chain, y_task,
-    y_upper,
+    Digest, NodeStatement, PD, PayeeClass, Pd as PdFe, ZERO, elements_n, payee_class, y_chain,
+    y_task, y_upper,
 };
 use kd_epoch::{EpochError, RelationId};
 
@@ -47,18 +47,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A 12-element digest of the manifest as circuit elements.
+/// A 13-element digest of the manifest as circuit elements (D370).
 fn dig12(d: &Digest12) -> Digest {
-    elements_n::<12>(d.bytes()).unwrap_or(ZERO)
+    elements_n::<13>(d.bytes()).unwrap_or(ZERO)
 }
 
-/// A `pd` as circuit elements.
-pub fn dig8(pd: &Pd) -> Dig8 {
-    elements_n::<8>(pd.bytes()).unwrap_or_else(zero8)
+/// A `pd` as circuit elements (a wide digest, 13 elements, D338, D369).
+pub fn dig8(pd: &Pd) -> PdFe {
+    elements_n::<PD>(pd.bytes()).unwrap_or_else(zero8)
 }
 
-fn zero8() -> Dig8 {
-    [ZERO[0]; 8]
+fn zero8() -> PdFe {
+    [ZERO[0]; PD]
 }
 
 /// The relation of a node proof at `level` with overlay relation byte `rel`.
@@ -197,8 +197,8 @@ impl EpochWork {
         lock(&self.feed).get(&self.data, i)
     }
 
-    /// The `pd` a node at `level` binds (`0^8` below the task level).
-    pub fn pd_at(&self, level: u8, pd: &Pd) -> Dig8 {
+    /// The `pd` a node at `level` binds (`0^11` below the task level).
+    pub fn pd_at(&self, level: u8, pd: &Pd) -> PdFe {
         if level >= self.k_task {
             dig8(pd)
         } else {
@@ -213,7 +213,7 @@ impl EpochWork {
         if positions.len() != payees.len() {
             return None;
         }
-        let map: BTreeMap<Pos, Dig8> = positions
+        let map: BTreeMap<Pos, PdFe> = positions
             .into_iter()
             .zip(payees.pds().iter().map(dig8))
             .collect();
@@ -228,7 +228,7 @@ impl EpochWork {
         }
     }
 
-    fn y_node(&self, map: &BTreeMap<Pos, Dig8>, level: u8, index: u32) -> Option<Digest> {
+    fn y_node(&self, map: &BTreeMap<Pos, PdFe>, level: u8, index: u32) -> Option<Digest> {
         match payee_class(u32::from(level), self.d) {
             PayeeClass::Below => Some(ZERO),
             PayeeClass::Task => Some(y_task(map.get(&Pos::node(level, index))?)),

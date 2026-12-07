@@ -13,7 +13,7 @@ use kd_p2pool::pool::{Accepted, Pool};
 use ruint::aliases::U256;
 
 /// Solve on the side chain without changing the main chain of either daemon.
-async fn mine_share_only(pool: &Arc<Pool>, main_target: U256) -> [u8; 32] {
+async fn mine_share_only(pool: &Arc<Pool>, main_target: U256) -> [u8; 48] {
     let job = pool.current_template().expect("template");
     for nonce in 0..1_000_000u32 {
         let blob = job.blob(0, nonce.to_le_bytes());
@@ -38,7 +38,7 @@ async fn cold_header_state_retries_without_a_new_main_tip() {
     mine_main(&[&node, &base_node], 129);
     let rpc = MainRpc::new(&url, Duration::from_secs(30)).expect("rpc");
     let info = rpc.info().await.expect("info");
-    let source = pool_node(&url, test_chain(), [1; 32], vec![], None).await;
+    let source = pool_node(&url, test_chain(), [1; 52], vec![], None).await;
     assert!(wait_for(30, || source.pool.current_template().is_some()).await);
     let initial_job = source.pool.current_template().expect("job").id;
     let parent = mine_share_only(&source.pool, info.target).await;
@@ -61,7 +61,7 @@ async fn cold_header_state_retries_without_a_new_main_tip() {
     let late = pool_node(
         &url,
         test_chain(),
-        [2; 32],
+        [2; 52],
         vec![source.net.local_addr().expect("source address")],
         None,
     )
@@ -77,7 +77,7 @@ async fn cold_header_state_retries_without_a_new_main_tip() {
 
     // On a separate cold daemon, the same nonzero-height share must still be eligible
     // for sync-base admission with no stored side parent, not downgraded to an orphan.
-    let base = pool_node(&base_url, test_chain(), [3; 32], vec![], None).await;
+    let base = pool_node(&base_url, test_chain(), [3; 52], vec![], None).await;
     let got = tokio::time::timeout(
         Duration::from_secs(10),
         base.pool.accept_base((*share).clone(), true),

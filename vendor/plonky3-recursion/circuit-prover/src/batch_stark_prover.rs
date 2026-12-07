@@ -181,6 +181,17 @@ const fn poseidon_d1_witness_bus_dim(witness_ctl_scale: u32) -> Option<u32> {
     }
 }
 
+/// Witness-bus dimension of the KoalaBear width-24 D=1 Poseidon1 table (krado patch): the
+/// dimensions of [`poseidon_d1_witness_bus_dim`] and 16 (the KoalaBear extension `X^16 - 3` of
+/// the Q128 profile). No other D=1 table has a degree-16 variant.
+#[inline]
+const fn poseidon1_d1_w24_witness_bus_dim(witness_ctl_scale: u32) -> Option<u32> {
+    match witness_ctl_scale {
+        16 => Some(16),
+        other => poseidon_d1_witness_bus_dim(other),
+    }
+}
+
 /// Applies a Poseidon variant's preprocessing pass to the generic preprocessed columns.
 ///
 /// `prefix` is the variant's CTL bus prefix (e.g. `poseidon1_perm/`); only op types under it
@@ -234,9 +245,15 @@ where
             } else {
                 row_start + w_ext * size_of::<PoseidonPrepInputLimb<u8>>()
             };
-            for j in 0..r_ext {
+            // krado patch 0019: 13 output lanes on the compact width-24 shape.
+            let out_lanes = if compact {
+                p3_poseidon_circuit_cols::poseidon_d1_compact_output_lanes(d, w_ext, r_ext)
+            } else {
+                r_ext
+            };
+            for j in 0..out_lanes {
                 let (o0, ctl_off) = if compact {
-                    (out_base + j, out_base + r_ext + j)
+                    (out_base + j, out_base + out_lanes + j)
                 } else {
                     let o = out_base + j * 2;
                     (o, o + 1)
@@ -488,6 +505,19 @@ macro_rules! impl_table_prover_batch_instances_from_base {
                 unsafe { transmute_traces(traces) };
             self.$base::<SC>(config, packing, t)
         }
+
+        fn batch_instance_d16(
+            &self,
+            config: &SC,
+            packing: &TablePacking,
+            traces: &p3_circuit::tables::Traces<
+                p3_field::extension::BinomialExtensionField<p3_batch_stark::Val<SC>, 16>,
+            >,
+        ) -> Option<BatchTableInstance<SC>> {
+            let t: &p3_circuit::tables::Traces<p3_batch_stark::Val<SC>> =
+                unsafe { transmute_traces(traces) };
+            self.$base::<SC>(config, packing, t)
+        }
     };
 }
 
@@ -721,7 +751,7 @@ where
     /// `#[derive(Deserialize)]` can bypass.
     pub fn validate(&self) -> Result<(), ProofMetadataError> {
         match self.ext_degree {
-            1 | 2 | 4 | 5 | 6 | 8 => {}
+            1 | 2 | 4 | 5 | 6 | 8 | 16 => {}
             d => return Err(ProofMetadataError::UnsupportedExtDegree(d)),
         }
         self.rows.validate()?;
@@ -873,6 +903,9 @@ where
             8 => {
                 Self::from_independently_trusted_builtin_artifact_degree::<8>(config, parts, common)
             }
+            16 => Self::from_independently_trusted_builtin_artifact_degree::<16>(
+                config, parts, common,
+            ),
             other => Err(BatchStarkProverError::UnsupportedDegree(other)),
         }
     }
@@ -1728,9 +1761,26 @@ where
     }
 }
 
+/// krado patch: degree-16 circuits (KoalaBear `X^16 - 3`) register the D=1 width-24 table.
+impl<SC> RegisterPoseidon1ForExt<16, SC> for ()
+where
+    SC: StarkGenericConfig + 'static + Send + Sync,
+    Val<SC>: StarkField + BinomiallyExtendable<4>,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    fn register_poseidon1(prover: &mut BatchStarkProver<SC>, config: Poseidon1Config) {
+        prover.register_table_prover(Box::new(Poseidon1Prover::new(
+            config,
+            ConstraintProfile::Standard,
+        )));
+    }
+}
+
 /// Dispatch a runtime extension degree to a `const D` monomorphization.
 ///
-/// The single supported-degree list (1, 2, 4, 5, 6, 8) lives here so the prove and
+/// The single supported-degree list (1, 2, 4, 5, 6, 8, and 16 since the krado degree-16
+/// patch) lives here so the prove and
 /// verify entry points cannot drift. `$body` is evaluated with `$d` bound as a
 /// `const usize` for each supported degree; any other degree yields
 /// [`BatchStarkProverError::UnsupportedDegree`].
@@ -1759,6 +1809,10 @@ macro_rules! dispatch_by_ext_degree {
             }
             8 => {
                 const $d: usize = 8;
+                $body
+            }
+            16 => {
+                const $d: usize = 16;
                 $body
             }
             other => Err(BatchStarkProverError::UnsupportedDegree(other)),
@@ -2232,6 +2286,11 @@ where
                     let t: &Traces<p3_field::extension::QuinticTrinomialExtensionField<Val<SC>>> =
                         unsafe { transmute_traces(traces) };
                     prover.batch_instance_d5(&self.config, packing, t)
+                }
+                16 => {
+                    let t: &Traces<BinomialExtensionField<Val<SC>, 16>> =
+                        unsafe { transmute_traces(traces) };
+                    prover.batch_instance_d16(&self.config, packing, t)
                 }
                 _ => None,
             };
@@ -3326,6 +3385,18 @@ where
         Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
 {
     vec![Box::new(Poseidon1AirBuilder::<5>)]
+}
+
+/// Poseidon1 AIR builders for `D = 16` circuit traces (krado patch: KoalaBear `X^16 - 3`, the
+/// Q128 profile; only the width-24 D=1 table builds).
+pub fn poseidon1_air_builders_d16<SC>() -> Vec<Box<dyn NpoAirBuilder<SC, 16>>>
+where
+    SC: StarkGenericConfig + 'static + Send + Sync,
+    Val<SC>: StarkField,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    vec![Box::new(Poseidon1AirBuilder::<16>)]
 }
 
 /// Returns a type-erased Recompose preprocessor.

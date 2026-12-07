@@ -16,6 +16,7 @@ use crate::input_contract::FriOpeningLayout;
 use crate::input_contract::stark_layout::NativeStarkLayout;
 use crate::ops::PermConfig;
 use crate::pcs::fri::targets::{FriPrivateAdvice, InputProofTargets, MerkleCapTargets};
+use crate::pcs::rate_squeeze::MmcsHashGeometry;
 use crate::traits::{CheckedRecursive, RecursiveExtensionMmcs, RecursiveMmcs};
 use crate::verifier::{InputResourceUsage, VerificationError, VerifierLimits};
 
@@ -118,6 +119,28 @@ pub trait CheckedFriCommitment<EF: p3_field::Field>: CheckedRecursive<EF> {
     ) -> Result<usize, VerificationError>
     where
         I: Iterator<Item = usize> + Clone;
+
+    /// [`Self::validate_fri_cap`] under an MMCS hash geometry (krado patch, pq128 §2.3). Only
+    /// the built-in Merkle cap supports [`MmcsHashGeometry::RateSqueeze`].
+    fn validate_fri_cap_with_geometry<I>(
+        input: &Self::Input,
+        permutation: PermConfig,
+        geometry: MmcsHashGeometry,
+        index_bit_len: usize,
+        heights: I,
+    ) -> Result<usize, VerificationError>
+    where
+        I: Iterator<Item = usize> + Clone,
+    {
+        match geometry {
+            MmcsHashGeometry::TableMerkle => {
+                Self::validate_fri_cap(input, permutation, index_bit_len, heights)
+            }
+            MmcsHashGeometry::RateSqueeze => Err(VerificationError::InvalidProofShape(
+                "commitment does not support the rate-squeeze MMCS geometry".into(),
+            )),
+        }
+    }
 }
 
 pub(crate) fn checked_cap_public_values_len<EF: p3_field::Field>(
@@ -189,6 +212,27 @@ where
         super::targets::validate_merkle_cap_context::<F, EF, DIGEST_ELEMS, I>(
             input,
             permutation,
+            index_bit_len,
+            heights,
+        )?;
+        <Self as CheckedFriCommitment<EF>>::checked_fri_public_values_len(input)?;
+        Ok(input.num_roots())
+    }
+
+    fn validate_fri_cap_with_geometry<I>(
+        input: &Self::Input,
+        permutation: PermConfig,
+        geometry: MmcsHashGeometry,
+        index_bit_len: usize,
+        heights: I,
+    ) -> Result<usize, VerificationError>
+    where
+        I: Iterator<Item = usize> + Clone,
+    {
+        super::targets::validate_merkle_cap_context_with_geometry::<F, EF, DIGEST_ELEMS, I>(
+            input,
+            permutation,
+            geometry,
             index_bit_len,
             heights,
         )?;
@@ -986,8 +1030,13 @@ where
                 .unwrap_or(0);
             checked_pow2(log_height, "input cap height").unwrap_or(0)
         });
-        input_roots[ordinal] =
-            RI::Commitment::validate_fri_cap(cap, permutation, index_bit_len, heights)?;
+        input_roots[ordinal] = RI::Commitment::validate_fri_cap_with_geometry(
+            cap,
+            permutation,
+            recursive.mmcs_hash_geometry(),
+            index_bit_len,
+            heights,
+        )?;
     }
 
     let mut phase_roots = [0usize; usize::BITS as usize];
@@ -999,9 +1048,10 @@ where
             .checked_sub(arity)
             .ok_or_else(|| invalid("FRI phase schedule underflows"))?;
         let height = checked_pow2(current, "phase cap height")?;
-        phase_roots[round] = RF::Commitment::validate_fri_cap(
+        phase_roots[round] = RF::Commitment::validate_fri_cap_with_geometry(
             cap,
             permutation,
+            recursive.mmcs_hash_geometry(),
             index_bit_len,
             [height].into_iter(),
         )?;

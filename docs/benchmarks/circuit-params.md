@@ -1,8 +1,16 @@
 # Transaction circuit: layout and proof parameters (M3)
 
+> *Record.* This file predates D390, which removed owner type 1 and the transaction signature slot before publication; the current transaction-proof shape is in spec 04 §4.1 and D391.
+
 The production transaction circuit lives in `crates/kd-circuit`. This file records its trace
-layout and the consensus proof parameters `ProofParams::V1`, with the output of the project
+layout and the proof parameters `ProofParams::V1`, with the output of the project
 soundness calculator (`refimpl/soundness/fri_soundness.py`) for the exact final shapes.
+
+**Since D350 the consensus proof system is Q128** (same AIR and layout, §1; challenge field of
+degree 16, 13-element Merkle digests, 285 queries): parameters, soundness and measurements in
+[`q128.md`](q128.md), its `WITNESS_MAX` sample (D351) in `q128.md` §6, weights and limits in
+`docs/design/pq128-consensus.md`. §2–§4 below describe V1, kept as the benchmark baseline
+(`kd_circuit::v1`, `examples/circuit.rs --profile v1`, `scripts/soundness.sh v1`).
 Measurements and the parameter comparison: [`circuit.md`](circuit.md). Decisions: D44 (proven
 unique-decoding sets), D45 (proof-internal geometry), D47 (Plonky3 0.9.0-rc.2), D49 (this layout
 and parameter set), D153 (the signature slot: 81 columns, the block layout, heights 2 048 /

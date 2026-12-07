@@ -60,6 +60,10 @@ const FRAMING: u64 = 16 * 1024;
 /// Bytes of an encoded transaction at most (the fixed shapes are a few hundred bytes; the
 /// bound is generous).
 const TX_BYTES: u64 = 64 * 1024;
+/// Hex bytes of the transactions supplied to `validate_block_template` at most: they come from
+/// one `ShareTxs` frame, and a relayed block is one frame too (`MAX_FRAME_LEN`, 32 MiB). 64
+/// Q128 transactions (1.30 MB `WITNESS_MAX`, D350) would be ~166 MB of hex; this is 65 MiB.
+const SUPPLIED_MAX: u32 = 2 * kd_p2p::MAX_FRAME_LEN + (1 << 20);
 /// The method is looked for again once this many more bytes of an unknown body arrived.
 const SNIFF_STEP: usize = 1024;
 
@@ -106,7 +110,8 @@ pub struct Limits {
     /// `submit_epoch_proof`: the hex of the largest epoch-proof object.
     epoch_proof: u32,
     /// `validate_block_template`: a header, a coinbase and the `txid`s (within
-    /// [`TEMPLATE_BODY`]) plus 64 supplied transactions of the `send_raw_transaction` limit.
+    /// [`TEMPLATE_BODY`]) plus 64 supplied transactions of the `send_raw_transaction` limit, at
+    /// most one frame of them in hex ([`SUPPLIED_MAX`]).
     validate: u32,
 }
 
@@ -122,7 +127,7 @@ impl Limits {
         Self {
             block,
             tx,
-            validate: TEMPLATE_BODY.saturating_add(tx.saturating_mul(64)),
+            validate: TEMPLATE_BODY.saturating_add(tx.saturating_mul(64).min(SUPPLIED_MAX)),
             epoch_proof: hex(
                 u64::try_from(kd_core::types::MAX_EPOCH_PROOF_OBJECT_BYTES).unwrap_or(u64::MAX)
             ),
@@ -724,7 +729,9 @@ mod tests {
         let l = Limits::new(&p, Arc::clone(&block));
         let tx = l.of(Some("send_raw_transaction"), true);
         assert!(u64::from(tx.body) >= 2 * p.witness_max[1], "{tx:?}");
-        assert!(tx.body < 1 << 20, "{tx:?}");
+        // The largest witness and transaction in hex, plus the framing: no more (D350).
+        let most = 2 * (TX_BYTES + p.witness_max.iter().max().copied().unwrap_or(0)) + FRAMING;
+        assert!(u64::from(tx.body) <= most, "{tx:?}");
         assert_eq!(l.of(Some("send_raw_transaction"), false), tx);
         for m in ["get_info", "get_blocks", "get_mempool", "nonsense"] {
             assert_eq!(l.of(Some(m), true), SMALL, "{m}");
@@ -739,9 +746,14 @@ mod tests {
         ] {
             assert_eq!(l.of(Some(m), true), SMALL, "{m}");
         }
-        // A share's txids and 64 supplied transactions (D184).
+        // A share's txids and 64 supplied transactions (D184), at most one frame of them.
         let v = l.of(Some("validate_block_template"), false);
-        assert!(v.body >= TEMPLATE_BODY + 64 * tx.body, "{v:?}");
+        assert_eq!(
+            v.body,
+            TEMPLATE_BODY + (64 * tx.body).min(SUPPLIED_MAX),
+            "{v:?}"
+        );
+        assert!(v.body - TEMPLATE_BODY >= 2 * kd_p2p::MAX_FRAME_LEN, "{v:?}");
         assert!(v.values > 6_144 + 2 * 64, "{v:?}");
         assert_eq!(l.of(Some("submit_block"), false).body, 81_048_576);
         block.store(90_000_000, Ordering::Relaxed);

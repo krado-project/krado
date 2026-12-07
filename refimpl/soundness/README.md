@@ -98,7 +98,9 @@ reports `ε(T)` itself at the configured budget `T`.
     the same bound by Cor. 4.4.
 * **Query phase**, ethSTARK Thm 5 item 5 / BCIKS20 Thm 8.3: `ε = α^s`.
 * With `m` not given, every admissible `m ≥ 3` (those with `η > 0`, capped at
-  1000) is evaluated, and the best one is kept.
+  1000) is evaluated, and the best one is kept: best classical total by default,
+  best `quantum_bits` with `--objective quantum` (which also makes `--min-queries`
+  target the quantum figure; `docs/design/pq128-jbr.md` §5).
 
 ### Unique-decoding regime (UDR)
 

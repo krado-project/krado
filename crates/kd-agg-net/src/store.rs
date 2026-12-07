@@ -179,7 +179,7 @@ mod tests {
     use crate::payee::{Payees, Pd};
 
     fn proof(index: u32, pd: u8) -> Arc<NodeProof> {
-        let mut b = [0u8; 32];
+        let mut b = [0u8; 52];
         b[0] = pd;
         Arc::new(NodeProof {
             epoch: 1,

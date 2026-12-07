@@ -1,8 +1,8 @@
 //! The nullifier tree: an indexed Merkle tree (spec 05 §5.3, D69).
 //!
-//! Leaves `(v, u)` form a linked list sorted by value (`u` the next larger nullifier, `0^8`
+//! Leaves `(v, u)` form a linked list sorted by value (`u` the next larger nullifier, `0^9`
 //! meaning none) and are appended in insertion order to a depth-40 tree with `H2` nodes and
-//! wide digests; the sentinel `(0^8, 0^8)` sits at index 0.
+//! wide digests; the sentinel `(0^9, 0^9)` sits at index 0.
 //!
 //! Representation: the leaves in insertion order, a sorted index `value → position` (the
 //! low-leaf lookup of an insertion), and a cache of the tree levels `6 … 40`; the six lowest
@@ -13,11 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use kd_core::field::{DIGEST_BYTES, WIDE_BYTES};
 use kd_core::tree::Compress;
 use kd_core::types::{Digest, WideDigest};
-use kd_crypto::poseidon::DS_NFLEAF;
-
-use crate::sigma::widen;
 
 /// `NF_TREE_DEPTH`.
 pub const NF_TREE_DEPTH: usize = 40;
@@ -29,61 +27,67 @@ const CACHE_LEVEL: usize = 6;
 /// A leaf `(v, u)` of the nullifier tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NfLeaf {
-    /// The value `v` (a nullifier, or `0^8` for the sentinel).
+    /// The value `v` (a nullifier, or `0^9` for the sentinel).
     pub value: Digest,
-    /// The next larger value in the set, `0^8` meaning none.
+    /// The next larger value in the set, `0^9` meaning none.
     pub next: Digest,
 }
 
+/// Bytes of an encoded leaf `value ‖ next`.
+pub const NF_LEAF_BYTES: usize = 2 * DIGEST_BYTES;
+
 impl NfLeaf {
-    /// The sentinel leaf `(0^8, 0^8)`.
+    /// The sentinel leaf `(0^9, 0^9)`.
     pub const SENTINEL: Self = Self {
-        value: [0; 32],
-        next: [0; 32],
+        value: [0; DIGEST_BYTES],
+        next: [0; DIGEST_BYTES],
     };
 
-    /// `nf_leaf(v, u) = H2(v ‖ [DS_NFLEAF, 0], u ‖ [0, 0])`.
+    /// `nf_leaf(v, u) = f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (05 §5.3, D371).
     pub fn hash(&self, c: &impl Compress) -> WideDigest {
-        c.h2(&widen(&self.value, DS_NFLEAF, 0), &widen(&self.next, 0, 0))
+        c.nf_leaf(&self.value, &self.next)
     }
 
-    /// `value ‖ next`, 64 bytes (the snapshot chunk format, 06 §6.7).
-    pub fn encode(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        out[..32].copy_from_slice(&self.value);
-        out[32..].copy_from_slice(&self.next);
+    /// `value ‖ next`, 72 bytes (the snapshot chunk format, 06 §6.7).
+    pub fn encode(&self) -> [u8; NF_LEAF_BYTES] {
+        let mut out = [0u8; NF_LEAF_BYTES];
+        out[..DIGEST_BYTES].copy_from_slice(&self.value);
+        out[DIGEST_BYTES..].copy_from_slice(&self.next);
         out
     }
 
     /// Decode `value ‖ next` (both canonical digests).
     pub fn decode(b: &[u8]) -> Option<Self> {
-        if b.len() != 64 || !kd_core::wire::is_canonical(b) {
+        if b.len() != NF_LEAF_BYTES || !kd_core::wire::is_canonical(b) {
             return None;
         }
-        let mut value = [0u8; 32];
-        let mut next = [0u8; 32];
-        value.copy_from_slice(&b[..32]);
-        next.copy_from_slice(&b[32..]);
+        let mut value = [0u8; DIGEST_BYTES];
+        let mut next = [0u8; DIGEST_BYTES];
+        value.copy_from_slice(&b[..DIGEST_BYTES]);
+        next.copy_from_slice(&b[DIGEST_BYTES..]);
         Some(Self { value, next })
     }
 }
 
-/// Sort key of a digest: its elements with element 7 first, so that the derived order is the
-/// digest order of 05 §5.3 (lexicographic, element 7 most significant).
+/// Elements of a digest.
+const NF_ELEMS: usize = DIGEST_BYTES / 4;
+
+/// Sort key of a digest: its elements with element 8 first, so that the derived order is the
+/// digest order of 05 §5.3 (lexicographic, element 8 most significant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NfKey([u32; 8]);
+pub struct NfKey([u32; NF_ELEMS]);
 
 impl NfKey {
     /// Key of a byte-form digest.
     pub fn of(d: &Digest) -> Self {
         Self(core::array::from_fn(|i| {
-            let j = 7 - i;
+            let j = NF_ELEMS - 1 - i;
             u32::from_le_bytes([d[4 * j], d[4 * j + 1], d[4 * j + 2], d[4 * j + 3]])
         }))
     }
 
     fn is_zero(&self) -> bool {
-        self.0 == [0; 8]
+        self.0 == [0; NF_ELEMS]
     }
 }
 
@@ -124,7 +128,7 @@ pub fn chunk_len(nf_count: u64, index: u64) -> Option<u64> {
 }
 
 /// Root of a snapshot chunk (06 §6.9): the height-16 subtree over `leaves` (at most `2^16`,
-/// in insertion order) with `nf_leaf` per leaf and `0^10` for the empty slots after them.
+/// in insertion order) with `nf_leaf` per leaf and `0^11` for the empty slots after them.
 pub fn chunk_root(c: &impl Compress, leaves: &[NfLeaf]) -> Option<WideDigest> {
     if leaves.len() as u64 > CHUNK_LEAVES {
         return None;
@@ -163,9 +167,9 @@ pub fn root_from_chunk_roots(c: &impl Compress, roots: &[WideDigest]) -> Option<
     Some(level.first().copied().unwrap_or(empty[NF_TREE_DEPTH]))
 }
 
-/// Roots of empty subtrees `E_0 … E_40` (`E_0 = 0^10`, `E_{k+1} = H2(E_k, E_k)`).
+/// Roots of empty subtrees `E_0 … E_40` (`E_0 = 0^11`, `E_{k+1} = H2(E_k, E_k)`).
 pub fn empty_roots(c: &impl Compress) -> Vec<WideDigest> {
-    let mut e = vec![[0u8; 40]; NF_TREE_DEPTH + 1];
+    let mut e = vec![[0u8; WIDE_BYTES]; NF_TREE_DEPTH + 1];
     for k in 0..NF_TREE_DEPTH {
         e[k + 1] = c.h2(&e[k], &e[k]);
     }
@@ -255,7 +259,7 @@ impl NullifierTree {
             ..NfDelta::default()
         };
         d.leaves.insert(0, NfLeaf::SENTINEL);
-        d.added.insert(NfKey::of(&[0; 32]), 0);
+        d.added.insert(NfKey::of(&[0; DIGEST_BYTES]), 0);
         d.appended = 1;
         d.dirty.insert(0);
         let _ = t.commit(c, d);
@@ -266,7 +270,9 @@ impl NullifierTree {
     /// nullifier tree (sentinel first, values distinct, `next` pointers forming the sorted
     /// list, at most `2^40` leaves).
     pub fn from_leaves(c: &impl Compress, leaves: Vec<NfLeaf>) -> Option<Self> {
-        if leaves.first().map(|l| l.value) != Some([0; 32]) || leaves.len() as u64 > NF_CAPACITY {
+        if leaves.first().map(|l| l.value) != Some([0; DIGEST_BYTES])
+            || leaves.len() as u64 > NF_CAPACITY
+        {
             return None;
         }
         let mut order = BTreeMap::new();
@@ -318,7 +324,7 @@ impl NullifierTree {
             .unwrap_or(self.empty[NF_TREE_DEPTH])
     }
 
-    /// True if `v` is in the nullifier set (the sentinel value `0^8` is not a nullifier).
+    /// True if `v` is in the nullifier set (the sentinel value `0^9` is not a nullifier).
     pub fn contains(&self, v: &Digest) -> bool {
         let k = NfKey::of(v);
         !k.is_zero() && self.order.contains_key(&k)
@@ -351,9 +357,9 @@ impl NullifierTree {
             .collect()
     }
 
-    /// Low leaf of `v`: the index and leaf `(lv, lu)` with `lv < v` and (`lu = 0^8` or
+    /// Low leaf of `v`: the index and leaf `(lv, lu)` with `lv < v` and (`lu = 0^9` or
     /// `v < lu`) — the non-membership witness of `v` (05 §5.3). `None` if `v` is in the set or
-    /// `v = 0^8`.
+    /// `v = 0^9`.
     pub fn low_leaf(&self, v: &Digest) -> Option<(u64, NfLeaf)> {
         let d = NfDelta {
             base: self.count(),
@@ -503,7 +509,7 @@ impl NullifierTree {
     fn apply_nodes(&mut self, nodes: HashMap<(usize, u64), WideDigest>, n: u64) {
         for k in CACHE_LEVEL..=NF_TREE_DEPTH {
             let len = usize::try_from(ceil_shift(n, k)).unwrap_or(usize::MAX);
-            self.cache[k - CACHE_LEVEL].resize(len, [0; 40]);
+            self.cache[k - CACHE_LEVEL].resize(len, [0; WIDE_BYTES]);
         }
         for ((k, j), node) in nodes {
             if let Some(slot) = usize::try_from(j)
@@ -584,9 +590,9 @@ mod tests {
         fn h2(&self, a: &WideDigest, b: &WideDigest) -> WideDigest {
             let h = kd_crypto::kdf::sha3_labeled_parts(kd_crypto::kdf::Sha3Label::Node, &[a, b]);
             let g = kd_crypto::kdf::sha3_labeled_parts(kd_crypto::kdf::Sha3Label::Leaf, &[a, b]);
-            let mut out = [0u8; 40];
-            out[..32].copy_from_slice(&h);
-            out[32..].copy_from_slice(&g[..8]);
+            let mut out = [0u8; WIDE_BYTES];
+            out[..48].copy_from_slice(&h[..48]);
+            out[48..].copy_from_slice(&g[..4]);
             for ch in out.chunks_exact_mut(4) {
                 ch[3] &= 0x3f;
             }
@@ -594,8 +600,8 @@ mod tests {
         }
     }
 
-    fn nf(elems: [u32; 8]) -> Digest {
-        let mut d = [0u8; 32];
+    fn nf(elems: [u32; 9]) -> Digest {
+        let mut d = [0u8; DIGEST_BYTES];
         for (c, e) in d.chunks_exact_mut(4).zip(elems) {
             c.copy_from_slice(&e.to_le_bytes());
         }
@@ -639,19 +645,19 @@ mod tests {
         assert_eq!(t.count(), 1);
         assert_eq!(t.leaves(), &[NfLeaf::SENTINEL]);
         assert_eq!(t.root(), naive_root(&T, &[NfLeaf::SENTINEL]));
-        assert!(!t.contains(&[0; 32]));
+        assert!(!t.contains(&[0; DIGEST_BYTES]));
     }
 
     #[test]
     fn insert_rules_and_adversarial_values() {
         let c = T;
         let mut t = NullifierTree::new(&c);
-        let a = nf([5, 0, 0, 0, 0, 0, 0, 1]);
-        let b = nf([1, 0, 0, 0, 0, 0, 0, 2]); // larger than a: element 7 decides
-        let top = nf([kd_core::field::P - 1; 8]); // the largest digest
-        let low = nf([1, 0, 0, 0, 0, 0, 0, 0]); // the smallest nullifier
+        let a = nf([5, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let b = nf([1, 0, 0, 0, 0, 0, 0, 0, 2]); // larger than a: element 8 decides
+        let top = nf([kd_core::field::P - 1; 9]); // the largest digest
+        let low = nf([1, 0, 0, 0, 0, 0, 0, 0, 0]); // the smallest nullifier
         let mut d = t.begin();
-        assert_eq!(t.insert(&mut d, &[0; 32]), Err(NfError::Zero));
+        assert_eq!(t.insert(&mut d, &[0; DIGEST_BYTES]), Err(NfError::Zero));
         t.insert(&mut d, &b).expect("b");
         assert_eq!(t.insert(&mut d, &b), Err(NfError::Duplicate));
         t.insert(&mut d, &a).expect("a"); // between the sentinel and b
@@ -669,7 +675,7 @@ mod tests {
         assert_eq!(t.leaf(0).map(|l| l.next), Some(low));
         assert_eq!(t.leaf(1).map(|l| l.next), Some(top));
         assert_eq!(t.leaf(2).map(|l| l.next), Some(b));
-        assert_eq!(t.leaf(3).map(|l| l.next), Some([0; 32]));
+        assert_eq!(t.leaf(3).map(|l| l.next), Some([0; DIGEST_BYTES]));
         assert_eq!(t.leaf(4).map(|l| l.next), Some(a));
         for v in [a, b, top, low] {
             assert!(t.contains(&v));
@@ -678,10 +684,10 @@ mod tests {
             assert_eq!(t.insert(&mut d, &v), Err(NfError::Spent));
         }
         // Non-membership witnesses.
-        let mid = nf([6, 0, 0, 0, 0, 0, 0, 1]);
+        let mid = nf([6, 0, 0, 0, 0, 0, 0, 0, 1]);
         assert_eq!(t.low_leaf(&mid), Some((2, NfLeaf { value: a, next: b })));
         assert_eq!(
-            t.low_leaf(&nf([0, 0, 0, 0, 0, 0, 0, 3])).map(|x| x.0),
+            t.low_leaf(&nf([0, 0, 0, 0, 0, 0, 0, 0, 3])).map(|x| x.0),
             Some(1)
         );
         // Undo restores exactly.
@@ -705,7 +711,7 @@ mod tests {
                 x = x
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1_442_695_040_888_963_407);
-                let e: [u32; 8] = core::array::from_fn(|i| {
+                let e: [u32; 9] = core::array::from_fn(|i| {
                     u32::try_from((x >> (i * 3)) % u64::from(kd_core::field::P)).unwrap_or(0)
                 });
                 t.insert(&mut d, &nf(e)).expect("fresh");
@@ -751,11 +757,15 @@ mod tests {
     fn snapshot_chunks_of_a_two_chunk_tree() {
         let c = T;
         let n = CHUNK_LEAVES + 1000;
-        let v = |i: u64| nf([u32::try_from(i).unwrap_or(0), 0, 0, 0, 0, 0, 0, 0]);
+        let v = |i: u64| nf([u32::try_from(i).unwrap_or(0), 0, 0, 0, 0, 0, 0, 0, 0]);
         let leaves: Vec<NfLeaf> = (0..n)
             .map(|i| NfLeaf {
                 value: v(i),
-                next: if i + 1 < n { v(i + 1) } else { [0; 32] },
+                next: if i + 1 < n {
+                    v(i + 1)
+                } else {
+                    [0; DIGEST_BYTES]
+                },
             })
             .collect();
         let t = NullifierTree::from_leaves(&c, leaves.clone()).expect("valid");
@@ -771,22 +781,22 @@ mod tests {
     #[test]
     fn from_leaves_rejects_invalid_lists() {
         let c = T;
-        let a = nf([1, 0, 0, 0, 0, 0, 0, 0]);
-        let b = nf([2, 0, 0, 0, 0, 0, 0, 0]);
+        let a = nf([1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let b = nf([2, 0, 0, 0, 0, 0, 0, 0, 0]);
         let ok = vec![
             NfLeaf {
-                value: [0; 32],
+                value: [0; DIGEST_BYTES],
                 next: a,
             },
             NfLeaf { value: a, next: b },
             NfLeaf {
                 value: b,
-                next: [0; 32],
+                next: [0; DIGEST_BYTES],
             },
         ];
         assert!(NullifierTree::from_leaves(&c, ok.clone()).is_some());
         let mut bad = ok.clone();
-        bad[1].next = [0; 32];
+        bad[1].next = [0; DIGEST_BYTES];
         assert!(NullifierTree::from_leaves(&c, bad).is_none());
         let mut dup = ok.clone();
         dup[2].value = a;
@@ -803,7 +813,7 @@ mod tests {
             let mut set = BTreeSet::new();
             let mut d = t.begin();
             for v in vals {
-                let digest = nf([v, 0, 0, 0, 0, 0, 0, v % 3]);
+                let digest = nf([v, 0, 0, 0, 0, 0, 0, 0, v % 3]);
                 let r = t.insert(&mut d, &digest);
                 if v == 0 {
                     prop_assert_eq!(r, Err(NfError::Zero));

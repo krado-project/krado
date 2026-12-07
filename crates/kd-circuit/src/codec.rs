@@ -18,7 +18,10 @@ pub mod wire;
 
 use crate::config::Config;
 
-/// A transaction proof.
+/// A proof of the V1 baseline geometry ([`crate::config`]), kept for the benchmark baseline
+/// ([`crate::v1`]); the epoch leaves verify Q128 proofs (`kd_epoch::leaf::TxProof`). The
+/// consensus transaction proof is [`crate::q128::Q128Proof`],
+/// written with [`encode_as`] and read with [`decode_as`].
 pub type TxProof = p3_uni_stark::Proof<Config>;
 
 /// Upper bound on proof bytes accepted by the decoder (consensus applies `WITNESS_MAX`).
@@ -39,8 +42,14 @@ fn too_long() -> CodecError {
     CodecError::Malformed("too long".into())
 }
 
-/// Encodes a proof.
+/// Encodes a V1 baseline proof ([`TxProof`]; consensus proofs: [`encode_as`]).
 pub fn encode(proof: &TxProof) -> Result<Vec<u8>, CodecError> {
+    encode_as(proof)
+}
+
+/// Encodes a proof of any geometry: the consensus [`crate::q128::Q128Proof`] (D350) or the V1
+/// baseline; the same wire format and ceiling.
+pub fn encode_as<T: serde::Serialize>(proof: &T) -> Result<Vec<u8>, CodecError> {
     let bytes = wire::to_bytes(proof).map_err(|e| CodecError::Malformed(e.to_string()))?;
     if bytes.len() as u64 > MAX_PROOF_BYTES {
         return Err(too_long());
@@ -56,17 +65,25 @@ pub fn encoded_len<T: serde::Serialize + ?Sized>(x: &T) -> u64 {
     }
 }
 
-/// Decodes a canonical proof.
+/// Decodes a canonical V1 baseline proof ([`TxProof`]; consensus proofs: [`decode_as`]).
 pub fn decode(bytes: &[u8]) -> Result<TxProof, CodecError> {
+    decode_as(bytes)
+}
+
+/// Decodes a canonical proof of any geometry (the consensus [`crate::q128::Q128Proof`], D350):
+/// the same ceiling, canonical-form and re-encoding checks as [`decode`].
+pub fn decode_as<T: serde::Serialize + serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, CodecError> {
     if bytes.len() as u64 > MAX_PROOF_BYTES {
         return Err(too_long());
     }
-    let d = wire::from_bytes::<TxProof>(bytes).map_err(|e| CodecError::Malformed(e.to_string()))?;
+    let d = wire::from_bytes::<T>(bytes).map_err(|e| CodecError::Malformed(e.to_string()))?;
     if !d.canonical {
         return Err(CodecError::NonCanonical);
     }
     // Defence in depth: the checks above leave one encoding per proof.
-    if encode(&d.value)? != bytes {
+    if encode_as(&d.value)? != bytes {
         return Err(CodecError::NonCanonical);
     }
     Ok(d.value)

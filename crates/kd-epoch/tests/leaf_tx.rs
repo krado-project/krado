@@ -7,12 +7,11 @@ mod leaf_kit;
 
 use std::sync::Arc;
 
-use kd_circuit::codec::TxProof;
 use kd_epoch::config::F;
 use kd_epoch::gadgets::items::Consts;
-use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext};
+use kd_epoch::leaf::{self, LeafCircuit, Template, TxContext, TxProof};
 use kd_epoch::native::witness::{BoundaryW, LeafWitness, SlotW, TxW};
-use kd_epoch::statement::{Dig8, Digest};
+use kd_epoch::statement::{Digest, Pd};
 use kd_epoch::system::ParamSet;
 use leaf_kit::{Model, leaf, pd};
 use p3_field::PrimeCharacteristicRing;
@@ -28,7 +27,7 @@ fn tx_proof(n_in: usize, seed: u64, fee: u64) -> (Arc<TxProof>, Vec<F>) {
         .insecure_seeded(seed)
         .prove_bytes(&t.statement, &t.witness)
         .expect("tx proof");
-    let proof = kd_circuit::codec::decode(&bytes).expect("decode");
+    let proof = kd_circuit::codec::decode_as::<TxProof>(&bytes).expect("decode");
     let pv = kd_circuit::witness::public_values(&t.statement).expect("pv");
     (Arc::new(proof), pv)
 }
@@ -91,7 +90,7 @@ fn txw(w: &mut LeafWitness, i: usize) -> &mut TxW {
     }
 }
 
-fn runs(c: &LeafCircuit, tx: &TxContext, w: &LeafWitness, pd: &Dig8) -> bool {
+fn runs(c: &LeafCircuit, tx: &TxContext, w: &LeafWitness, pd: &Pd) -> bool {
     match c.run(tx, w, 2, pd) {
         Ok(_) => true,
         Err(e) => {

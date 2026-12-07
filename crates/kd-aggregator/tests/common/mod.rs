@@ -24,7 +24,7 @@ pub const NOW: u64 = 4_000_000_000;
 /// One coin.
 pub const COIN: u64 = 1_000_000_000_000;
 /// A coinbase destination nobody owns.
-pub const BURN: [u8; 32] = [0; 32];
+pub const BURN: [u8; 52] = [0; 52];
 
 /// Mock PoW (SHA3), as in the node and wallet tests.
 #[derive(Debug)]
@@ -36,13 +36,19 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&h[..32]);
+        Ok(out)
     }
 }
 
 impl kd_wallet::pow::PowHasher for MockPow {
-    fn pow_hash(&self, seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
-        sha3_labeled_parts(Sha3Label::Block, &[seed, blob])
+    fn pow_hash(&self, seed_id: &[u8; 32], blob: &[u8]) -> [u8; 32] {
+        let h = sha3_labeled_parts(Sha3Label::Block, &[seed_id, blob]);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&h[..32]);
+        out
     }
 }
 
@@ -134,14 +140,16 @@ pub fn node(params: Params, prover: &Prover) -> Node {
 }
 
 /// Mines one block on the node's tip paying the miner reward to `pd`; returns its body.
-pub fn mine_one(node: &Node, pd: [u8; 32]) -> BlockBody {
+pub fn mine_one(node: &Node, pd: [u8; 52]) -> BlockBody {
     let mut n = node.lock().unwrap();
     let t = n.state().tip().timestamp + 120;
     let (mut h, b, w) = n.block_template(pd, t, vec![]).unwrap();
     let seed = n.next_seed_id();
     let target = n.next_target();
     while !kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&seed[..32].try_into().unwrap(), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;
@@ -151,19 +159,21 @@ pub fn mine_one(node: &Node, pd: [u8; 32]) -> BlockBody {
 }
 
 /// Mines `count` blocks.
-pub fn mine(node: &Node, pd: [u8; 32], count: usize) -> Vec<BlockBody> {
+pub fn mine(node: &Node, pd: [u8; 52], count: usize) -> Vec<BlockBody> {
     (0..count).map(|_| mine_one(node, pd)).collect()
 }
 
 /// Mines a block with explicit contents (no epoch proofs) on top of `node`'s tip.
-pub fn block_on(node: &Node, pd: [u8; 32]) -> (Header, BlockBody, Vec<Witness>) {
+pub fn block_on(node: &Node, pd: [u8; 52]) -> (Header, BlockBody, Vec<Witness>) {
     let n = node.lock().unwrap();
     let t = n.state().tip().timestamp + 120;
     let (mut h, b, w) = n.block_template(pd, t, vec![]).unwrap();
     let seed = n.next_seed_id();
     let target = n.next_target();
     while !kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&seed[..32].try_into().unwrap(), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;
@@ -179,7 +189,7 @@ pub async fn rpc(node: &Node) -> (SocketAddr, jsonrpsee::server::ServerHandle) {
 }
 
 /// One claim's payout: epoch, total payout, `(pd, value)` per position.
-pub type Paid = (u64, u64, Vec<([u8; 32], u64)>);
+pub type Paid = (u64, u64, Vec<([u8; 52], u64)>);
 
 /// Checks the coinbase payout of every claim in `body`: claim `i` pays `P(n_i)` outputs, in
 /// position order, to the proof's payee list, split by `kd_consensus::payee::split` (05 §5.7).
@@ -191,7 +201,7 @@ pub fn check_claims(body: &BlockBody) -> Vec<Paid> {
     for (e, &n) in body.epoch_proofs.iter().zip(&body.coinbase.claims) {
         assert_eq!(e.n_leaves, n);
         let k = kd_core::payee::payee_count(n);
-        let outs: Vec<([u8; 32], u64)> = body.coinbase.outputs[at..at + k]
+        let outs: Vec<([u8; 52], u64)> = body.coinbase.outputs[at..at + k]
             .iter()
             .map(|o| (o.pd, o.value))
             .collect();
@@ -234,7 +244,7 @@ pub fn body_at(node: &Node, h: u64) -> BlockBody {
 pub struct InProc(pub Node);
 
 impl NodeClient for InProc {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 48])> {
         let n = self.0.lock().unwrap();
         Ok((n.state().tip().height, n.state().tip().id))
     }
@@ -271,7 +281,7 @@ impl NodeClient for InProc {
             .ok_or_else(|| WalletError::Node("outside window".into()))
     }
 
-    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, w: &Witness) -> kd_wallet::Result<[u8; 48]> {
         let mut n = self.0.lock().unwrap();
         n.submit_tx(tx.clone(), w.clone(), NOW)
             .map_err(|e| WalletError::Rejected(e.to_string()))?;

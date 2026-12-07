@@ -80,7 +80,7 @@ impl Chain {
     /// Block spacing of the fixture.
     pub const SPACING: u64 = 120;
     /// Miner payout destination (a canonical digest).
-    pub const MINER: [u8; 32] = [7; 32];
+    pub const MINER: [u8; 52] = [7; 52];
 
     /// Payout destination of the genesis block.
     pub const GENESIS_PD: [u8; 32] = [9; 32];
@@ -161,7 +161,7 @@ pub fn apply(
 
 fn fixture_tx(state: &ChainState) -> Tx {
     let out = |b: u8| Output {
-        cm: [b; 40],
+        cm: [b; 52],
         tag: [b; 8],
         enc_v: [b ^ 0x5a; 8],
         kem_ct: None,
@@ -170,7 +170,7 @@ fn fixture_tx(state: &ChainState) -> Tx {
         shape: Shape::TwoToTwo,
         fee_tier: 0,
         anchor: u8::try_from(state.tip().height % 256).unwrap_or(0),
-        nullifiers: vec![[1; 32], [2; 32]],
+        nullifiers: vec![[1; 36], [2; 36]],
         outputs: [out(3), out(4)],
     }
 }
@@ -210,7 +210,7 @@ pub fn tx_statements() -> &'static [TxStatement; 2] {
 
 /// Aggregator payout destination of the real epoch-proof seed (`gen_seeds --epoch`; a
 /// canonical positional `pd`).
-pub const PD_AGG: [u8; 32] = [1; 32];
+pub const PD_AGG: [u8; 52] = [1; 52];
 
 /// The fixed chain statements of the epoch-proof target (05 §5.10): epoch 0 (verified under
 /// the pinned base relation `B`) and epoch 1 (the chain relation `C`), both with `vk = VK_C`
@@ -221,10 +221,10 @@ pub fn chain_statements() -> &'static [ChainStatement; 2] {
     S.get_or_init(|| {
         [0, 1].map(|epoch| ChainStatement {
             epoch,
-            state_root: [0; 48],
-            accumulator: [0; 48],
+            state_root: [0; 52],
+            accumulator: [0; 52],
             vk: kd_consensus::params::VK_C,
-            payees: [0; 48],
+            payees: [0; 52],
             n_leaves: 1,
         })
     })
@@ -239,7 +239,7 @@ fn offline<T>() -> kd_wallet::Result<T> {
 }
 
 impl kd_wallet::NodeClient for OfflineNode {
-    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 32])> {
+    fn tip(&self) -> kd_wallet::Result<(u64, [u8; 48])> {
         offline()
     }
     fn blocks(&self, _from: u64, _count: u64) -> kd_wallet::Result<Vec<kd_wallet::ChainBlock>> {
@@ -248,7 +248,7 @@ impl kd_wallet::NodeClient for OfflineNode {
     fn f_min(&self, _height: u64) -> kd_wallet::Result<u128> {
         offline()
     }
-    fn send_raw_transaction(&self, _tx: &Tx, _witness: &Witness) -> kd_wallet::Result<[u8; 32]> {
+    fn send_raw_transaction(&self, _tx: &Tx, _witness: &Witness) -> kd_wallet::Result<[u8; 48]> {
         offline()
     }
     fn mempool(&self) -> kd_wallet::Result<Vec<Tx>> {
@@ -266,7 +266,7 @@ pub fn wallet_config() -> kd_wallet::WalletConfig {
 /// The fixed seed phrase of the wallet fixtures (BIP-39 test words are not valid here: the
 /// phrase is generated once from a fixed entropy).
 pub fn wallet_phrase() -> String {
-    kd_crypto::seed::Seed::new([0x42; 30], 0, 0)
+    kd_crypto::seed::Seed::new([0x42; 32], 0, 0)
         .expect("seed")
         .to_phrase()
 }
@@ -277,12 +277,14 @@ pub const WALLET_PASSWORD: &str = "fuzz-password";
 /// Differential fuzzing of the transaction proof codec (`kd_circuit::codec`, D199) against
 /// bincode 1.3.3, the encoder that defined the format, as the oracle: with the codec's former
 /// options and its former "decode, re-encode, compare" canonicality rule. The fuzz targets
-/// `codec_proof_diff` (`TxProof`) and `codec_wire_diff` ([`codec_diff::Sample`]) panic on any
-/// disagreement: accepted by one only, different values, or different error classes.
+/// `codec_proof_diff` (the consensus transaction proof `q128::Q128Proof`, D350) and
+/// `codec_wire_diff` ([`codec_diff::Sample`]) panic on any disagreement: accepted by one only,
+/// different values, or different error classes.
 pub mod codec_diff {
     use bincode::Options;
-    use kd_circuit::codec::{self, CodecError, MAX_PROOF_BYTES, TxProof, wire};
+    use kd_circuit::codec::{self, CodecError, MAX_PROOF_BYTES, wire};
     use kd_circuit::poseidon::F;
+    use kd_circuit::q128::Q128Proof;
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
 
@@ -332,13 +334,13 @@ pub mod codec_diff {
         }
     }
 
-    /// Panics unless `codec::decode` and the oracle agree on `b`.
+    /// Panics unless `codec::decode_as::<Q128Proof>` and the oracle agree on `b`.
     pub fn check_proof(b: &[u8]) {
-        let new = codec::decode(b);
-        let old = oracle::<TxProof>(b);
+        let new = codec::decode_as::<Q128Proof>(b);
+        let old = oracle::<Q128Proof>(b);
         match (&new, &old) {
             (Ok(p), Ok(q)) => {
-                let e = codec::encode(p).expect("encode");
+                let e = codec::encode_as(p).expect("encode");
                 assert_eq!(e, b, "accepted proof does not re-encode to its input");
                 assert_eq!(
                     e,
@@ -463,39 +465,5 @@ pub mod codec_diff {
         same::<(u64, String)>(b);
         same::<Vec<F>>(b);
         same::<Vec<(i16, u64, usize)>>(b);
-    }
-}
-
-/// The signing keys and honest signatures of the `crypto_authsig` target (and its
-/// `gen_seeds` seeds): keys of heights 0 and 2 from fixed seeds, every leaf signing
-/// [`AUTHSIG_TXID`].
-pub struct AuthSigFixture {
-    /// Per key: its auth root and its honest signature of every leaf (index `q`).
-    pub keys: Vec<(kd_crypto::authsig::D8, Vec<kd_crypto::authsig::Signature>)>,
-}
-
-/// The `txid` the [`AuthSigFixture`] keys sign.
-pub const AUTHSIG_TXID: [u8; 32] = [0x5a; 32];
-
-impl AuthSigFixture {
-    /// The fixture (built once: a few thousand permutations).
-    pub fn get() -> &'static Self {
-        static F: OnceLock<AuthSigFixture> = OnceLock::new();
-        F.get_or_init(|| {
-            use kd_crypto::authsig::SigningKey;
-            use kd_crypto::poseidon::Fe;
-            let keys = [(0usize, 7u32), (2, 11)]
-                .into_iter()
-                .map(|(h, s)| {
-                    let seed = core::array::from_fn(|k| Fe::reduce_u32(s * 100 + k as u32));
-                    let mut key = SigningKey::generate(seed, h).expect("fixture key");
-                    let sigs = (0..1u32 << h)
-                        .map(|_| key.sign(&AUTHSIG_TXID).expect("fixture signature"))
-                        .collect();
-                    (key.auth_root(), sigs)
-                })
-                .collect();
-            AuthSigFixture { keys }
-        })
     }
 }

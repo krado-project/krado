@@ -22,7 +22,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use kd_core::field::{DIGEST_BYTES, WIDE_BYTES};
+use kd_core::field::{DIGEST_BYTES, ID_BYTES, WIDE_BYTES};
 use kd_core::types::{
     BlockBody, Coinbase, EpochProof, Header, KEM_CT_BYTES, MAX_COINBASE_OUTPUTS,
     MAX_EPOCH_PROOF_BYTES, MAX_EPOCH_PROOFS_DECODE, MAX_EXTRA_NONCE, MAX_PROOF_BYTES,
@@ -38,10 +38,10 @@ use crate::snapshot::{
     Sigma, SnapshotChunk, SnapshotManifest, read_chunk_index,
 };
 
-/// A block id (`SHA3-256("krado/v1/block" ‖ header)`).
-pub type BlockId = [u8; 32];
-/// A transaction id or witness transaction id.
-pub type TxId = [u8; 32];
+/// A block id (`SHA3-384("krado/v1/block" ‖ header)`, 48 bytes, D340).
+pub type BlockId = [u8; ID_BYTES];
+/// A transaction id or witness transaction id (48 bytes, D340).
+pub type TxId = [u8; ID_BYTES];
 
 /// Length of a compact-block short id.
 pub const SHORT_ID_LEN: usize = 6;
@@ -95,23 +95,24 @@ pub const fn varint_len(v: u64) -> u64 {
 
 const DIGEST: u64 = DIGEST_BYTES as u64;
 const WIDE: u64 = WIDE_BYTES as u64;
+const ID: u64 = ID_BYTES as u64;
 
-/// Maximum encoded `Header` (05 §5.2: 263 bytes).
+/// Maximum encoded `Header` (05 §5.2: 331 bytes, D372).
 pub const MAX_HEADER_LEN: u64 = kd_core::types::MAX_HEADER_BYTES as u64;
-/// Maximum encoded `Tx` (8→2, both outputs first-contact: 2 611 bytes, 03 §3.5).
+/// Maximum encoded `Tx` (8→2, both outputs first-contact: 2 667 bytes, 03 §3.5).
 pub const MAX_TX_LEN: u64 = 3 + 8 * DIGEST + 2 * (WIDE + 8 + 8 + KEM_CT_BYTES as u64);
 /// Maximum encoded `Witness` under the `kd-core` decoding bounds.
 pub const MAX_WITNESS_LEN: u64 =
     1 + MAX_PROOFS_PER_WITNESS as u64 * (1 + varint_len(MAX_PROOF_BYTES) + MAX_PROOF_BYTES);
-/// Maximum encoded `Coinbase` (03 §3.6: 43 103 bytes).
+/// Maximum encoded `Coinbase` (03 §3.6: 63 583 bytes, D372).
 pub const MAX_COINBASE_LEN: u64 = kd_core::types::MAX_COINBASE_BYTES as u64;
-/// Maximum encoded `EpochProof` under the `kd-core` decoding bounds (2 004 082 bytes; D145).
+/// Maximum encoded `EpochProof` under the `kd-core` decoding bounds (3 962 540 bytes; D145, D344, D363, D395).
 pub const MAX_EPOCH_PROOF_LEN: u64 = kd_core::types::MAX_EPOCH_PROOF_OBJECT_BYTES as u64;
 const _: () = assert!(
     MAX_COINBASE_LEN
         == 1 + MAX_VARINT_LEN
             + varint_len(MAX_COINBASE_OUTPUTS)
-            + MAX_COINBASE_OUTPUTS * (DIGEST + MAX_VARINT_LEN)
+            + MAX_COINBASE_OUTPUTS * (WIDE + MAX_VARINT_LEN)
             + 1
             + kd_core::types::MAX_COINBASE_CLAIMS as u64
                 * varint_len(kd_core::types::MAX_LEAF_COUNT)
@@ -122,14 +123,14 @@ const _: () = assert!(
     MAX_EPOCH_PROOF_LEN
         == MAX_VARINT_LEN
             + varint_len(kd_core::types::MAX_LEAF_COUNT)
-            + kd_core::types::MAX_PAYEE_POSITIONS as u64 * DIGEST
+            + kd_core::types::MAX_PAYEE_POSITIONS as u64 * WIDE
             + 1
             + varint_len(MAX_EPOCH_PROOF_BYTES)
             + MAX_EPOCH_PROOF_BYTES
 );
 /// Largest payload (type byte included) of the `CompactBlock` of a valid block: at most
 /// `MAX_COINBASE_CLAIMS` (= `MAX_EPOCH_PROOFS_PER_BLOCK` = 4) epoch proofs and `MAX_TXS` short
-/// ids, 14 059 707 bytes (06 §6.7). A receiver treats a larger one as oversized without reading
+/// ids, 21 914 087 bytes (06 §6.7; D363, D372, D395: below `MAX_FRAME_LEN` = 33 554 432). A receiver treats a larger one as oversized without reading
 /// it (06 §6.8, D181): no valid block's compact block is larger.
 pub const MAX_VALID_COMPACT_BLOCK_LEN: u64 = 1
     + MAX_HEADER_LEN
@@ -139,7 +140,7 @@ pub const MAX_VALID_COMPACT_BLOCK_LEN: u64 = 1
     + 8
     + varint_len(MAX_TXS_PER_BLOCK)
     + MAX_TXS_PER_BLOCK * SHORT_ID_LEN as u64;
-const _: () = assert!(MAX_VALID_COMPACT_BLOCK_LEN == 14_059_707);
+const _: () = assert!(MAX_VALID_COMPACT_BLOCK_LEN == 21_914_087);
 
 /// Maximum encoded permanent block body under the `kd-core` decoding bounds.
 pub const MAX_BLOCK_BODY_LEN: u64 = MAX_COINBASE_LEN
@@ -157,7 +158,7 @@ const MAX_TX_INDEX: u64 = MAX_TXS_PER_BLOCK - 1;
 /// items are actually decoded).
 const PREALLOC: usize = 1024;
 
-/// `short_id = SHA3-256("krado/v1/shortid" ‖ u64le(nonce) ‖ wtxid)[0..6]`.
+/// `short_id = SHA3-384("krado/v1/shortid" ‖ u64le(nonce) ‖ wtxid)[0..6]` (D340: a prefix).
 pub fn short_id(nonce: u64, wtxid: &TxId) -> ShortId {
     let h = sha3_labeled_parts(Sha3Label::ShortId, &[&nonce.to_le_bytes(), wtxid]);
     let mut out = [0u8; SHORT_ID_LEN];
@@ -325,16 +326,16 @@ impl MessageType {
                     + MAX_PUBLIC_NODES as u64 * (MAX_PEER_ADDR_LEN + 32 + 1)
             }
             Self::GetHeaders => {
-                varint_len(MAX_LOCATOR_IDS as u64) + MAX_LOCATOR_IDS as u64 * 32 + 32
+                varint_len(MAX_LOCATOR_IDS as u64) + MAX_LOCATOR_IDS as u64 * ID + ID
             }
             Self::Headers => varint_len(MAX_HEADERS as u64) + MAX_HEADERS as u64 * MAX_HEADER_LEN,
             Self::GetBlockData | Self::BlockNotFound => {
-                varint_len(MAX_BLOCK_DATA_IDS as u64) + MAX_BLOCK_DATA_IDS as u64 * 32
+                varint_len(MAX_BLOCK_DATA_IDS as u64) + MAX_BLOCK_DATA_IDS as u64 * ID
             }
             Self::BlockData => MAX_HEADER_LEN + MAX_BLOCK_BODY_LEN,
-            Self::GetWitness => 32 + varint_len(MAX_TX_INDEX),
+            Self::GetWitness => ID + varint_len(MAX_TX_INDEX),
             Self::Witness => {
-                32 + varint_len(MAX_TX_INDEX)
+                ID + varint_len(MAX_TX_INDEX)
                     + varint_len(MAX_TXS_PER_BLOCK)
                     + MAX_TXS_PER_BLOCK * MAX_WITNESS_LEN
             }
@@ -348,19 +349,19 @@ impl MessageType {
                     + MAX_TXS_PER_BLOCK * SHORT_ID_LEN as u64
             }
             Self::GetBlockTxs => {
-                32 + varint_len(MAX_BLOCK_TXS as u64)
+                ID + varint_len(MAX_BLOCK_TXS as u64)
                     + MAX_BLOCK_TXS as u64 * varint_len(MAX_TX_INDEX)
             }
             Self::BlockTxs => {
-                32 + varint_len(MAX_BLOCK_TXS as u64)
+                ID + varint_len(MAX_BLOCK_TXS as u64)
                     + MAX_BLOCK_TXS as u64 * (MAX_TX_LEN + MAX_WITNESS_LEN)
             }
-            Self::InvTx => varint_len(MAX_INV_TX as u64) + MAX_INV_TX as u64 * 64,
-            Self::GetTx => varint_len(MAX_GET_TX as u64) + MAX_GET_TX as u64 * 32,
+            Self::InvTx => varint_len(MAX_INV_TX as u64) + MAX_INV_TX as u64 * 2 * ID,
+            Self::GetTx => varint_len(MAX_GET_TX as u64) + MAX_GET_TX as u64 * ID,
             Self::Tx | Self::StemTx => MAX_TX_LEN + MAX_WITNESS_LEN,
             Self::InvEpochProof | Self::GetEpochProof => {
                 varint_len(MAX_INV_EPOCH_PROOFS as u64)
-                    + MAX_INV_EPOCH_PROOFS as u64 * (MAX_VARINT_LEN + 32)
+                    + MAX_INV_EPOCH_PROOFS as u64 * (MAX_VARINT_LEN + ID)
             }
             Self::EpochProof => MAX_EPOCH_PROOF_LEN,
             Self::GetSnapshotManifest | Self::GetSnapshotChunk => {
@@ -370,9 +371,9 @@ impl MessageType {
             Self::SnapshotChunk => SNAPSHOT_CHUNK_MAX_BODY,
             Self::GetChainProof => MAX_VARINT_LEN,
             Self::ChainProof => MAX_VARINT_LEN + 1 + MAX_EPOCH_PROOF_LEN,
-            Self::GetStateFields => 32 + varint_len(MAX_STATE_FIELDS as u64),
+            Self::GetStateFields => ID + varint_len(MAX_STATE_FIELDS as u64),
             Self::StateFields => {
-                32 + varint_len(MAX_STATE_FIELDS as u64)
+                ID + varint_len(MAX_STATE_FIELDS as u64)
                     + MAX_STATE_FIELDS as u64 * SIGMA_BYTES as u64
             }
         };
@@ -595,7 +596,7 @@ pub struct EpochProofInv {
     /// Epoch number.
     pub epoch: u64,
     /// `epoch_proof_id`.
-    pub id: [u8; 32],
+    pub id: [u8; ID_BYTES],
 }
 
 /// A transaction together with its witness.
@@ -1062,7 +1063,7 @@ impl Message {
                 }
             }
             MessageType::InvTx => {
-                let n = read_count(r, "tx inventory", MAX_INV_TX, 64)?;
+                let n = read_count(r, "tx inventory", MAX_INV_TX, 2 * ID_BYTES)?;
                 let mut v = Vec::with_capacity(n);
                 for _ in 0..n {
                     v.push(TxInv {
@@ -1225,15 +1226,19 @@ fn read_index(r: &mut Reader<'_>, what: &'static str) -> wire::Result<u32> {
     u32::try_from(i).map_err(|_| wire::DecodeError::Invalid(what))
 }
 
-fn write_ids(w: &mut Writer, ids: &[[u8; 32]]) {
+fn write_ids(w: &mut Writer, ids: &[[u8; ID_BYTES]]) {
     w.varint(ids.len() as u64);
     for id in ids {
         w.bytes(id);
     }
 }
 
-fn read_ids(r: &mut Reader<'_>, what: &'static str, max: usize) -> wire::Result<Vec<[u8; 32]>> {
-    let n = read_count(r, what, max, 32)?;
+fn read_ids(
+    r: &mut Reader<'_>,
+    what: &'static str,
+    max: usize,
+) -> wire::Result<Vec<[u8; ID_BYTES]>> {
+    let n = read_count(r, what, max, ID_BYTES)?;
     let mut v = Vec::with_capacity(n);
     for _ in 0..n {
         v.push(r.array()?);
@@ -1242,7 +1247,12 @@ fn read_ids(r: &mut Reader<'_>, what: &'static str, max: usize) -> wire::Result<
 }
 
 fn read_epoch_inv(r: &mut Reader<'_>) -> wire::Result<Vec<EpochProofInv>> {
-    let n = read_count(r, "epoch proof inventory", MAX_INV_EPOCH_PROOFS, 33)?;
+    let n = read_count(
+        r,
+        "epoch proof inventory",
+        MAX_INV_EPOCH_PROOFS,
+        1 + ID_BYTES,
+    )?;
     let mut v = Vec::with_capacity(n);
     for _ in 0..n {
         v.push(EpochProofInv {

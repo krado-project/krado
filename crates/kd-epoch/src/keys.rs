@@ -23,8 +23,8 @@ pub const RELATIONS: usize = 29;
 pub struct Pins {
     /// Key hashes in [`RelationId::all`] order.
     pub hashes: [[u8; 32]; RELATIONS],
-    /// `VK_C`: the preprocessing commitment of `C` (48 bytes).
-    pub vk_c: [u8; 48],
+    /// `VK_C`: the preprocessing commitment of `C` (52 bytes).
+    pub vk_c: [u8; kd_core::field::PROOF_DIGEST_BYTES],
 }
 
 impl Pins {
@@ -34,7 +34,10 @@ impl Pins {
     }
 
     /// Pins of a complete list of relations (in any order; every relation exactly once).
-    pub fn of(relations: &[&Relation], vk_c: [u8; 48]) -> Result<Self, EpochError> {
+    pub fn of(
+        relations: &[&Relation],
+        vk_c: [u8; kd_core::field::PROOF_DIGEST_BYTES],
+    ) -> Result<Self, EpochError> {
         let mut hashes = [[0u8; 32]; RELATIONS];
         let mut seen = [false; RELATIONS];
         for r in relations {
@@ -83,7 +86,7 @@ pub fn pinned_hash(set: &ParamSet, id: RelationId) -> Option<[u8; 32]> {
 }
 
 /// The pinned `VK_C` of `set`.
-pub fn vk_c(set: &ParamSet) -> Option<[u8; 48]> {
+pub fn vk_c(set: &ParamSet) -> Option<[u8; kd_core::field::PROOF_DIGEST_BYTES]> {
     pins(set).map(|p| p.vk_c)
 }
 

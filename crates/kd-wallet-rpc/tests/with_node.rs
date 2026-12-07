@@ -23,6 +23,14 @@ use serde_json::{Value, json};
 const COIN: u64 = 1_000_000_000_000;
 const NOW: u64 = 4_000_000_000;
 
+/// Mock PoW: the first 32 bytes of a labelled SHA3-384 hash.
+fn mock_pow(seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
+    let h = sha3_labeled_parts(Sha3Label::Block, &[seed, blob]);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h[..32]);
+    out
+}
+
 #[derive(Debug)]
 struct MockPow;
 impl PowHasher for MockPow {
@@ -31,12 +39,12 @@ impl PowHasher for MockPow {
         seed: &[u8; 32],
         blob: &[u8],
     ) -> Result<[u8; 32], kd_node::node::PowUnavailable> {
-        Ok(sha3_labeled_parts(Sha3Label::Block, &[seed, blob]))
+        Ok(mock_pow(seed, blob))
     }
 }
 impl kd_wallet::pow::PowHasher for MockPow {
     fn pow_hash(&self, seed: &[u8; 32], blob: &[u8]) -> [u8; 32] {
-        sha3_labeled_parts(Sha3Label::Block, &[seed, blob])
+        mock_pow(seed, blob)
     }
 }
 
@@ -70,7 +78,7 @@ fn new_node() -> Shared {
     Arc::new(Mutex::new(n))
 }
 
-fn mine(node: &Shared, pd: [u8; 32], count: usize) {
+fn mine(node: &Shared, pd: [u8; 52], count: usize) {
     for _ in 0..count {
         let mut n = node.lock().unwrap();
         let t = n.state().tip().timestamp + 120;
@@ -78,7 +86,9 @@ fn mine(node: &Shared, pd: [u8; 32], count: usize) {
         let seed = n.next_seed_id();
         let target = n.next_target();
         while !kd_consensus::asert::meets_target(
-            &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+            &MockPow
+                .pow_hash(&seed[..32].try_into().expect("rx key"), &h.encode())
+                .expect("mock"),
             target,
         ) {
             h.nonce += 1;
@@ -87,7 +97,7 @@ fn mine(node: &Shared, pd: [u8; 32], count: usize) {
     }
 }
 
-fn coinbase_total(node: &Shared, pd: &[u8; 32]) -> u128 {
+fn coinbase_total(node: &Shared, pd: &[u8; 52]) -> u128 {
     let n = node.lock().unwrap();
     let r = n.store().read().unwrap();
     let mut total = 0u128;
@@ -177,8 +187,6 @@ async fn wallet_rpc_pays_through_a_node() {
 
     let v: Value = c.request("refresh", rpc_params![]).await.unwrap();
     assert_eq!(v["height"], 75);
-    let v: Value = c.request("get_signer_status", rpc_params![]).await.unwrap();
-    assert_eq!(v, json!({"owner_type": 0, "signer": null}));
     let v: Value = c.request("get_height", rpc_params![]).await.unwrap();
     assert_eq!(v["height"], 75);
     let mined = coinbase_total(&node, &pd_a);
@@ -194,8 +202,8 @@ async fn wallet_rpc_pays_through_a_node() {
     let v: Value = c.request("create_address", rpc_params![]).await.unwrap();
     assert_eq!(v["index"], 1);
 
-    // Pay B; the payment is mined and visible on both sides. The preview shows what the
-    // signer will show (07 §7.14); the transfer answer has the summary of what was sent.
+    // Pay B; the payment is mined and visible on both sides. The preview shows what will
+    // be built (07 §7.14); the transfer answer has the summary of what was sent.
     let pv: Value = c
         .request(
             "preview_transfer",
@@ -240,7 +248,7 @@ async fn wallet_rpc_pays_through_a_node() {
     assert_eq!(v["tier"], 1);
     assert_eq!(v["summary"], pv["summary"]);
     assert_eq!(amount(&ps["fee"]), u128::from(fee));
-    assert_eq!(v["txid"].as_str().unwrap().len(), 64);
+    assert_eq!(v["txid"].as_str().unwrap().len(), 96);
     assert_eq!(node.lock().unwrap().mempool().len(), 1);
     // Insufficient funds and a malformed destination are errors, not crashes.
     let r: Result<Value, _> = c
@@ -269,7 +277,7 @@ async fn wallet_rpc_pays_through_a_node() {
     }
     {
         let node = node.clone();
-        tokio::task::spawn_blocking(move || mine(&node, [0; 32], 11))
+        tokio::task::spawn_blocking(move || mine(&node, [0; 52], 11))
             .await
             .unwrap();
     }
@@ -310,7 +318,7 @@ async fn wallet_rpc_pays_through_a_node() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|t| t["txid"].as_str().is_some_and(|x| x.len() == 64))
+            .all(|t| t["txid"].as_str().is_some_and(|x| x.len() == 96))
     );
     let split_fee = amount(&v["fee"]);
     assert_eq!(v["summary"], pv["summary"]);
@@ -338,7 +346,7 @@ async fn wallet_rpc_pays_through_a_node() {
     assert_eq!(node.lock().unwrap().mempool().len(), 3);
     {
         let node = node.clone();
-        tokio::task::spawn_blocking(move || mine(&node, [0; 32], 1))
+        tokio::task::spawn_blocking(move || mine(&node, [0; 52], 1))
             .await
             .unwrap();
     }
@@ -370,7 +378,7 @@ async fn wallet_rpc_pays_through_a_node() {
     // transactions above becomes spendable after 10 confirmations.
     {
         let node = node.clone();
-        tokio::task::spawn_blocking(move || mine(&node, [0; 32], 11))
+        tokio::task::spawn_blocking(move || mine(&node, [0; 52], 11))
             .await
             .unwrap();
     }
@@ -421,7 +429,7 @@ async fn wallet_rpc_pays_through_a_node() {
     let before = node.lock().unwrap().mempool().len();
     {
         let node = node.clone();
-        tokio::task::spawn_blocking(move || mine(&node, [0; 32], 1))
+        tokio::task::spawn_blocking(move || mine(&node, [0; 52], 1))
             .await
             .unwrap();
     }
@@ -497,95 +505,6 @@ async fn wallet_rpc_pays_through_a_node() {
         .unwrap_err();
     assert!(e.to_string().contains("exactly one"), "{e}");
 
-    wallet_rpc.stop().unwrap();
-    node_rpc.stop().unwrap();
-}
-
-/// An authorized account (owner type 1, 02 §2.8) behind the wallet RPC: `transfer` is signed by
-/// its software signer, and `get_signer_status` shows the high-water mark advance.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn authorized_wallet_rpc_signs_transfers() {
-    let node = new_node();
-    let (addr, node_rpc) = kd_node::rpc::serve("127.0.0.1:0".parse().unwrap(), node.clone())
-        .await
-        .unwrap();
-    let node_url = format!("http://{addr}");
-    let (a, addr_b, pd_a) = {
-        let u = node_url.clone();
-        tokio::task::spawn_blocking(move || {
-            let (mut a, _) = Wallet::create_authorized(
-                None,
-                "",
-                cfg(),
-                Box::new(RpcNode::new(&u).unwrap()),
-                "",
-                Some(0),
-                0,
-                3,
-            )
-            .unwrap();
-            a.set_pow_hasher(Some(Box::new(MockPow)));
-            a.set_clock(|| NOW);
-            let pd = a.subaddress_pd(0).unwrap();
-            (a, wallet(&u).address(0).unwrap(), pd)
-        })
-        .await
-        .unwrap()
-    };
-    {
-        let node = node.clone();
-        tokio::task::spawn_blocking(move || mine(&node, pd_a, 75))
-            .await
-            .unwrap();
-    }
-    let token = RpcAuth::random_token().unwrap();
-    let (waddr, wallet_rpc) =
-        kd_wallet_rpc::serve("127.0.0.1:0".parse().unwrap(), a, token.clone())
-            .await
-            .unwrap();
-    let c = client(&format!("http://{waddr}"), Some(&token.header_value()));
-    let v: Value = c.request("get_signer_status", rpc_params![]).await.unwrap();
-    assert_eq!(
-        v,
-        json!({"owner_type": 1, "height": 3, "next_leaf": 0, "remaining": 8, "low": true})
-    );
-    c.request::<Value, _>("refresh", rpc_params![])
-        .await
-        .unwrap();
-    let denied = c
-        .request::<Value, _>(
-            "transfer",
-            rpc_params![json!({"destination": addr_b, "amount": COIN})],
-        )
-        .await
-        .unwrap_err();
-    assert!(denied.to_string().contains("confirmation"), "{denied}");
-    let signer: Value = c.request("get_signer_status", rpc_params![]).await.unwrap();
-    assert_eq!(signer["next_leaf"], 0);
-    let pv: Value = c
-        .request(
-            "preview_transfer",
-            rpc_params![json!({"destination": addr_b, "amount": COIN})],
-        )
-        .await
-        .unwrap();
-    let v: Value = c
-        .request(
-            "transfer",
-            rpc_params![
-                json!({"destination": addr_b, "amount": COIN, "confirmation": pv["confirmation"]})
-            ],
-        )
-        .await
-        .unwrap();
-    assert_eq!(v["txid"].as_str().unwrap().len(), 64);
-    // What the signer showed is what the preview showed.
-    assert_eq!(v["summary"], pv["summary"]);
-    assert_eq!(amount(&v["summary"]["amount"]), u128::from(COIN));
-    assert_eq!(node.lock().unwrap().mempool().len(), 1);
-    let v: Value = c.request("get_signer_status", rpc_params![]).await.unwrap();
-    assert_eq!(v["next_leaf"], 1);
-    assert_eq!(v["remaining"], 7);
     wallet_rpc.stop().unwrap();
     node_rpc.stop().unwrap();
 }

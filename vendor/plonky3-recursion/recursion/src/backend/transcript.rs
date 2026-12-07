@@ -95,6 +95,13 @@ where
                 common_data,
                 non_primitive_provers,
             ),
+            // krado patch: KoalaBear `X^16 - 3` (Q128 profile).
+            16 => replay_batch_layer_transcript::<SC, 16>(
+                config,
+                proof,
+                common_data,
+                non_primitive_provers,
+            ),
             d => Err(VerificationError::InvalidProofShape(format!(
                 "unsupported batch proof ext_degree {d}"
             ))),

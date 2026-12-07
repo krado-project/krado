@@ -30,7 +30,7 @@ use crate::native::model::{self, LeafJob};
 use crate::native::witness::{RecordW, RhoW, SigmaW};
 use crate::node::NodeProof;
 use crate::slot::Child;
-use crate::statement::{ChainStmt, DIG8, Dig8, Digest, NodeStatement, payee_count, root_level};
+use crate::statement::{ChainStmt, Digest, NodeStatement, PD, Pd, payee_count, root_level};
 use crate::system::{ParamSet, Relation, RelationId};
 use crate::tree;
 
@@ -263,9 +263,9 @@ impl Prover {
             .ok_or_else(|| EpochError::Relation(format!("no relation {}", id.name())))
     }
 
-    /// `vk = commit(C)` as a digest.
+    /// `vk = S12(DS_VK, commit(C))`.
     pub fn vk(&self) -> Result<Digest, EpochError> {
-        chain::commitment_digest(&self.relation(RelationId::Chain)?.verifier)
+        chain::vk_digest(&self.relation(RelationId::Chain)?.verifier)
     }
 
     /// Drops every prepared proving relation (they are rebuilt on demand).
@@ -398,8 +398,8 @@ impl Prover {
     }
 
     /// Proves one leaf of the epoch's canonical packing (`job` from the native model) for a tree
-    /// of root level `d` with prover `pd` (bound only at task positions; `0^8` otherwise).
-    pub fn prove_leaf(&self, job: &LeafJob, d: u32, pd: &Dig8) -> Result<Node, EpochError> {
+    /// of root level `d` with prover `pd` (bound only at task positions; `0^13` otherwise).
+    pub fn prove_leaf(&self, job: &LeafJob, d: u32, pd: &Pd) -> Result<Node, EpochError> {
         let t = job.witness.template;
         let expected = tree::leaf_statement(
             &job.d_in,
@@ -428,7 +428,7 @@ impl Prover {
         k: u8,
         left: &Node,
         right: Option<&Node>,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<Node, EpochError> {
         let child = |n: &'_ Node| -> Result<(), EpochError> {
             let ok = match n.id {
@@ -485,7 +485,7 @@ impl Prover {
         prev: Option<&Node>,
         root: &Node,
         boundary: Option<&RecordW>,
-        pd: &Dig8,
+        pd: &Pd,
     ) -> Result<Node, EpochError> {
         if !matches!(root.id, RelationId::Inner(_)) {
             return Err(EpochError::Circuit(
@@ -559,7 +559,7 @@ impl Prover {
         &self,
         data: &EpochData,
         prev: Option<&Node>,
-        pd: &Dig8,
+        pd: &Pd,
         store: &mut dyn NodeStore,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<EpochOutput, EpochError> {
@@ -571,7 +571,7 @@ impl Prover {
         let n = model::leaf_count(data);
         let d = root_level(n);
         let task = crate::statement::task_level_of(d);
-        let zero = [F::ZERO; DIG8];
+        let zero = [F::ZERO; PD];
         let pd_at = |level: u32| if level >= task { *pd } else { zero };
         let (tx_jobs, rx_jobs) = std::sync::mpsc::sync_channel::<LeafJob>(2);
         let timings = std::cell::RefCell::new(Vec::new());
@@ -744,7 +744,7 @@ pub struct EpochOutput {
     /// `d(n)`: root level.
     pub d: u32,
     /// The positional payee list (`P(n)` entries, all the prover's `pd`).
-    pub payees: Vec<Dig8>,
+    pub payees: Vec<Pd>,
     /// The root of `T_E`.
     pub root: Node,
     /// The chain proof `C_E` (or `B_0`): `EpochProof.proof.bytes = chain.bytes`.
@@ -830,7 +830,7 @@ pub struct EpochInput<'a> {
     /// Epoch number.
     pub epoch: u64,
     /// Aggregator payout destination.
-    pub pd_agg: [u8; 32],
+    pub pd_agg: [u8; kd_core::field::WIDE_BYTES],
     /// Transaction statements (assembled from chain data).
     pub statements: &'a [TxStatement],
     /// Transaction proof bytes (system id 1), one per statement.
@@ -874,7 +874,7 @@ impl EpochProver {
     pub fn cached_root(
         &self,
         _epoch: u64,
-        _pd_agg: [u8; 32],
+        _pd_agg: [u8; kd_core::field::WIDE_BYTES],
         _statements: &[TxStatement],
         _store: &dyn NodeStore,
     ) -> Option<Vec<u8>> {

@@ -29,7 +29,7 @@ fn req(dest: &str, amount: u64) -> TransferRequest {
     }
 }
 
-fn out_n(w: &Wallet, txid: &[u8; 32], role: OutRole) -> u32 {
+fn out_n(w: &Wallet, txid: &kd_core::ids::Id, role: OutRole) -> u32 {
     w.sent(txid)
         .unwrap()
         .unwrap()

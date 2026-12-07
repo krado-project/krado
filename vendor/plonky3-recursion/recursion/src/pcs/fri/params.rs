@@ -3,6 +3,8 @@ use p3_field::{PrimeField64, TwoAdicField};
 use p3_fri::FriParameters;
 use thiserror::Error;
 
+use crate::pcs::rate_squeeze::MmcsHashGeometry;
+
 /// Errors found while copying native FRI scalar configuration into the
 /// recursive verifier's declaration.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -272,6 +274,9 @@ pub struct FriVerifierParams {
     permutation_config: PermConfig,
     /// Proof-of-work bits before the FRI batching challenge (krado patch; 0 upstream).
     batch_pow_bits: usize,
+    /// Hash geometry of every MMCS the FRI verifier opens (krado patch, pq128 §2.3; default:
+    /// the table's own Merkle mode, as upstream).
+    mmcs_hash_geometry: MmcsHashGeometry,
 }
 
 impl FriVerifierParams {
@@ -321,6 +326,7 @@ impl FriVerifierParams {
             num_queries,
             permutation_config: permutation_config.into(),
             batch_pow_bits: 0,
+            mmcs_hash_geometry: MmcsHashGeometry::TableMerkle,
         })
     }
 
@@ -335,6 +341,21 @@ impl FriVerifierParams {
     /// Proof-of-work bits before the FRI batching challenge.
     pub const fn batch_pow_bits(&self) -> usize {
         self.batch_pow_bits
+    }
+
+    /// Verify every MMCS opening (input batches and commit-phase rounds) under `geometry`
+    /// (krado patch, pq128 §2.3). [`MmcsHashGeometry::RateSqueeze`] needs the compact D=1
+    /// width-24 Poseidon1 table and takes the Merkle siblings as circuit private inputs
+    /// ([`crate::pcs::rate_squeeze::FriMmcsSiblingTargets`]).
+    #[must_use]
+    pub const fn with_mmcs_hash_geometry(mut self, geometry: MmcsHashGeometry) -> Self {
+        self.mmcs_hash_geometry = geometry;
+        self
+    }
+
+    /// Hash geometry of the MMCS openings.
+    pub const fn mmcs_hash_geometry(&self) -> MmcsHashGeometry {
+        self.mmcs_hash_geometry
     }
 
     /// Compatibility constructor for existing callers. New fallible callers

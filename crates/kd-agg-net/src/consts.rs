@@ -49,8 +49,8 @@ const _: () = {
     assert!(MAX_EPOCH_PROOF_BYTES as u64 == kd_core::types::MAX_EPOCH_PROOF_BYTES);
 };
 
-/// `MAX_EPOCH_PROOF_BYTES` (05 §5.1, D126): bound of a node-proof artifact.
-pub const MAX_EPOCH_PROOF_BYTES: usize = 2_000_000;
+/// `MAX_EPOCH_PROOF_BYTES` (05 §5.1, D126, D363, D395): bound of a node-proof artifact.
+pub const MAX_EPOCH_PROOF_BYTES: usize = 3_955_917;
 
 /// Most task positions per epoch (`S_MAX`): `k_task` is the smallest level with at most 64
 /// positions, so an epoch has at most `64 + 63 = 127` payee positions.

@@ -78,9 +78,13 @@ fn prove_inactive(tx: &TxContext, p: &leaf::LeafProver, t: Template) {
     m.open();
     let open = m.rho();
     for (start, d) in [(closed, 2u32), (open, 9)] {
-        let w = LeafWitness::inactive(t, 1, [F::from_u32(5); 12], start);
+        let w = LeafWitness::inactive(t, 1, [F::from_u32(5); kd_epoch::config::DIGEST], start);
         let payee = pd(7);
-        let pdv = if d <= 7 { payee } else { [F::ZERO; 8] };
+        let pdv = if d <= 7 {
+            payee
+        } else {
+            [F::ZERO; kd_epoch::statement::PD]
+        };
         let proof = p.prove(tx, &w, d, &pdv).expect("prove inactive leaf");
         let st = w.statement(&start.digest(), d, &pdv);
         assert_eq!(st.d_in, st.d_out);
@@ -161,7 +165,9 @@ fn item_costs() {
             let stmt: Vec<_> = (0..kd_circuit::layout::pv::len(n_in))
                 .map(|_| cb.alloc_private_input("stmt"))
                 .collect();
-            let p: Vec<_> = (0..12).map(|_| cb.alloc_private_input("p")).collect();
+            let p: Vec<_> = (0..kd_epoch::config::DIGEST)
+                .map(|_| cb.alloc_private_input("p"))
+                .collect();
             TxItem::build(cb, &c, st, &p, n_in, &stmt).expect("tx");
         });
     }

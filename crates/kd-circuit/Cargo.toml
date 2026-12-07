@@ -44,6 +44,8 @@ sha2 = "=0.11.0"
 # the size comparison of `examples/circuit.rs`; never a dependency of the library.
 bincode.workspace = true
 proptest.workspace = true
+# The phase profile of `examples/ext16.rs` (Plonky3's tracing spans).
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

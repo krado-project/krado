@@ -16,13 +16,13 @@ use kd_stratum::{Config, Stratum, StratumStats};
 use ruint::aliases::U256;
 use serde_json::{Value, json};
 
-const PD: [u8; 32] = [5; 32];
+const PD: [u8; 52] = [5; 52];
 const SEED: [u8; 32] = [7; 32];
 
 #[derive(Debug)]
 struct Fake {
     height: u64,
-    tip: [u8; 32],
+    tip: [u8; 48],
     target: U256,
     templates: u64,
     submitted: Vec<Vec<u8>>,
@@ -32,7 +32,7 @@ struct Fake {
 impl Fake {
     fn new_tip(&mut self, height: u64, tag: u8, target: U256) {
         self.height = height;
-        self.tip = [tag; 32];
+        self.tip = [tag; 48];
         self.target = target;
     }
 }
@@ -66,14 +66,14 @@ async fn fake_daemon(st: St) -> (SocketAddr, ServerHandle) {
                 height: f.height + 1,
                 timestamp: 1_800_000_000 + f.templates,
                 prev_id: f.tip,
-                tx_root: [u8::try_from(f.templates % 256).unwrap_or(0); 32],
-                witness_root: [3; 32],
-                state_root: [0; 48],
+                tx_root: [u8::try_from(f.templates % 256).unwrap_or(0); 48],
+                witness_root: [3; 48],
+                state_root: [0; 52],
                 weight: 0,
                 fees: 0,
                 generated: 0,
                 epochs_proven: 0,
-                epoch_root: [4; 32],
+                epoch_root: [4; 48],
                 nonce: 0,
             };
             Ok(json!({
@@ -155,7 +155,7 @@ async fn wait_for(what: &str, f: impl Fn() -> bool) {
 async fn share_flow_against_a_scripted_daemon() {
     let st: St = Arc::new(Mutex::new(Fake {
         height: 0,
-        tip: [1; 32],
+        tip: [1; 48],
         target: U256::from(1u8), // no hash meets it: shares only
         templates: 0,
         submitted: Vec::new(),
@@ -173,7 +173,7 @@ async fn share_flow_against_a_scripted_daemon() {
     assert_eq!(job["seed_hash"], json!(hex::encode(SEED)));
     assert_eq!(job["target"], "ffffffffffffffff");
     let h = blob_header(&job);
-    assert_eq!((h.height, h.prev_id), (1, [1; 32]));
+    assert_eq!((h.height, h.prev_id), (1, [1; 48]));
     assert_eq!(h.nonce & 0xffff_ffff, 0, "miner half of the nonce is zero");
     let vm = vm(job["seed_hash"].as_str().expect("seed"));
 
@@ -230,7 +230,7 @@ async fn share_flow_against_a_scripted_daemon() {
     // Tip change (a block from elsewhere) with an easy network target: new job pushed.
     st.lock().expect("st").new_tip(5, 2, U256::MAX);
     let job2 = c.job_where(|j| j["height"] == 6).await;
-    assert_eq!(blob_header(&job2).prev_id, [2; 32]);
+    assert_eq!(blob_header(&job2).prev_id, [2; 48]);
     assert_ne!(job2["job_id"], job["job_id"]);
     // A share on the old tip's job is stale.
     let (_, n_old, r_old, _) = mine(&vm, &job, 5000);
@@ -254,7 +254,7 @@ async fn share_flow_against_a_scripted_daemon() {
     );
     assert_eq!(vm.pow(&submitted), hash);
     let sh = Header::decode(&submitted).expect("header");
-    assert_eq!(sh.prev_id, [2; 32]);
+    assert_eq!(sh.prev_id, [2; 48]);
     assert_eq!(sh.nonce & 0xffff_ffff, u64::from(n));
     assert_eq!(StratumStats::get(&bridge.stats().blocks_found), 1);
     wait_for("accepted block", || {
@@ -263,7 +263,7 @@ async fn share_flow_against_a_scripted_daemon() {
     .await;
     // The daemon moved to the new tip: a job for the next height arrives.
     let job3 = c.job_where(|j| j["height"] == 7).await;
-    assert_eq!(blob_header(&job3).prev_id, [0xb0 + 6; 32]);
+    assert_eq!(blob_header(&job3).prev_id, [0xb0 + 6; 48]);
 
     // Jobs on one template get distinct extra-nonces (upper half of the header nonce);
     // templates differ anyway (fresh coinbase extra nonce, here the scripted `tx_root`).
@@ -329,7 +329,7 @@ async fn share_flow_against_a_scripted_daemon() {
 async fn connection_limits_and_login_timeout() {
     let st: St = Arc::new(Mutex::new(Fake {
         height: 0,
-        tip: [1; 32],
+        tip: [1; 48],
         target: U256::from(1u8),
         templates: 0,
         submitted: Vec::new(),
@@ -389,7 +389,7 @@ async fn login_with(addr: SocketAddr, pass: &str) -> (Client, Value) {
 async fn commitment_is_the_share_value() {
     let st: St = Arc::new(Mutex::new(Fake {
         height: 0,
-        tip: [1; 32],
+        tip: [1; 48],
         target: U256::from(1u8), // shares only
         templates: 0,
         submitted: Vec::new(),
@@ -442,7 +442,7 @@ async fn commitment_is_the_share_value() {
 async fn password_and_throttling_of_invalid_shares() {
     let st: St = Arc::new(Mutex::new(Fake {
         height: 0,
-        tip: [1; 32],
+        tip: [1; 48],
         target: U256::from(1u8),
         templates: 0,
         submitted: Vec::new(),

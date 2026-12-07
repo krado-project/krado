@@ -200,16 +200,16 @@ fn gen_limbs() -> Value {
 fn gen_canonical() -> Value {
     let mut out = Vec::new();
     for p in PRIMES {
-        let mut cases: Vec<Vec<u8>> = vec![vec![0u8; 32], vec![0u8; 40]];
-        let mut d = vec![0u8; 32];
-        d[28..].copy_from_slice(&(p - 1).to_le_bytes());
+        let mut cases: Vec<Vec<u8>> = vec![vec![0u8; 36], vec![0u8; 52]];
+        let mut d = vec![0u8; 36];
+        d[32..].copy_from_slice(&(p - 1).to_le_bytes());
         cases.push(d.clone());
-        d[28..].copy_from_slice(&p.to_le_bytes());
+        d[32..].copy_from_slice(&p.to_le_bytes());
         cases.push(d);
-        let mut w = vec![0u8; 40];
+        let mut w = vec![0u8; 52];
         w[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         cases.push(w);
-        let mut w = vec![0u8; 40];
+        let mut w = vec![0u8; 52];
         w[..4].copy_from_slice(&KOALABEAR_P.to_le_bytes());
         cases.push(w);
         for c in cases {
@@ -264,11 +264,11 @@ fn gen_seed() -> Value {
     let mut out: Vec<Value> = cases
         .iter()
         .map(|&(tag, birthday, pass)| {
-            let entropy: [u8; 30] = pattern(30, tag).try_into().unwrap();
+            let entropy: [u8; 32] = pattern(32, tag).try_into().unwrap();
             seed_entry(&Seed::new(entropy, birthday, 0).unwrap(), pass)
         })
         .collect();
-    for e in [[0u8; 30], [0xff; 30]] {
+    for e in [[0u8; 32], [0xff; 32]] {
         out.push(seed_entry(&Seed::new(e, 0, 0).unwrap(), ""));
     }
     Value::Array(out)
@@ -285,7 +285,7 @@ fn seed_entry(s: &Seed, pass: &str) -> Value {
     })
 }
 
-const F4JUMBLE_LENGTHS: [usize; 7] = [48, 49, 64, 128, 160, 200, 1248];
+const F4JUMBLE_LENGTHS: [usize; 7] = [48, 49, 92, 128, 160, 200, 1276];
 
 fn gen_f4jumble() -> Value {
     F4JUMBLE_LENGTHS

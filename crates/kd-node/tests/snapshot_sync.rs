@@ -21,16 +21,20 @@ use kd_storage::Store;
 
 type Core<V> = NodeCore<Mock, V, MockPow>;
 
-fn core<V: ProofVerifier>(p: kd_consensus::params::Params, v: V, store: Store) -> Core<V> {
+fn core<V: ProofVerifier + Send + Sync + 'static>(
+    p: kd_consensus::params::Params,
+    v: V,
+    store: Store,
+) -> Core<V> {
     let mut n = NodeCore::open(p, Mock, v, MockPow, store, [9; 32]).expect("open");
     n.set_clock(|| 4_000_000_000);
     n
 }
 
 /// Mine one block on `n` (its pending epoch proofs and mempool) and give it to `also`.
-fn mine<V: ProofVerifier>(n: &mut Core<V>, tag: u8, also: &mut [&mut Node]) -> [u8; 32] {
+fn mine<V: ProofVerifier>(n: &mut Core<V>, tag: u8, also: &mut [&mut Node]) -> [u8; 48] {
     let t = n.state().tip().timestamp + 120;
-    let (h, b, w) = n.block_template([1; 32], t, vec![tag]).expect("template");
+    let (h, b, w) = n.block_template([1; 52], t, vec![tag]).expect("template");
     let h = solve_with(n.next_seed_id(), n.next_target(), h);
     let id = ids::block_id(&h);
     for o in also.iter_mut() {
@@ -48,7 +52,7 @@ fn tx_on<V: ProofVerifier>(n: &Core<V>, nfs: [u8; 2], tier: u8) -> (Tx, Witness)
         shape: Shape::TwoToTwo,
         fee_tier: tier,
         anchor: u8::try_from(h % 256).expect("u8"),
-        nullifiers: vec![[nfs[0]; 32], [nfs[1]; 32]],
+        nullifiers: vec![[nfs[0]; 36], [nfs[1]; 36]],
         outputs: [
             Output {
                 cm: wide(&[&nfs]),
@@ -128,7 +132,7 @@ fn sync_headers<A: ProofVerifier, B: ProofVerifier>(
     loop {
         let loc = dst.sync_locator(64);
         let hs = src
-            .headers_after(&loc, &[0; 32], 2000)
+            .headers_after(&loc, &[0; 48], 2000)
             .expect("local header read");
         if hs.is_empty() {
             break;
@@ -207,7 +211,7 @@ fn copy_tail<A: ProofVerifier, B: ProofVerifier>(
 }
 
 /// What a node must agree on.
-fn summary<V: ProofVerifier>(n: &Core<V>) -> (u64, [u8; 32], Vec<u8>, u128, u64, Vec<u8>) {
+fn summary<V: ProofVerifier>(n: &Core<V>) -> (u64, [u8; 48], Vec<u8>, u128, u64, Vec<u8>) {
     assert_durable_work(n);
     let s = n.state();
     (
@@ -382,7 +386,7 @@ fn fresh_node_syncs_from_a_snapshot_restarts_and_replays_history() {
     assert_eq!(f.base(), Some(base));
     copy_tail(&src, &mut f, 151, 175);
     assert_eq!(summary(&f), summary(&src));
-    assert!(f.block_template([1; 32], 0, vec![]).is_ok());
+    assert!(f.block_template([1; 52], 0, vec![]).is_ok());
     // The node serves the same snapshot and chain proof as its source.
     assert_eq!(f.snapshot_manifest(5, 0), src.snapshot_manifest(5, 0));
     assert_eq!(f.chain_proof(5), src.chain_proof(5));
@@ -600,7 +604,7 @@ fn every_part_of_a_snapshot_is_checked_on_install() {
     d.parts.frontier[0][0] ^= 1;
     refused(d, "note frontier");
     let mut d = good.clone();
-    d.parts.lists[59].push([5; 40]);
+    d.parts.lists[59].push([5; 52]);
     refused(d, "coinbase queue");
     let mut d = good.clone();
     d.parts.chunk_roots[0][0] ^= 1;
@@ -676,7 +680,7 @@ fn history_replay_detects_an_invalid_old_body() {
     assert_eq!(f.state().sigma().encode().to_vec(), s45);
     assert_durable_work(&f);
     // No template on the invalid chain: the next block builds on 45.
-    let (h, _, _) = f.block_template([1; 32], 0, vec![]).expect("template");
+    let (h, _, _) = f.block_template([1; 52], 0, vec![]).expect("template");
     assert_eq!(h.height, 46);
 }
 
@@ -710,7 +714,7 @@ fn snapshot_does_not_publish_a_path_with_a_persisted_local_verdict() {
     f.begin_header_sync(true).expect("begin again");
     let genesis = f.main_id_at(0).expect("read").expect("genesis");
     let headers = src
-        .headers_after(&[genesis], &[0; 32], 2000)
+        .headers_after(&[genesis], &[0; 48], 2000)
         .expect("headers");
     assert!(matches!(
         f.sync_header_jobs(&headers),
@@ -919,7 +923,7 @@ fn the_header_sync_evicts_side_branches_instead_of_refusing_the_best_chain() {
     f.set_header_sync_limit(200);
     let genesis = f.main_id_at(0).expect("read").expect("genesis");
     let spam = x
-        .headers_after(&[genesis], &[0; 32], 150)
+        .headers_after(&[genesis], &[0; 48], 150)
         .expect("local header read");
     let (skip, jobs) = f.sync_header_jobs(&spam).expect("spam checks");
     let works: Vec<_> = jobs.iter().map(kd_node::node::PowJob::work).collect();
@@ -935,7 +939,7 @@ fn the_header_sync_evicts_side_branches_instead_of_refusing_the_best_chain() {
     // The honest chain (175 headers) does not fit beside it: the spam goes, nothing is
     // refused (the sender of the honest chain was banned for "invalid" headers).
     let honest = src
-        .headers_after(&[genesis], &[0; 32], 2000)
+        .headers_after(&[genesis], &[0; 48], 2000)
         .expect("local header read");
     let (skip, jobs) = f
         .sync_header_jobs(&honest)
@@ -955,7 +959,7 @@ fn the_header_sync_evicts_side_branches_instead_of_refusing_the_best_chain() {
     assert_eq!(f.sync_header_at(176).expect("above staged tip"), None);
     // More spam on the evicted branch: no room, not "headers that do not connect".
     let more = x
-        .headers_after(&[ids::block_id(&spam[149])], &[0; 32], 10)
+        .headers_after(&[ids::block_id(&spam[149])], &[0; 48], 10)
         .expect("local header read");
     assert!(matches!(
         f.sync_header_jobs(&more),

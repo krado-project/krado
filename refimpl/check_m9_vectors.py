@@ -162,7 +162,7 @@ def chk_tx(e, c, notes):
     # 03 §3.5 size table
     c.eq("size from kind", num(e["len"]), ch.tx_size(shape, e["first_contact"]))
     nfc = sum(1 for f in e["first_contact"] if f)
-    table = {(0, 0): 179, (0, 1): 1299, (1, 0): 371, (1, 2): ch.MAX_TX_LEN}
+    table = {(0, 0): 211, (0, 1): 1331, (1, 0): 427, (1, 2): ch.MAX_TX_LEN}
     if (shape, nfc) in table:
         c.eq("03 §3.5 size table", table[(shape, nfc)], len(b))
 
@@ -579,12 +579,18 @@ def chk_message(e, c):
 
 
 def chk_message_invalid(e, c):
-    rej, _ = rejects(lambda: p2p.decode_message(ub(e["hex"])))
+    rej, why = rejects(lambda: p2p.decode_message(ub(e["hex"])))
     c.ok("message decoder accepted an invalid message", rej)
+    # "(count only)" / "(length only)": a count or length one above its bound and nothing after
+    # it. The bound must reject it, not the end of the input.
+    if rej and e["name"].endswith(("(count only)", "(length only)")):
+        c.ok("rejected by the end of input, not by the bound: %s" % why,
+             "truncated" not in why and ">" in why)
 
 
 def _leaves(e):
-    return [(snap.felts(ub(x["value"]), 8), snap.felts(ub(x["next"]), 8)) for x in e["leaves"]]
+    return [(snap.felts(ub(x["value"]), snap.DIGEST), snap.felts(ub(x["next"]), snap.DIGEST))
+            for x in e["leaves"]]
 
 
 def chk_snapshot_chunk(e, c):
@@ -597,26 +603,26 @@ def chk_snapshot_chunk(e, c):
         c.eq("nf_root (leaves)", e["nf_root"], hx(snap.fbytes(snap.nf_root_from_leaves(leaves))))
         c.eq("nf_root (chunk roots)", e["nf_root"],
              hx(snap.fbytes(snap.nf_root_from_chunk_roots([root]))))
-        c.ok("a complete tree starts with the sentinel value", leaves and leaves[0][0] == [0] * 8)
+        c.ok("a complete tree starts with the sentinel value", leaves and leaves[0][0] == [0] * snap.DIGEST)
         c.ok("a complete tree is a sorted list", snap.sorted_list_ok(leaves))
     else:
         c.ok("nf_root only for complete trees", e["nf_root"] is None)
 
 
 def chk_snapshot_nf_root(e, c):
-    roots = [snap.felts(ub(x), 10) for x in e["chunk_roots"]]
+    roots = [snap.felts(ub(x), snap.WIDE) for x in e["chunk_roots"]]
     c.eq("nf_root", e["nf_root"], hx(snap.fbytes(snap.nf_root_from_chunk_roots(roots))))
 
 
 def chk_snapshot_frontier(e, c):
-    cms = [snap.felts(ub(x), 10) for x in e["leaves"]]
+    cms = [snap.felts(ub(x), snap.WIDE) for x in e["leaves"]]
     n = num(e["note_count"])
     c.eq("note_count", n, len(cms))
     root = snap.subtree_root(cms, snap.NOTE_TREE_DEPTH, 0)
     c.eq("note_root (leaves)", e["note_root"], hx(snap.fbytes(root)))
     fr = snap.frontier_from_leaves(cms)
     c.eq("frontier", list(e["frontier"]), [hx(snap.fbytes(x)) for x in fr])
-    got = snap.frontier_note_root(n, [snap.felts(ub(x), 10) for x in e["frontier"]])
+    got = snap.frontier_note_root(n, [snap.felts(ub(x), snap.WIDE) for x in e["frontier"]])
     c.eq("note_root (frontier)", e["note_root"], hx(snap.fbytes(got)))
 
 
@@ -630,8 +636,8 @@ def chk_snapshot_state(e, c):
             c.errs.append("%s: the registry fields of σ were removed by D132" % k)
     h = num(e["height"])
     c.eq("state_root", e["state_root"], hx(snap.fbytes(snap.state_root(h, snap.felts(sig, p2p.SIGMA_ELEMS)))))
-    stale = [snap.felts(ub(x), 12) for x in e["stale"]]
-    lists = [[snap.felts(ub(x), 10) for x in lst] for lst in e["queue"]]
+    stale = [snap.felts(ub(x), 13) for x in e["stale"]]
+    lists = [[snap.felts(ub(x), snap.WIDE) for x in lst] for lst in e["queue"]]
     c.eq("cbq_root (queue)", e["cbq_root"], hx(snap.fbytes(snap.queue_root(h, stale, lists))))
 
 

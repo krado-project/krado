@@ -109,6 +109,10 @@ pub fn reset(cb: &mut Cb, flag: ExprId, xs: &[ExprId]) -> Vec<ExprId> {
 /// below `2^16`): the sum limbs (as many as `a`) and the carry out of the top limb.
 pub fn limb_add(cb: &mut Cb, a: &[ExprId], b: &[ExprId]) -> Res<(Vec<ExprId>, ExprId)> {
     let m = neg_const(cb, 1 << 16);
+    assert!(
+        b.len() <= a.len(),
+        "limb_add: addend has more limbs than the accumulator"
+    );
     let mut carry: Option<ExprId> = None;
     let mut out = Vec::with_capacity(a.len());
     for (i, &x) in a.iter().enumerate() {
@@ -134,6 +138,7 @@ pub fn limb_sub(cb: &mut Cb, a: &[ExprId], b: &[ExprId]) -> Res<(Vec<ExprId>, Ex
     let k0 = constant(cb, 1 << 16);
     let k1 = constant(cb, (1 << 16) - 1);
     let mut nb: Option<ExprId> = None;
+    assert_eq!(a.len(), b.len(), "limb_sub: operand limb counts differ");
     let mut out = Vec::with_capacity(a.len());
     for (&x, &y) in a.iter().zip(b) {
         let d = cb.sub(x, y);
@@ -206,7 +211,9 @@ pub fn lt_bits(cb: &mut Cb, a: &[Vec<ExprId>], b: &[Vec<ExprId>]) -> ExprId {
     let m2 = cb.define_const(-Challenge::TWO);
     let mut lt = cb.define_const(Challenge::ZERO);
     let mut eq = one;
+    assert_eq!(a.len(), b.len(), "lt_bits: element counts differ");
     for (ea, eb) in a.iter().rev().zip(b.iter().rev()) {
+        assert_eq!(ea.len(), eb.len(), "lt_bits: element bit widths differ");
         for (&x, &y) in ea.iter().rev().zip(eb.iter().rev()) {
             // lt += eq · (1 − x) · y ; eq ·= 1 − (x ⊕ y)
             let nx = cb.sub(one, x);

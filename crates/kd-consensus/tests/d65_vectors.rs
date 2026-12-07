@@ -64,7 +64,12 @@ fn elems<const N: usize>(e: &[u32]) -> [u8; N] {
 }
 
 fn digest(tag: u32, x: u32) -> Digest {
-    elems(&[x, tag, 7, 0, 0, 0, 0, tag ^ x])
+    elems(&[x, tag, 7, 0, 0, 0, 0, 0, tag ^ x])
+}
+
+/// A payment destination (a wide digest, D338).
+fn pd(tag: u32, x: u32) -> WideDigest {
+    elems(&[x, tag, 7, 0, 0, 0, 0, 0, 0, 0, tag ^ x])
 }
 
 fn wide(tag: u32, x: u32) -> WideDigest {
@@ -72,6 +77,7 @@ fn wide(tag: u32, x: u32) -> WideDigest {
         x,
         tag,
         9,
+        0,
         0,
         0,
         0,
@@ -120,7 +126,7 @@ fn outputs_json(o: &[CoinbaseOutput]) -> Value {
     )
 }
 
-fn payees_json(p: &[Digest]) -> Value {
+fn payees_json(p: &[WideDigest]) -> Value {
     Value::Array(p.iter().map(|pd| Value::String(h(pd))).collect())
 }
 
@@ -239,13 +245,16 @@ fn build_chain() -> Built {
     };
     let mut tag = 1u32;
     let mut time = p.genesis_time.unsigned_abs() + 120;
-    let miner = digest(999, 1);
+    let miner = pd(999, 1);
     for height in 1..=46u64 {
         let mut txs = Vec::new();
         let n_tx = match height {
             3 => 2,
             7 => 1,
-            15 => 60, // above M_S: penalised base reward
+            // Above M_S = Z: penalised base reward. 22 transactions 2→2 (167 831 units each)
+            // and 7 of 8→2 (187 056, every fourth) weigh W' = 5 002 650 ≈ 1.25 · Z with the
+            // nominal weights of D385, below the block limit 2 · M_S (60 transactions with V1's).
+            15 => 29,
             25 | 33 => 3,
             _ => 0,
         };
@@ -275,9 +284,9 @@ fn build_chain() -> Built {
                 let payees = (0..payee_count(n_leaves))
                     .map(|p| {
                         if e == 0 {
-                            digest(500, u32::try_from(p).unwrap_or(0))
+                            pd(500, u32::try_from(p).unwrap_or(0))
                         } else {
-                            digest(600, 0)
+                            pd(600, 0)
                         }
                     })
                     .collect();
@@ -336,17 +345,23 @@ fn gen_economics(b: &Built) -> Value {
     let econ = b.state.econ();
     let tip = b.state.tip().height;
     let records: Vec<Value> = (0..=tip)
-        .map(|hh| Value::String(h(&econ.record(hh).unwrap_or([0; 48]))))
+        .map(|hh| Value::String(h(&econ.record(hh).unwrap_or([0; 52]))))
         .collect();
     let mut p_e = Vec::new();
     let mut a_e = Vec::new();
     let mut e = 0u64;
     while let Some((_, acc)) = econ.epoch_commitment(e) {
-        let root = record_root(&C, p, e, |x| econ.record(x)).unwrap_or([0; 48]);
+        let root = record_root(&C, p, e, |x| econ.record(x)).unwrap_or([0; 52]);
         p_e.push(json!({"epoch": e, "root": h(&root)}));
         a_e.push(json!({"epoch": e, "root": h(&acc)}));
         e += 1;
     }
+    // The chain must keep a penalised block (W' > M_S): without one the vectors no longer
+    // cross-check penalty(), `agg` on a penalised base or miner_cap after a penalty.
+    assert!(
+        b.rows.iter().any(|r| r["base_p"] != r["base"]),
+        "no penalised block in the vector chain"
+    );
     let main = json!({
         "name": "devnet chain (txs, penalty, maturity, claims of epochs 0 and 1)",
         "params": params_json(p),
@@ -359,7 +374,7 @@ fn gen_economics(b: &Built) -> Value {
     let pairs: Vec<(Tx, Witness)> = vec![];
     let (good, _, _) = b
         .state
-        .assemble_block(&C, &pairs, vec![], digest(999, 1), vec![], u64::MAX >> 30)
+        .assemble_block(&C, &pairs, vec![], pd(999, 1), vec![], u64::MAX >> 30)
         .expect("assemble");
     let tamper: Vec<(&str, Tamper)> = vec![
         (
@@ -470,7 +485,11 @@ fn running_state_digest(hh: u64, sg: &StateVector, acc: Option<&Acc>) -> ProofDi
     x.extend(elements(&a.q_mat));
     x.extend([a.matured_left, a.grp, a.grp_n]);
     x.extend(limbs16_u64(a.grp_acc));
-    assert_eq!(x.len(), 97, "D(ρ) absorbs 97 elements (40-element σ)");
+    assert_eq!(
+        x.len(),
+        106,
+        "D(ρ) absorbs 106 elements (47-element σ, 13-element q)"
+    );
     C.s12(DS_RUNSTATE, &x)
 }
 
@@ -602,9 +621,9 @@ fn gen_headers(b: &Built) -> Value {
     min.fees = 0;
     min.generated = 0;
     min.epochs_proven = 0;
-    v.push(header_json("all integer fields zero (191 bytes)", &min));
+    v.push(header_json("all integer fields zero (195 bytes)", &min));
     let mut p = min.clone();
-    p.state_root = elems::<48>(&[kd_core::field::P - 1; 12]);
+    p.state_root = elems::<52>(&[kd_core::field::P - 1; 13]);
     v.push(header_json("state_root elements p − 1", &p));
     Value::Array(v)
 }
@@ -623,15 +642,17 @@ fn gen_header_invalid(b: &Built) -> Value {
         "truncated (no nonce byte 8)",
         &enc[..enc.len() - 1],
     ));
-    // state_root starts after version, height, timestamp and three 32-byte roots.
-    let off =
-        1 + kd_core::wire::varint_len(base.height) + kd_core::wire::varint_len(base.timestamp) + 96;
+    // state_root starts after version, height, timestamp and three 48-byte roots.
+    let off = 1
+        + kd_core::wire::varint_len(base.height)
+        + kd_core::wire::varint_len(base.timestamp)
+        + 144;
     let mut x = enc.clone();
     x[off..off + 4].copy_from_slice(&kd_core::field::P.to_le_bytes());
     v.push(invalid("state_root element 0 = p", &x));
     let mut x = enc.clone();
-    x[off + 44..off + 48].copy_from_slice(&u32::MAX.to_le_bytes());
-    v.push(invalid("state_root element 11 = 2^32 − 1", &x));
+    x[off + 48..off + 52].copy_from_slice(&u32::MAX.to_le_bytes());
+    v.push(invalid("state_root element 12 = 2^32 − 1", &x));
     // The integer fields: re-encode with a bad `fees` varint.
     let mut prefix = Vec::new();
     let mut zero = base.clone();
@@ -660,7 +681,7 @@ fn gen_header_invalid(b: &Built) -> Value {
     let mut w = base.clone();
     w.weight = 0;
     let we = w.encode();
-    let woff = off + 48 + 32;
+    let woff = off + 52 + 48;
     let mut x = we[..woff].to_vec();
     x.extend_from_slice(&[0xff; 9]);
     x.push(0x02);
@@ -705,14 +726,14 @@ fn gen_nullifier_tree() -> Value {
         (
             "ascending, descending, equal high elements",
             vec![
-                elems(&[5, 0, 0, 0, 0, 0, 0, 1]),
-                elems(&[1, 0, 0, 0, 0, 0, 0, 2]),
-                elems(&[0, 0, 0, 0, 0, 0, 0, 1]), // equal element 7, smaller element 0
-                elems(&[6, 0, 0, 0, 0, 0, 0, 1]),
-                elems(&[1, 0, 0, 0, 0, 0, 0, 0]), // the smallest nonzero digest
-                elems(&[p1; 8]),                  // the largest digest
-                elems(&[0x100, 0, 0, 0, 0, 0, 0, 0]), // byte order would put it first
-                elems(&[0xff, 0, 0, 0, 0, 0, 0, 0]),
+                elems(&[5, 0, 0, 0, 0, 0, 0, 0, 1]),
+                elems(&[1, 0, 0, 0, 0, 0, 0, 0, 2]),
+                elems(&[0, 0, 0, 0, 0, 0, 0, 0, 1]), // equal element 8, smaller element 0
+                elems(&[6, 0, 0, 0, 0, 0, 0, 0, 1]),
+                elems(&[1, 0, 0, 0, 0, 0, 0, 0, 0]), // the smallest nonzero digest
+                elems(&[p1; 9]),                     // the largest digest
+                elems(&[0x100, 0, 0, 0, 0, 0, 0, 0, 0]), // byte order would put it first
+                elems(&[0xff, 0, 0, 0, 0, 0, 0, 0, 0]),
             ],
         ),
         (
@@ -730,7 +751,7 @@ fn gen_nullifier_tree() -> Value {
             t.commit(&C, d);
             roots.push(h(&t.root()));
         }
-        let mut rejects = vec![h(&[0u8; 32])];
+        let mut rejects = vec![h(&[0u8; 36])];
         rejects.push(h(&inserts[0]));
         rejects.push(h(&inserts[inserts.len() - 1]));
         v.push(json!({
@@ -774,7 +795,7 @@ fn gen_cbq_root() -> Value {
         let slots: Vec<Value> = (0..64)
             .filter_map(|i| {
                 q.slot(i)
-                    .filter(|x| *x != [0; 48])
+                    .filter(|x| *x != [0; 52])
                     .map(|x| json!({"slot": i, "q": h(&x)}))
             })
             .collect();
@@ -801,7 +822,7 @@ fn gen_coinbase(b: &Built) -> Value {
         .collect();
     // Two claims of n = 1 (P(1) = 2 payee outputs each, D145), then two miner outputs.
     let out = |i: u32, value: u64| CoinbaseOutput {
-        pd: digest(1, i),
+        pd: pd(1, i),
         value,
     };
     let synthetic = Coinbase {
@@ -839,7 +860,7 @@ fn gen_coinbase_invalid() -> Value {
     let base = Coinbase {
         height: 5,
         outputs: vec![CoinbaseOutput {
-            pd: digest(2, 1),
+            pd: pd(2, 1),
             value: 7,
         }],
         claims: vec![],
@@ -898,7 +919,12 @@ fn gen_coinbase_invalid() -> Value {
 }
 
 /// A positional epoch proof of `n` leaves with `pick(p)` at position `p`.
-fn positional(epoch: u64, n: u64, pick: impl Fn(usize) -> Digest, proof: Vec<u8>) -> EpochProof {
+fn positional(
+    epoch: u64,
+    n: u64,
+    pick: impl Fn(usize) -> WideDigest,
+    proof: Vec<u8>,
+) -> EpochProof {
     EpochProof {
         epoch,
         n_leaves: n,
@@ -919,23 +945,18 @@ fn gen_epoch_proof(b: &Built) -> Value {
     let cases = [
         (
             "n = 1, one pd at every position, empty proof",
-            positional(7, 1, |_| digest(3, 3), vec![]),
+            positional(7, 1, |_| pd(3, 3), vec![]),
         ),
         (
             "n = 65 (task level 2), distinct pd",
-            positional(
-                8,
-                65,
-                |p| digest(4, u32::try_from(p).unwrap_or(0)),
-                vec![9; 5],
-            ),
+            positional(8, 65, |p| pd(4, u32::try_from(p).unwrap_or(0)), vec![9; 5]),
         ),
         (
             "n = 2^23 (127 payees), epoch u64::MAX",
             positional(
                 u64::MAX,
                 MAX_LEAF_COUNT,
-                |p| digest(5, u32::try_from(p % 3).unwrap_or(0)),
+                |p| pd(5, u32::try_from(p % 3).unwrap_or(0)),
                 vec![1, 2],
             ),
         ),
@@ -948,8 +969,8 @@ fn gen_epoch_proof(b: &Built) -> Value {
 }
 
 fn gen_epoch_proof_invalid() -> Value {
-    let a = elems(&[1, 0, 0, 0, 0, 0, 0, 1]);
-    let ep = |n_leaves: u64, payees: Vec<Digest>| {
+    let a: WideDigest = elems(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    let ep = |n_leaves: u64, payees: Vec<WideDigest>| {
         EpochProof {
             epoch: 4,
             n_leaves,
@@ -966,8 +987,8 @@ fn gen_epoch_proof_invalid() -> Value {
         invalid("leaf count 0", &ep(0, vec![])),
         invalid("leaf count 2^23 + 1", &ep(MAX_LEAF_COUNT + 1, vec![a; 127])),
         invalid("2 payees for n = 2", &ep(2, vec![a; 2])),
-        // The fourth digest (the removed chain position) is read as `system_id = 1`,
-        // `len = 0`, then 35 bytes trail.
+        // The fourth pd (the removed chain position) is read as `system_id = 1`,
+        // `len = 0`, then 55 bytes trail (50 of that pd, 5 of the proof).
         invalid(
             "4 payees for n = 2 (the removed chain position, D145)",
             &ep(2, vec![a; 4]),
@@ -1050,26 +1071,22 @@ fn gen_payee_positions() -> Value {
 
 fn gen_payee_digest() -> Value {
     let mut v = Vec::new();
-    let mut cases: Vec<(String, u64, Vec<Digest>)> = [1u64, 2, 3, 5, 64, 65, 130, 4097]
+    let mut cases: Vec<(String, u64, Vec<WideDigest>)> = [1u64, 2, 3, 5, 64, 65, 130, 4097]
         .iter()
         .map(|&n| {
             let tag = 800 + u32::try_from(n).unwrap_or(0);
             let l = (0..payee_count(n))
-                .map(|p| digest(tag, u32::try_from(p).unwrap_or(0)))
+                .map(|p| pd(tag, u32::try_from(p).unwrap_or(0)))
                 .collect();
             (format!("n = {n}, distinct pd"), n, l)
         })
         .collect();
-    cases.push((
-        "n = 3, one pd".into(),
-        3,
-        vec![digest(900, 0); payee_count(3)],
-    ));
+    cases.push(("n = 3, one pd".into(), 3, vec![pd(900, 0); payee_count(3)]));
     cases.push((
         "n = 2^23, two pd".into(),
         MAX_LEAF_COUNT,
         (0..payee_count(MAX_LEAF_COUNT))
-            .map(|p| digest(901, u32::try_from(p % 2).unwrap_or(0)))
+            .map(|p| pd(901, u32::try_from(p % 2).unwrap_or(0)))
             .collect(),
     ));
     for (name, n, l) in cases {
@@ -1309,10 +1326,10 @@ fn gen_chain_statement(b: &Built) -> Value {
     );
     let fake = ChainStatement {
         epoch: 0x0001_0002_0003_0004,
-        state_root: elems(&[1; 12]),
-        accumulator: elems(&[2; 12]),
+        state_root: elems(&[1; 13]),
+        accumulator: elems(&[2; 13]),
         vk: VK_C,
-        payees: elems(&[kd_core::field::P - 1; 12]),
+        payees: elems(&[kd_core::field::P - 1; 13]),
         n_leaves: 1_000_000,
     };
     for f in [
@@ -1421,9 +1438,12 @@ fn committed_vectors_match() {
 #[test]
 fn genesis_state_root_matches_the_independent_reference() {
     // R_0 as printed by `python3 -I refimpl/independent/d65_ref.py --constants` (the Poseidon1
-    // reference instance, D191; before: `9a8e5260…dfefb335` with Poseidon2).
+    // reference instance, D191, with the BHT widths and rate-11 `H`, D368–D372; before:
+    // `8839c548…2b1a5102` with 9/11/12-element digests, `f4e91713…3efb2d08` with 8/10-element
+    // digests, `9a8e5260…dfefb335` with Poseidon2). Re-checked against the Python reference in
+    // the refimpl step of `docs/design/pq128-bht-plan.md`.
     assert_eq!(
         h(&genesis_sigma(&C).root(&C, 0)),
-        "f4e9171327d90d51c44c0d4fea0ffd059e2c8e17f5caf2156c669c42ed5e2e46f9cf0d2b11bf447268a3d7233efb2d08"
+        "de92d7315f1f3b3fed38f13c5e3c685b2ba8d9430b12095714c46102dce2a21c8bd6b07c2a0d923149e5ed16472121214eec4c33"
     );
 }

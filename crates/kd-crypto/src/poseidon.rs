@@ -45,19 +45,25 @@
 //!
 //! # Constructions (spec 01 §1.2, normative)
 //!
-//! * `H2(a, b) = first10(π(a ‖ b ‖ 0^4) + (a ‖ b ‖ 0^4))` on wide digests.
-//! * `Sponge12(x)`: Plonky3's `PaddingFreeSponge<π, 24, 12, 12>` (rate 12, capacity 12,
-//!   **overwrite** absorption, 12-element output), used for the epoch statement commitment
-//!   (04 §4.5, D46) and as the proof-system hash. The state starts all zero. The input is
-//!   consumed in chunks of 12: each element *overwrites* `state[i]` (position `i` within the
-//!   chunk); after a full chunk `π` is applied. A final partial chunk overwrites only its first
-//!   positions (the rest of `state[0..12]` keeps its previous values) and is then permuted. If
-//!   the input ends exactly at a chunk boundary no extra permutation is applied; the empty input
-//!   gives the all-zero output without any permutation. Output `state[0..12]` (a proof
-//!   digest). There is no length padding; the protocol uses it only through `H`.
-//! * `H(ds, x) = first_w(Sponge12([ds, len(x)] ‖ x))` ([`sponge`]): the domain constant and
-//!   the input length are the first two absorbed elements; `w ∈ {8, 10, 12}` is the output
-//!   width of `ds` (digest, wide digest, proof digest). At least one permutation is applied.
+//! * `f(x) = first13(π(x) + x)` on 24 elements ([`compress`]): the tree compression with
+//!   feed-forward (D371).
+//! * `node(a, b) = f(f(a ‖ b[0..11]) ‖ b[11..13] ‖ [DS_NODE] ‖ 0^8)` ([`node`]): the MD2 node
+//!   of the note and nullifier trees over two 13-element wide digests (two permutations, fixed
+//!   length; D371, `[RISK]`: project-specific, needs external review, 08 §8.6 Q19).
+//! * nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` ([`nf_leaf`], one permutation).
+//! * `Sponge11(x)` (D368): `RateSqueezeSponge<π, 24, 11, 13>` of `kd_circuit::q128` — rate 11,
+//!   capacity 13, **overwrite** absorption, no padding, zero initial state. The input is
+//!   consumed in chunks of 11: each element *overwrites* `state[i]`; after a full chunk `π` is
+//!   applied. A final partial chunk overwrites only its first positions (the rest of
+//!   `state[0..11]` keeps its previous values) and is then permuted. If the input ends exactly
+//!   at a chunk boundary no extra permutation is applied. Output of width `w ≤ 11`:
+//!   `state[0..w]`; of width 13: `state[0..11]`, then one more `π` and `state[0..2]` (the
+//!   textbook squeeze, never more than the rate from one permutation output).
+//! * `H(ds, x) = Sponge11_w([ds, len(x)] ‖ x)` ([`sponge`]): the domain constant and the input
+//!   length are the first two absorbed elements; `w ∈ {9, 13}` is the output width of `ds`
+//!   (digest; wide digest and proof digest). At least one permutation is applied.
+//! * `Sponge12(x)`: Plonky3's `PaddingFreeSponge<π, 24, 12, 12>` ([`sponge12`]); since D368 no
+//!   protocol hash uses it (the V1 benchmark configuration's leaf hash).
 
 use std::fmt;
 use std::ops::{Add, AddAssign, Mul, Neg, Sub};
@@ -82,26 +88,30 @@ const _: () = assert!(P == <KoalaBear as PrimeField32>::ORDER_U32);
 
 /// Permutation width `t`.
 pub const WIDTH: usize = 24;
-/// Sponge rate (`Sponge12`, `H`).
-pub const RATE: usize = 12;
+/// Sponge rate of `H` (`Sponge11`, D368).
+pub const RATE: usize = 11;
 /// Sponge capacity.
 pub const CAPACITY: usize = WIDTH - RATE;
 /// Largest input length of `H` plus one (`len(x) < 2^24`, spec 01 §1.2).
 pub const MAX_INPUT_LEN: usize = 1 << 24;
-/// Elements of a digest.
-pub const DIGEST_LEN: usize = 8;
-/// Elements of a wide digest.
-pub const WIDE_LEN: usize = 10;
+/// Elements of a digest (9: Grover preimage ≈ 2^139, D337).
+pub const DIGEST_LEN: usize = 9;
+/// Elements of a wide digest (13: BHT collision ≈ 2^134.3, D369).
+pub const WIDE_LEN: usize = 13;
 /// Bytes of a digest.
 pub const DIGEST_BYTES: usize = 4 * DIGEST_LEN;
 /// Bytes of a wide digest.
 pub const WIDE_BYTES: usize = 4 * WIDE_LEN;
-/// Elements of a proof digest (`Sponge12` output, D45/D46).
-pub const PROOF_DIGEST_LEN: usize = 12;
+/// Elements of a proof digest (13: BHT collision ≈ 2^134.3, D370).
+pub const PROOF_DIGEST_LEN: usize = 13;
 /// Bytes of a proof digest.
 pub const PROOF_DIGEST_BYTES: usize = 4 * PROOF_DIGEST_LEN;
-/// Rate of `Sponge12` (its capacity is `WIDTH − SPONGE12_RATE = 12`).
-pub const SPONGE12_RATE: usize = RATE;
+/// Rate of `Sponge12` (its capacity is `WIDTH − SPONGE12_RATE = 12`; V1 benchmark hash only).
+pub const SPONGE12_RATE: usize = 12;
+/// Output elements of `Sponge12`.
+pub const SPONGE12_OUT: usize = 12;
+/// Elements of the first `f` block of [`node`] taken from the right child (`24 − 13`).
+pub const NODE_SPLIT: usize = WIDTH - WIDE_LEN;
 /// S-box degree `α`.
 pub const SBOX_DEGREE: u64 = 3;
 /// Full rounds `R_F` (half of them before, half after the partial rounds).
@@ -110,8 +120,13 @@ pub const FULL_ROUNDS: usize = 8;
 pub const PARTIAL_ROUNDS: usize = 23;
 
 const _: () = assert!(SBOX_DEGREE == p3_koala_bear::KOALABEAR_S_BOX_DEGREE);
-const _: () = assert!(RATE + CAPACITY == WIDTH && CAPACITY == 12 && 2 * WIDE_LEN <= WIDTH);
-const _: () = assert!(SPONGE12_RATE < WIDTH && PROOF_DIGEST_LEN <= WIDTH);
+const _: () = assert!(RATE + CAPACITY == WIDTH && CAPACITY == 13 && WIDE_LEN == CAPACITY);
+const _: () = assert!(PROOF_DIGEST_LEN == WIDE_LEN && PROOF_DIGEST_LEN <= 2 * RATE);
+const _: () = assert!(SPONGE12_RATE < WIDTH && NODE_SPLIT == 11);
+// The second `f` block of `node`: `h1 (13) ‖ b[11..13] (2) ‖ [DS_NODE] ‖ 0^8`.
+const _: () = assert!(WIDE_LEN + (WIDE_LEN - NODE_SPLIT) + 1 + 8 == WIDTH);
+// The nullifier-tree leaf: `v (9) ‖ [DS_NFLEAF] ‖ u (9) ‖ 0^5`.
+const _: () = assert!(2 * DIGEST_LEN + 1 + 5 == WIDTH);
 
 /// `ak = H(DS_AK, sk)`.
 pub const DS_AK: u32 = 1;
@@ -163,8 +178,13 @@ pub const DS_RUNSTATE: u32 = 29;
 /// In-circuit pin of the root-commitment list of the chain relations `B`, `C` (proof digest,
 /// 04 §4.5.4; D89).
 pub const DS_ROOTKEYS: u32 = 31;
+/// Note-tree and nullifier-tree node: element 15 of the second `f` block of [`node`]
+/// (MD2, D371; an element of the `f` input, not an `H` domain).
+pub const DS_NODE: u32 = 33;
 // 30 was `DS_REGLEAF`, the registry-tree leaf (D105); retired with the registry (D132) and
 // never reused (01 §1.2).
+// 40-45 were the authorization-signature domains (`DS_SIGMSG`, `DS_WCHAIN`, `DS_WLEAF`,
+// `DS_XNODE`, `DS_AUTH`, `DS_WSK`); retired with owner type 1 (D390) and never reused.
 
 /// Errors of this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -183,8 +203,8 @@ pub enum PoseidonError {
         /// Actual length.
         actual: usize,
     },
-    /// `H` output width other than 8, 10 or 12.
-    #[error("invalid sponge output width {0} (must be 8, 10 or 12)")]
+    /// `H` output width other than 9 or 13.
+    #[error("invalid sponge output width {0} (must be 9 or 13)")]
     InvalidOutputLength(usize),
     /// The domain-separation constant is not a field element.
     #[error("invalid domain-separation constant {0}")]
@@ -497,37 +517,48 @@ pub fn permuted(mut state: [Fe; WIDTH]) -> [Fe; WIDTH] {
     state
 }
 
-/// `H(ds, input)` with `out_len ∈ {8, 10, 12}` output elements (spec 01 §1.2, D64).
+/// `H(ds, input)` with `out_len ∈ {9, 13}` output elements (spec 01 §1.2, D64, D368).
 ///
 /// `ds` may be any field element (the protocol uses the `DS_*` constants, each with one output
 /// width); the input length must be `< 2^24`.
 pub fn sponge(ds: u32, input: &[Fe], out_len: usize) -> Result<Vec<Fe>, PoseidonError> {
-    if out_len != DIGEST_LEN && out_len != WIDE_LEN && out_len != PROOF_DIGEST_LEN {
+    if out_len != DIGEST_LEN && out_len != WIDE_LEN {
         return Err(PoseidonError::InvalidOutputLength(out_len));
     }
     let state = sponge_state(ds, input)?;
-    Ok(state[..out_len].to_vec())
+    Ok(squeeze::<WIDE_LEN>(state)[..out_len].to_vec())
 }
 
-/// `H(ds, input)` with a digest (8 elements) output.
+/// `H(ds, input)` with a digest (9 elements) output: the first 9 rate elements.
 pub fn sponge_digest(ds: u32, input: &[Fe]) -> Result<DigestFe, PoseidonError> {
     let state = sponge_state(ds, input)?;
     Ok(core::array::from_fn(|i| state[i]))
 }
 
-/// `H(ds, input)` with a wide digest (10 elements) output.
+/// `H(ds, input)` with a wide digest (13 elements) output (absorb, then the squeeze).
 pub fn sponge_wide(ds: u32, input: &[Fe]) -> Result<WideFe, PoseidonError> {
-    let state = sponge_state(ds, input)?;
-    Ok(core::array::from_fn(|i| state[i]))
+    Ok(squeeze(sponge_state(ds, input)?))
 }
 
-/// `H(ds, input)` with a proof digest (12 elements) output.
+/// `H(ds, input)` with a proof digest (13 elements) output (absorb, then the squeeze).
 pub fn sponge_proof(ds: u32, input: &[Fe]) -> Result<ProofDigestFe, PoseidonError> {
-    let state = sponge_state(ds, input)?;
-    Ok(core::array::from_fn(|i| state[i]))
+    Ok(squeeze(sponge_state(ds, input)?))
 }
 
-/// The state after `Sponge12([ds, len(input)] ‖ input)`.
+/// Output `N ≤ 2·RATE` elements of an absorbed state: `state[0..min(N, 11)]`, then (if
+/// `N > 11`) one more `π` and `state[0..N − 11]` (D368; `RateSqueezeSponge`).
+fn squeeze<const N: usize>(mut state: [Fe; WIDTH]) -> [Fe; N] {
+    let mut out = [Fe::ZERO; N];
+    let first = N.min(RATE);
+    out[..first].copy_from_slice(&state[..first]);
+    if N > RATE {
+        permute(&mut state);
+        out[first..].copy_from_slice(&state[..N - first]);
+    }
+    out
+}
+
+/// The state after absorbing `[ds, len(input)] ‖ input` at rate 11 (`Sponge11`, D368).
 fn sponge_state(ds: u32, input: &[Fe]) -> Result<[Fe; WIDTH], PoseidonError> {
     let ds = Fe::new(ds).map_err(|_| PoseidonError::InvalidDomain(ds))?;
     if input.len() >= MAX_INPUT_LEN {
@@ -544,36 +575,61 @@ fn sponge_state(ds: u32, input: &[Fe]) -> Result<[Fe; WIDTH], PoseidonError> {
             pos = 0;
         }
     }
-    // A partial final chunk keeps `state[pos..RATE]` (Sponge12) and is permuted; the sequence
-    // has at least two elements, so a chunk boundary at the end has already permuted.
+    // A partial final chunk keeps `state[pos..RATE]` and is permuted; the sequence has at least
+    // two elements, so a chunk boundary at the end has already permuted.
     if pos != 0 {
         permute(&mut state);
     }
     Ok(state)
 }
 
-/// `H2(a, b) = first10(π(a ‖ b ‖ 0^4) + (a ‖ b ‖ 0^4))`.
+/// `f(x) = first13(π(x) + x)`: the tree compression with feed-forward (spec 01 §1.2, D371).
 #[must_use]
-pub fn h2(a: &WideFe, b: &WideFe) -> WideFe {
-    let mut input = [Fe::ZERO; WIDTH];
-    input[..WIDE_LEN].copy_from_slice(a);
-    input[WIDE_LEN..2 * WIDE_LEN].copy_from_slice(b);
-    let out = permuted(input);
-    core::array::from_fn(|i| out[i] + input[i])
+pub fn compress(x: &[Fe; WIDTH]) -> WideFe {
+    let out = permuted(*x);
+    core::array::from_fn(|i| out[i] + x[i])
+}
+
+/// MD2 tree node `node(a, b) = f(f(a ‖ b[0..11]) ‖ b[11..13] ‖ [DS_NODE] ‖ 0^8)` (spec 01
+/// §1.2, D371): note-tree and nullifier-tree nodes, two permutations.
+///
+/// `[RISK]`: a project-specific construction (two-block truncated feed-forward compression);
+/// its collision argument (spec 01 §1.2) assumes an ideal `π` and needs external review before
+/// mainnet (08 §8.6 Q19).
+#[must_use]
+pub fn node(a: &WideFe, b: &WideFe) -> WideFe {
+    let mut x = [Fe::ZERO; WIDTH];
+    x[..WIDE_LEN].copy_from_slice(a);
+    x[WIDE_LEN..].copy_from_slice(&b[..NODE_SPLIT]);
+    let h1 = compress(&x);
+    let mut y = [Fe::ZERO; WIDTH];
+    y[..WIDE_LEN].copy_from_slice(&h1);
+    y[WIDE_LEN..WIDE_LEN + 2].copy_from_slice(&b[NODE_SPLIT..]);
+    y[WIDE_LEN + 2] = Fe::reduce_u32(DS_NODE);
+    compress(&y)
+}
+
+/// Nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` over a value `v` and its successor `u`
+/// (9-element digests; spec 05 §5.3, D69, D371): one permutation.
+#[must_use]
+pub fn nf_leaf(v: &DigestFe, u: &DigestFe) -> WideFe {
+    let mut x = [Fe::ZERO; WIDTH];
+    x[..DIGEST_LEN].copy_from_slice(v);
+    x[DIGEST_LEN] = Fe::reduce_u32(DS_NFLEAF);
+    x[DIGEST_LEN + 1..2 * DIGEST_LEN + 1].copy_from_slice(u);
+    compress(&x)
 }
 
 /// `Sponge12(input)`: Plonky3's `PaddingFreeSponge<π, 24, 12, 12>` (overwrite absorption,
 /// no padding; see the module documentation).
 #[must_use]
-pub fn sponge12(input: &[Fe]) -> ProofDigestFe {
+pub fn sponge12(input: &[Fe]) -> [Fe; SPONGE12_OUT] {
     let mut state = [Fe::ZERO; WIDTH];
     for chunk in input.chunks(SPONGE12_RATE) {
         state[..chunk.len()].copy_from_slice(chunk);
         permute(&mut state);
     }
-    let mut out = [Fe::ZERO; PROOF_DIGEST_LEN];
-    out.copy_from_slice(&state[..PROOF_DIGEST_LEN]);
-    out
+    core::array::from_fn(|i| state[i])
 }
 
 /// Canonical bytes of `N` elements (4 bytes little-endian each).
@@ -598,7 +654,7 @@ pub fn elements_from_bytes<const N: usize>(bytes: &[u8]) -> Result<[Fe; N], Pose
     Ok(out)
 }
 
-/// Digest → 32 bytes.
+/// Digest → 36 bytes.
 #[must_use]
 pub fn digest_to_bytes(d: &DigestFe) -> [u8; DIGEST_BYTES] {
     let mut out = [0u8; DIGEST_BYTES];
@@ -608,12 +664,12 @@ pub fn digest_to_bytes(d: &DigestFe) -> [u8; DIGEST_BYTES] {
     out
 }
 
-/// 32 bytes → digest; rejects non-canonical elements.
+/// 36 bytes → digest; rejects non-canonical elements.
 pub fn digest_from_bytes(bytes: &[u8; DIGEST_BYTES]) -> Result<DigestFe, PoseidonError> {
     elements_from_bytes(bytes)
 }
 
-/// Wide digest → 40 bytes.
+/// Wide digest → 52 bytes.
 #[must_use]
 pub fn wide_to_bytes(d: &WideFe) -> [u8; WIDE_BYTES] {
     let mut out = [0u8; WIDE_BYTES];
@@ -623,12 +679,12 @@ pub fn wide_to_bytes(d: &WideFe) -> [u8; WIDE_BYTES] {
     out
 }
 
-/// 40 bytes → wide digest; rejects non-canonical elements.
+/// 52 bytes → wide digest; rejects non-canonical elements.
 pub fn wide_from_bytes(bytes: &[u8; WIDE_BYTES]) -> Result<WideFe, PoseidonError> {
     elements_from_bytes(bytes)
 }
 
-/// Proof digest → 48 bytes.
+/// Proof digest → 52 bytes.
 #[must_use]
 pub fn proof_digest_to_bytes(d: &ProofDigestFe) -> [u8; PROOF_DIGEST_BYTES] {
     let mut out = [0u8; PROOF_DIGEST_BYTES];
@@ -638,7 +694,7 @@ pub fn proof_digest_to_bytes(d: &ProofDigestFe) -> [u8; PROOF_DIGEST_BYTES] {
     out
 }
 
-/// 48 bytes → proof digest; rejects non-canonical elements.
+/// 52 bytes → proof digest; rejects non-canonical elements.
 pub fn proof_digest_from_bytes(
     bytes: &[u8; PROOF_DIGEST_BYTES],
 ) -> Result<ProofDigestFe, PoseidonError> {
@@ -918,60 +974,140 @@ mod tests {
         }
     }
 
+    /// Straight-line `H` of spec 01 §1.2 (D368): absorb `[ds, len] ‖ x` at rate 11, then the
+    /// squeeze for 13-element outputs.
+    fn naive_h(ds: u32, x: &[Fe], w: usize) -> Vec<Fe> {
+        let mut e = vec![fe(ds), fe(u32::try_from(x.len()).expect("len"))];
+        e.extend_from_slice(x);
+        let mut s = [Fe::ZERO; WIDTH];
+        for chunk in e.chunks(11) {
+            s[..chunk.len()].copy_from_slice(chunk);
+            permute(&mut s);
+        }
+        let mut out = s[..w.min(11)].to_vec();
+        if w > 11 {
+            permute(&mut s);
+            out.extend_from_slice(&s[..w - 11]);
+        }
+        out
+    }
+
     #[test]
-    fn sponge_is_prefixed_sponge12() {
-        for len in [0usize, 1, 9, 10, 11, 12, 13, 22, 23, 28, 34, 62, 110] {
+    fn sponge_is_rate11_squeeze() {
+        for len in [0usize, 1, 8, 9, 10, 11, 12, 19, 20, 21, 30, 31, 62, 110] {
             let x: Vec<Fe> = (0..len)
                 .map(|i| Fe::reduce_u64((i as u64 + 1) * 0x1234_5679))
                 .collect();
             for ds in [0, DS_CM, DS_STMTROOT] {
-                let mut e = vec![fe(ds), fe(u32::try_from(len).expect("len"))];
-                e.extend_from_slice(&x);
-                let want = sponge12(&e);
-                assert_eq!(sponge(ds, &x, 12), Ok(want.to_vec()));
-                assert_eq!(sponge(ds, &x, 10), Ok(want[..10].to_vec()));
-                assert_eq!(sponge(ds, &x, 8), Ok(want[..8].to_vec()));
-                assert_eq!(sponge_digest(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 8));
-                assert_eq!(sponge_wide(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 10));
-                assert_eq!(sponge_proof(ds, &x), Ok(want));
-                assert_eq!(sponge_proof(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 12));
+                assert_eq!(sponge(ds, &x, 13), Ok(naive_h(ds, &x, 13)), "len {len}");
+                assert_eq!(sponge(ds, &x, 9), Ok(naive_h(ds, &x, 9)), "len {len}");
+                // The 9-element output is not a prefix-of-squeeze artefact: same first 9.
+                assert_eq!(
+                    sponge(ds, &x, 13).map(|v| v[..9].to_vec()),
+                    sponge(ds, &x, 9)
+                );
+                assert_eq!(sponge_digest(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 9));
+                assert_eq!(sponge_wide(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 13));
+                assert_eq!(sponge_proof(ds, &x).map(|d| d.to_vec()), sponge(ds, &x, 13));
             }
         }
-        assert_eq!(
-            sponge(1, &[], 9),
-            Err(PoseidonError::InvalidOutputLength(9))
-        );
-        assert_eq!(sponge(P, &[], 8), Err(PoseidonError::InvalidDomain(P)));
+        for w in [8, 10, 11, 12, 14] {
+            assert_eq!(
+                sponge(1, &[], w),
+                Err(PoseidonError::InvalidOutputLength(w))
+            );
+        }
+        assert_eq!(sponge(P, &[], 9), Err(PoseidonError::InvalidDomain(P)));
         let long = vec![Fe::ZERO; MAX_INPUT_LEN];
         assert_eq!(
             sponge_digest(1, &long),
             Err(PoseidonError::InputTooLong { len: MAX_INPUT_LEN })
         );
         // Domain separation and length binding: the empty input is one permutation of
-        // `[ds, 0, 0^10 | 0^12]`, and trailing zeros change the length element.
+        // `[ds, 0, 0^9 | 0^13]`, and trailing zeros change the length element.
         let mut s0 = [Fe::ZERO; WIDTH];
         s0[0] = fe(DS_AK);
+        let p1 = permuted(s0);
         assert_eq!(
             sponge_digest(DS_AK, &[]).map(|d| d.to_vec()),
-            Ok(permuted(s0)[..8].to_vec())
+            Ok(p1[..9].to_vec())
         );
-        assert_ne!(sponge_digest(1, &[]), sponge_digest(2, &[]));
+        let p2 = permuted(p1);
+        let mut want = p1[..11].to_vec();
+        want.extend_from_slice(&p2[..2]);
+        assert_eq!(sponge_wide(DS_AK, &[]).map(|d| d.to_vec()), Ok(want));
         assert_ne!(sponge_digest(1, &[]), sponge_digest(1, &[Fe::ZERO]));
-        let x = [fe(7); 13];
-        assert_ne!(sponge_proof(1, &x[..12]), sponge_proof(1, &x));
+        let x = [fe(7); 10];
+        assert_ne!(sponge_proof(1, &x[..9]), sponge_proof(1, &x));
+    }
+
+    /// Plonky3-generic reference: `kd_circuit::q128::RateSqueezeSponge` is reproduced by the
+    /// rate-11 absorb + squeeze (checked against a local copy of its loop).
+    #[test]
+    fn sponge_matches_rate_squeeze_loop() {
+        let x: Vec<Fe> = (0..40).map(|i| Fe::reduce_u64(i * 77 + 5)).collect();
+        for len in [0usize, 9, 20, 31, 40] {
+            let mut e = vec![fe(DS_PD), fe(u32::try_from(len).expect("len"))];
+            e.extend_from_slice(&x[..len]);
+            // RateSqueezeSponge::absorb
+            let mut st = [Fe::ZERO; WIDTH];
+            let mut it = e.into_iter();
+            loop {
+                let mut filled = 0;
+                while filled < 11 {
+                    match it.next() {
+                        Some(v) => {
+                            st[filled] = v;
+                            filled += 1;
+                        }
+                        None => break,
+                    }
+                }
+                if filled == 0 {
+                    break;
+                }
+                permute(&mut st);
+                if filled < 11 {
+                    break;
+                }
+            }
+            let mut out = st[..11].to_vec();
+            permute(&mut st);
+            out.extend_from_slice(&st[..2]);
+            assert_eq!(sponge(DS_PD, &x[..len], 13), Ok(out), "len {len}");
+        }
     }
 
     #[test]
-    fn h2_definition() {
+    fn compress_node_and_nf_leaf_definitions() {
         let a: WideFe = core::array::from_fn(|i| fe(u32::try_from(i).unwrap_or(0) + 1));
         let b: WideFe = core::array::from_fn(|i| fe(u32::try_from(i).unwrap_or(0) + 100));
-        let mut s = [Fe::ZERO; WIDTH];
-        s[..10].copy_from_slice(&a);
-        s[10..20].copy_from_slice(&b);
-        let out = permuted(s);
-        let want: WideFe = core::array::from_fn(|i| out[i] + s[i]);
-        assert_eq!(h2(&a, &b), want);
-        assert_ne!(h2(&a, &b), h2(&b, &a));
+        let mut x = [Fe::ZERO; WIDTH];
+        x[..13].copy_from_slice(&a);
+        x[13..].copy_from_slice(&b[..11]);
+        let o = permuted(x);
+        let h1: WideFe = core::array::from_fn(|i| o[i] + x[i]);
+        assert_eq!(compress(&x), h1);
+        let mut y = [Fe::ZERO; WIDTH];
+        y[..13].copy_from_slice(&h1);
+        y[13] = b[11];
+        y[14] = b[12];
+        y[15] = fe(DS_NODE);
+        let o = permuted(y);
+        let want: WideFe = core::array::from_fn(|i| o[i] + y[i]);
+        assert_eq!(node(&a, &b), want);
+        assert_ne!(node(&a, &b), node(&b, &a));
+        // The last two elements of the right child matter (second block).
+        let mut b2 = b;
+        b2[12] = fe(1);
+        assert_ne!(node(&a, &b), node(&a, &b2));
+        let v: DigestFe = core::array::from_fn(|i| fe(u32::try_from(i).unwrap_or(0) + 3));
+        let u: DigestFe = core::array::from_fn(|i| fe(u32::try_from(i).unwrap_or(0) + 50));
+        let mut z = [Fe::ZERO; WIDTH];
+        z[..9].copy_from_slice(&v);
+        z[9] = fe(DS_NFLEAF);
+        z[10..19].copy_from_slice(&u);
+        assert_eq!(nf_leaf(&v, &u), compress(&z));
     }
 
     const SPONGE12_LENGTHS: [usize; 12] = [0, 1, 11, 12, 13, 23, 24, 25, 37, 50, 62, 110];
@@ -995,7 +1131,7 @@ mod tests {
     }
 
     /// Straight-line reimplementation of the documented overwrite semantics.
-    fn naive_sponge12(x: &[Fe]) -> ProofDigestFe {
+    fn naive_sponge12(x: &[Fe]) -> [Fe; SPONGE12_OUT] {
         let mut s = [Fe::ZERO; WIDTH];
         let mut pos = 0;
         for &e in x {
@@ -1019,11 +1155,11 @@ mod tests {
             assert_eq!(sponge12(&x), naive_sponge12(&x), "len {len}");
         }
         // Empty input: the all-zero state, no permutation.
-        assert_eq!(sponge12(&[]), [Fe::ZERO; PROOF_DIGEST_LEN]);
+        assert_eq!(sponge12(&[]), [Fe::ZERO; SPONGE12_OUT]);
         // One element: overwrite state[0], one permutation.
         let mut s = [Fe::ZERO; WIDTH];
         s[0] = fe(5);
-        assert_eq!(sponge12(&[fe(5)])[..], permuted(s)[..PROOF_DIGEST_LEN]);
+        assert_eq!(sponge12(&[fe(5)])[..], permuted(s)[..SPONGE12_OUT]);
         // Overwrite, not add: a partial last chunk keeps the old rate values, so (as documented
         // by Plonky3) trailing values equal to the previous state collide; callers bind lengths.
         let x = sponge12_input(13);
@@ -1034,7 +1170,7 @@ mod tests {
         y.push(after[1]);
         assert_eq!(sponge12(&x), sponge12(&y));
         // A chunk boundary adds no extra permutation.
-        assert_eq!(sponge12(&x[..12])[..], after[..PROOF_DIGEST_LEN]);
+        assert_eq!(sponge12(&x[..12])[..], after[..SPONGE12_OUT]);
     }
 
     #[test]
@@ -1051,10 +1187,10 @@ mod tests {
         assert_eq!(proof_digest_from_bytes(&pb), Ok(pdg));
         assert_eq!(elements_to_bytes(&pdg), pb.to_vec());
         let mut bad_pd = pb;
-        bad_pd[44..48].copy_from_slice(&P.to_le_bytes());
+        bad_pd[48..52].copy_from_slice(&P.to_le_bytes());
         assert_eq!(
             proof_digest_from_bytes(&bad_pd),
-            Err(PoseidonError::NonCanonical { index: 11 })
+            Err(PoseidonError::NonCanonical { index: 12 })
         );
         let mut bad = b;
         bad[8..12].copy_from_slice(&P.to_le_bytes());
@@ -1065,10 +1201,10 @@ mod tests {
         bad[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(digest_from_bytes(&bad).is_err());
         assert_eq!(
-            elements_from_bytes::<8>(&b[..31]),
+            elements_from_bytes::<9>(&b[..35]),
             Err(PoseidonError::WrongLength {
-                expected: 32,
-                actual: 31
+                expected: 36,
+                actual: 35
             })
         );
         assert!(Fe::new(P).is_err());

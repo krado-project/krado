@@ -198,6 +198,129 @@ class Properties(unittest.TestCase):
         self.assertLessEqual(fs.quantum_success_log2(an, 10), 0.0)
 
 
+class Q128Profile(unittest.TestCase):
+    """The consensus proof system kd_circuit::q128 (D350, docs/benchmarks/q128.md). Shipped
+    (D384, D391): the transaction AIR without the signature slot (D390), challenge field of
+    degree 16, 79 + 16 committed columns, 478 batched polynomials (2*(79+16) + 8*(16+16) + 16
+    + 16), 13-element digests, 885 / 939 constraints, committed trace heights 2^11 / 2^13
+    (`degree_bits`), final polynomials of 2^9 / 2^10, rate 1/16, 133 queries, Johnson regime
+    m = 3 (`SHAPES`, `johnson`, `test_d384_shipped_set`). The unique-regime tests (`quantum`)
+    keep the D350 history on the D337-D349 AIR (88 + 16 columns, 496 polynomials,
+    `SHAPES_D350`): 285 queries at rate 1/8 gave at least 128
+    quantum bits (QROM, work-normalised) for both shapes and 284 did not; the hash term kappa/3
+    is above 128. The Rust test
+    `q128::tests::parameters_are_the_documented_set` pins the same inputs,
+    `proof_verifies_and_has_the_calculator_shape` checks them against a real proof."""
+
+    SHAPES = {2: dict(constraints=885, final_degree=511, trace_log=11),
+              8: dict(constraints=939, final_degree=1023, trace_log=13)}
+    SHAPES_D350 = {2: dict(constraints=1100, final_degree=1023, trace_log=13),
+                   8: dict(constraints=1154, final_degree=2047, trace_log=14)}
+
+    def quantum(self, n_in, **kw):
+        base = dict(p=KOALABEAR, ext_degree=16, columns=104, quotient_chunks=8, batched_polys=496,
+                    constraint_degree=5, log_blowup=3, fold_log_arity=3, queries=285,
+                    grind_query=20, regime="unique", digest_elems=13)
+        base.update(self.SHAPES_D350[n_in])
+        base.update(kw)
+        an = fs.analyse_unique(fs.Params(**base))
+        return fs.quantum_bits(an), an
+
+    def test_shipped_parameters_reach_128_quantum_bits(self):
+        for n_in, expect in ((2, 128.28), (8, 128.28)):
+            q, an = self.quantum(n_in)
+            self.assertGreaterEqual(q, 128.0, n_in)
+            self.assertAlmostEqual(q, expect, delta=0.01)
+            self.assertEqual(an.bottleneck().name, "FRI query phase (s=285)")
+            # the hash term: kappa = 13 log2 p = 402.85 bits
+            self.assertGreaterEqual(an.params.kappa / 3, 128.0)
+            self.assertAlmostEqual(an.params.kappa / 3, 134.28, delta=0.01)
+            # every round before the queries keeps > 2*128 bits (degree-16 field)
+            self.assertGreater(-an.log2_pre_query, 2 * 128 + 200)
+
+    def test_285_queries_are_the_minimum(self):
+        for n_in in (2, 8):
+            self.assertLess(self.quantum(n_in, queries=284)[0], 128.0, n_in)
+
+    def test_log_blowup_4_alternative(self):
+        for n_in in (2, 8):
+            self.assertGreaterEqual(self.quantum(n_in, log_blowup=4, queries=259)[0], 128.0)
+            self.assertLess(self.quantum(n_in, log_blowup=4, queries=258)[0], 128.0)
+
+    def test_d384_shipped_set(self):
+        # D384, D391 (docs/design/pq128-jbr.md): rate 1/16, 133 queries, 20-bit query grinding,
+        # final polynomials of 2^9 / 2^10 (one fold each), Johnson regime with m = 3 on the BCIKS20 bounds: 128.21 quantum bits, 132: 127.32; every
+        # round before the queries keeps > 2*128 + 150 bits; kappa/3 = 134.28 caps it at m >= 6.
+        for n_in in (2, 8):
+            fd = 511 if n_in == 2 else 1023
+            P = self.johnson(n_in, log_blowup=4, queries=133, m=3, final_degree=fd)
+            an = fs.analyse_johnson(P, 3)
+            self.assertAlmostEqual(fs.quantum_bits(an), 128.21, delta=0.01)
+            self.assertEqual(an.bottleneck().name, "FRI query phase (s=133)")
+            self.assertGreater(-an.log2_pre_query, 2 * 128 + 150)
+            self.assertAlmostEqual(an.list_size, 48.1, delta=0.1)
+            less = fs.analyse_johnson(self.johnson(n_in, log_blowup=4, queries=132, m=3,
+                                                   final_degree=fd), 3)
+            self.assertAlmostEqual(fs.quantum_bits(less), 127.32, delta=0.01)
+            self.assertLess(fs.quantum_bits(less), 128.0)
+            self.assertAlmostEqual(fs.quantum_bits(fs.analyse_johnson(P, 6)), 134.28, delta=0.01)
+
+    def test_12_element_digests_cap_below_128(self):
+        # V1's stock hashers (<24, 12, 12>): kappa/3 = 123.95 whatever the query count
+        for n_in in (2, 8):
+            for s in (285, 400):
+                q, _ = self.quantum(n_in, digest_elems=12, queries=s)
+                self.assertAlmostEqual(q, 123.95, delta=0.01)
+
+    def test_v1_reference(self):
+        # ProofParams::V1, the baseline (consensus before D350) on the same AIR: 64.8 / 64.6
+        # quantum bits (88 + 5 columns, 276 batched polynomials, 12-element digests)
+        for n_in, expect in ((2, 64.78), (8, 64.56)):
+            q, _ = self.quantum(n_in, ext_degree=5, columns=93, batched_polys=276, queries=132,
+                                digest_elems=12, final_degree=511 if n_in == 2 else 1023)
+            self.assertAlmostEqual(q, expect, delta=0.01)
+
+    # --- Johnson (list-decoding) regime, docs/design/pq128-jbr.md ---------------------------
+
+    def johnson(self, n_in, **kw):
+        base = dict(p=KOALABEAR, ext_degree=16, columns=95, quotient_chunks=8, batched_polys=478,
+                    constraint_degree=5, log_blowup=3, fold_log_arity=3, queries=285,
+                    grind_query=20, regime="johnson", objective="quantum", digest_elems=13)
+        base.update(self.SHAPES[n_in])
+        base.update(kw)
+        return fs.Params(**base)
+
+    def test_johnson_minimal_queries_for_the_quantum_target(self):
+        # BCIKS20 Thm 5.1/7.2/8.3 with m searched for the quantum figure: 158 queries at rate
+        # 1/8 (m = 114) and 119 at rate 1/16 (m = 43); one query fewer misses 128 at every m.
+        for n_in in (2, 8):
+            for lb, s_min, m, one_less in ((3, 158, 114, 127.69), (4, 119, 43, 127.96)):
+                s, an = fs.min_queries(self.johnson(n_in, log_blowup=lb))
+                self.assertEqual((s, an.m), (s_min, m), (n_in, lb))
+                self.assertGreaterEqual(fs.quantum_bits(an), 128.0)
+                self.assertGreater(-an.log2_pre_query, 2 * 128 + 100)  # every other term
+                best, _ = fs.analyse(self.johnson(n_in, log_blowup=lb, queries=s_min - 1))
+                self.assertAlmostEqual(fs.quantum_bits(best), one_less, delta=0.01)
+                self.assertLess(fs.quantum_bits(best), 128.0)
+
+    def test_johnson_m3_sets(self):
+        # the textbook multiplicity m = 3 (ethSTARK 7.1.1): 185 queries at rate 1/8, 133 at 1/16
+        for n_in in (2, 8):
+            for lb, s, at, below in ((3, 185, 128.18, 127.54), (4, 133, 128.21, 127.32)):
+                q = fs.quantum_bits(fs.analyse_johnson(self.johnson(n_in, log_blowup=lb, queries=s), 3))
+                self.assertAlmostEqual(q, at, delta=0.01)
+                q = fs.quantum_bits(fs.analyse_johnson(self.johnson(n_in, log_blowup=lb, queries=s - 1), 3))
+                self.assertAlmostEqual(q, below, delta=0.01)
+
+    def test_classical_objective_is_the_default(self):
+        # the default search ranks by the classical total, which the hash term caps at 199.93
+        an, _ = fs.analyse(self.johnson(2, objective="classical", queries=158))
+        self.assertAlmostEqual(an.total_bits, 199.93, delta=0.01)
+        self.assertEqual(fs.Params(p=KOALABEAR, ext_degree=16, trace_log=13, columns=1,
+                                   constraint_degree=2, constraints=1, log_blowup=3,
+                                   queries=1).objective, "classical")
+
+
 class CLI(unittest.TestCase):
 
     def run_cli(self, *args):
@@ -218,6 +341,15 @@ class CLI(unittest.TestCase):
     def test_p_expression(self):
         out = self.run_cli("--p", "2**31-1", "--ext-degree", "4", "--min-queries")
         self.assertIn("unreachable", out)
+
+    def test_quantum_min_queries(self):
+        out = self.run_cli("--ext-degree", "16", "--columns", "95", "--constraints", "885",
+                           "--constraint-degree", "5", "--quotient-chunks", "8", "--batched-polys",
+                           "478", "--fold-arity", "8", "--final-degree", "511", "--trace-log", "11",
+                           "--log-blowup", "3", "--grinding", "20", "--digest-elems", "13",
+                           "--regime", "johnson", "--objective", "quantum", "--min-queries")
+        self.assertIn("minimal queries: 158", out)
+        self.assertIn("m = 114", out)
 
 
 if __name__ == "__main__":

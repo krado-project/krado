@@ -5,7 +5,7 @@
 
 use kd_consensus::crypto::PoseidonCrypto;
 use kd_consensus::sigma::StateVector;
-use kd_core::ids;
+use kd_core::ids::{self, Id};
 use kd_core::types::{BlockBody, Header, Tx, Witness};
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ pub struct ChainBlock {
     /// Height.
     pub height: u64,
     /// Block id.
-    pub id: [u8; 32],
+    pub id: Id,
     /// Header.
     pub header: Header,
     /// Permanent body.
@@ -145,7 +145,7 @@ pub const MAX_PUBLIC_NODES_REPLY: usize = 100;
 /// What the wallet needs from a node.
 pub trait NodeClient {
     /// `(height, id)` of the main-chain tip.
-    fn tip(&self) -> Result<(u64, [u8; 32])>;
+    fn tip(&self) -> Result<(u64, Id)>;
     /// Main-chain blocks `from .. from + count` (fewer at the tip), with the node's
     /// verification status ([`ChainBlock::verified`]).
     fn blocks(&self, from: u64, count: u64) -> Result<Vec<ChainBlock>>;
@@ -154,7 +154,7 @@ pub trait NodeClient {
     /// Submit a transaction; returns its txid. [`WalletError::Rejected`] means the node gave
     /// a rejection response; it does not prove non-exposure in the network, including an
     /// earlier transport/retry attempt (D219).
-    fn send_raw_transaction(&self, tx: &Tx, witness: &Witness) -> Result<[u8; 32]>;
+    fn send_raw_transaction(&self, tx: &Tx, witness: &Witness) -> Result<Id>;
     /// Transactions currently in the mempool (counter coordination, 07 §7.3).
     fn mempool(&self) -> Result<Vec<Tx>>;
     /// The lowest fee tier the node's mempool admits now (06 §6.3): `Some(0)` while it has
@@ -242,13 +242,13 @@ impl RpcNode {
 }
 
 impl NodeClient for RpcNode {
-    fn tip(&self) -> Result<(u64, [u8; 32])> {
+    fn tip(&self) -> Result<(u64, Id)> {
         let v = self.rpc.call("get_info", json!({}))?;
         let h = v
             .get("height")
             .and_then(Value::as_u64)
             .ok_or_else(|| bad("height"))?;
-        let id = <[u8; 32]>::try_from(hex_field(&v, "tip")?.as_slice()).map_err(|_| bad("tip"))?;
+        let id = Id::try_from(hex_field(&v, "tip")?.as_slice()).map_err(|_| bad("tip"))?;
         Ok((h, id))
     }
 
@@ -271,7 +271,7 @@ impl NodeClient for RpcNode {
             if Some(height) != from.checked_add(i as u64) {
                 return Err(bad("block sequence"));
             }
-            let id = <[u8; 32]>::try_from(hex_field(b, "id")?.as_slice()).map_err(|_| bad("id"))?;
+            let id = Id::try_from(hex_field(b, "id")?.as_slice()).map_err(|_| bad("id"))?;
             let header = Header::decode(&hex_field(b, "header")?).map_err(|_| bad("header"))?;
             let body = BlockBody::decode(&hex_field(b, "body")?).map_err(|_| bad("body"))?;
             let verified = b
@@ -306,7 +306,7 @@ impl NodeClient for RpcNode {
             .ok_or_else(|| bad("f_min"))
     }
 
-    fn send_raw_transaction(&self, tx: &Tx, witness: &Witness) -> Result<[u8; 32]> {
+    fn send_raw_transaction(&self, tx: &Tx, witness: &Witness) -> Result<Id> {
         let v = self
             .rpc
             .call_outcome(
@@ -314,8 +314,7 @@ impl NodeClient for RpcNode {
                 json!({"tx": hex::encode(tx.encode()), "witness": hex::encode(witness.encode())}),
             )?
             .map_err(|(code, msg)| WalletError::Rejected(format!("error {code}: {msg}")))?;
-        let echoed =
-            <[u8; 32]>::try_from(hex_field(&v, "txid")?.as_slice()).map_err(|_| bad("txid"))?;
+        let echoed = Id::try_from(hex_field(&v, "txid")?.as_slice()).map_err(|_| bad("txid"))?;
         if echoed != ids::txid(tx) {
             return Err(bad("txid does not match the submitted transaction"));
         }

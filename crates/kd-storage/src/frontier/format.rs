@@ -60,15 +60,15 @@ pub struct LedgerNode {
     pub membership: Membership,
 }
 impl LedgerNode {
-    /// Fixed113-byte canonical record.
-    pub fn encode(&self) -> [u8; 113] {
-        let mut out = [0; 113];
-        out[..32].copy_from_slice(&self.id);
-        out[32..64].copy_from_slice(&self.parent);
-        out[64..72].copy_from_slice(&self.height.to_le_bytes());
-        out[72..104].copy_from_slice(&self.cumulative_work);
-        out[104..112].copy_from_slice(&self.sequence.to_le_bytes());
-        out[112] = match self.membership {
+    /// Fixed 145-byte canonical record (48-byte ids).
+    pub fn encode(&self) -> [u8; 145] {
+        let mut out = [0; 145];
+        out[..48].copy_from_slice(&self.id);
+        out[48..96].copy_from_slice(&self.parent);
+        out[96..104].copy_from_slice(&self.height.to_le_bytes());
+        out[104..136].copy_from_slice(&self.cumulative_work);
+        out[136..144].copy_from_slice(&self.sequence.to_le_bytes());
+        out[144] = match self.membership {
             Membership::LiveMain => 0,
             Membership::LiveSide => 1,
             Membership::Collected => 2,
@@ -77,7 +77,7 @@ impl LedgerNode {
     }
     /// Decode with exact key/length/tag binding; no status or work implies membership.
     pub fn decode(key: &Id, bytes: &[u8]) -> Result<Self> {
-        if bytes.len() != 113 {
+        if bytes.len() != 145 {
             return Err(corrupt());
         }
         let mut r = Reader { bytes, at: 0 };
@@ -274,7 +274,8 @@ impl GenerationHeader {
     }
     /// Decode bounded canonical bytes and reject unknown versions/trailing data.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_PARAMS + 256 {
+        // Fixed fields with 48-byte ids: at most 316 bytes besides `params`.
+        if bytes.len() > MAX_PARAMS + 320 {
             return Err(corrupt());
         }
         let mut r = Reader { bytes, at: 0 };
@@ -367,7 +368,7 @@ mod tests {
     use super::*;
     #[test]
     fn codec_distinguishes_building_active_retired_without_issuing_authority() {
-        let id = [7; 32];
+        let id = [7; 48];
         let mut h = GenerationHeader {
             generation: GenerationId::new(1).expect("id"),
             phase: Phase::Building,
@@ -417,22 +418,22 @@ mod tests {
     #[test]
     fn ledger_absence_is_not_inferred_from_work_or_a_stale_incarnation() {
         let n = LedgerNode {
-            id: [3; 32],
-            parent: [2; 32],
+            id: [3; 48],
+            parent: [2; 48],
             height: 4,
             cumulative_work: [0; 32],
             sequence: 9,
             membership: Membership::Collected,
         };
         assert_eq!(LedgerNode::decode(&n.id, &n.encode()).expect("decode"), n);
-        assert!(LedgerNode::decode(&[4; 32], &n.encode()).is_err());
+        assert!(LedgerNode::decode(&[4; 48], &n.encode()).is_err());
         let mut bytes = n.encode();
-        bytes[112] = 3;
+        bytes[144] = 3;
         assert!(LedgerNode::decode(&n.id, &bytes).is_err());
     }
 
     fn root_header(phase: Phase) -> GenerationHeader {
-        let genesis = [7; 32];
+        let genesis = [7; 48];
         GenerationHeader {
             generation: GenerationId::new(1).expect("generation"),
             phase,
@@ -459,8 +460,8 @@ mod tests {
 
     fn cursor_start(params_length: usize) -> usize {
         // Documented fixed fields through the cursor-present tag, independent of
-        // Reader's implementation. Cursor layout: height8, ID32, work32, seq8.
-        4 + 8 + 1 + 1 + 32 + 4 + params_length + 8 + 32 + 1
+        // Reader's implementation. Cursor layout: height8, ID48, work32, seq8.
+        4 + 8 + 1 + 1 + 48 + 4 + params_length + 8 + 48 + 1
     }
 
     #[test]
@@ -480,14 +481,14 @@ mod tests {
             assert!(bad.validate().is_err());
             assert!(bad.encode().is_err());
             let mut bytes = valid.encode().expect("valid encoding");
-            let sequence_at = cursor_start(valid.params.len()) + 8 + 32 + 32;
+            let sequence_at = cursor_start(valid.params.len()) + 8 + 48 + 32;
             bytes[sequence_at..sequence_at + 8].copy_from_slice(&9u64.to_le_bytes());
             bytes[sequence_at + 8..sequence_at + 16].copy_from_slice(&10u64.to_le_bytes());
             assert!(GenerationHeader::decode(&bytes).is_err());
         }
         let mut nonroot = root_header(Phase::Active);
         nonroot.tip_height = 1;
-        nonroot.tip_id = [8; 32];
+        nonroot.tip_id = [8; 48];
         nonroot.cursor = Some(Cursor {
             height: 1,
             id: nonroot.tip_id,
@@ -508,7 +509,7 @@ mod tests {
     fn completed_build_cursor_matches_target_but_incomplete_prefix_remains_valid() {
         let mut partial = root_header(Phase::Building);
         partial.tip_height = 1;
-        partial.tip_id = [8; 32];
+        partial.tip_id = [8; 48];
         assert_eq!(
             GenerationHeader::decode(&partial.encode().expect("incomplete prefix"))
                 .expect("decode"),
@@ -526,11 +527,11 @@ mod tests {
         complete.main_count = 2;
         let mut bytes = complete.encode().expect("completed build");
         let mut bad = complete.clone();
-        bad.cursor.as_mut().expect("cursor").id = [9; 32];
+        bad.cursor.as_mut().expect("cursor").id = [9; 48];
         assert!(bad.validate().is_err());
         assert!(bad.encode().is_err());
         let id_at = cursor_start(complete.params.len()) + 8;
-        bytes[id_at..id_at + 32].copy_from_slice(&[9; 32]);
+        bytes[id_at..id_at + 48].copy_from_slice(&[9; 48]);
         assert!(GenerationHeader::decode(&bytes).is_err());
     }
 }

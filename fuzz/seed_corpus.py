@@ -83,7 +83,7 @@ def p2pool_seeds(c, pool, m9, p2p):
     t = "p2pool_message"
     sides = [unhex(v["hex"]) for v in pool["side_data"] + pool["side_data_invalid"]]
     shares = [unhex(v["hex"]) for v in pool["share"]]
-    ids = [unhex(v["share_id"]) for v in pool["share"]] + [bytes(32), bytes([0xEE]) * 32]
+    ids = [unhex(v["share_id"]) for v in pool["share"]] + [bytes(48), bytes([0xEE]) * 48]
     for b in sides + shares:
         c.put(t, b)
     for sh in shares:
@@ -144,25 +144,6 @@ def onion_seeds(c):
     c.put(t, good[0].replace("\r\n", "") + " " * 60)
 
 
-def authsig_seeds(c):
-    """`crypto_authsig`: structurally valid encodings (`q` u32, `h` u8, then 4 + 8·152 + 8·h
-    canonical KoalaBear elements) at the boundary heights, and malformed ones. Honest
-    signatures come from `gen_seeds`."""
-    t = "crypto_authsig"
-    p = 2_130_706_433
-
-    def enc(q, h, elem=0, n_extra=0):
-        n = 4 + 8 * 152 + 8 * h + n_extra
-        return struct.pack("<IB", q, h) + struct.pack("<I", elem) * n
-
-    for q, h in ((0, 0), (1, 1), (3, 2), (2 ** 20 - 1, 20), (12345, 17)):
-        c.put(t, enc(q, h))
-        c.put(t, enc(q, h, p - 1))
-    for data in (enc(0, 21), enc(2, 1), enc(0, 0, p), enc(0, 0, n_extra=1), enc(0, 1)[:-1],
-                 enc(0, 0, 0xFFFFFFFF), b"", bytes(5)):
-        c.put(t, data)
-
-
 def rpc_guard_seeds(c):
     """`rpc_guard`: node RPC requests (every method, single, notification and batch) and the
     shapes the D176 guard looks for (escapes, duplicate members, deep nesting, value floods)."""
@@ -215,7 +196,6 @@ def main():
     m1a, m1b, m9, d65, p2p = (load(n) for n in ("m1a", "m1b", "m9", "d65", "m9_p2p"))
     p2pool_seeds(c, load("p2pool"), m9, p2p)
     onion_seeds(c)
-    authsig_seeds(c)
     rpc_guard_seeds(c)
 
     # kd-core wire encodings (valid and invalid vectors).
@@ -357,7 +337,7 @@ def main():
                                     for i, (m, p) in enumerate(methods[:4])]))
 
     # Wallet records: payment proofs (selector 9), one of each kind.
-    ref = struct.pack("<Q", 5) + bytes(32) + bytes([1])
+    ref = struct.pack("<Q", 5) + bytes(48) + bytes([1])  # height, txid (48 B), index
     for body in (bytes([0]) + ref + bytes(64),
                  bytes([1]) + ref + bytes(64) + struct.pack("<I", 2) + ref,
                  bytes([2]) + struct.pack("<I", 3) + ref):

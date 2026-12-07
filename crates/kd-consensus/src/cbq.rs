@@ -66,7 +66,7 @@ impl CoinbaseQueue {
     /// slots empty.
     pub fn genesis(c: &impl ConsensusCrypto) -> Self {
         let mut q = Self {
-            nodes: vec![[0; 48]; 2 * CBQ_SLOTS],
+            nodes: vec![[0; 52]; 2 * CBQ_SLOTS],
             pending: VecDeque::new(),
         };
         for i in (1..CBQ_SLOTS).rev() {
@@ -90,7 +90,7 @@ impl CoinbaseQueue {
         lists: &[Vec<WideDigest>; LISTS],
     ) -> Option<Self> {
         let mut q = Self {
-            nodes: vec![[0; 48]; 2 * CBQ_SLOTS],
+            nodes: vec![[0; 52]; 2 * CBQ_SLOTS],
             pending: VecDeque::new(),
         };
         let first = i128::from(b) - (CBQ_SLOTS as i128 - 1);
@@ -98,7 +98,7 @@ impl CoinbaseQueue {
             let j = first + i as i128;
             match u64::try_from(j) {
                 Ok(j) => q.nodes[CBQ_SLOTS + slot_of(j)] = *d,
-                Err(_) if *d == [0; 48] => {}
+                Err(_) if *d == [0; 52] => {}
                 Err(_) => return None,
             }
         }
@@ -126,7 +126,7 @@ impl CoinbaseQueue {
     pub fn snapshot_parts(&self, b: u64) -> ([ProofDigest; STALE], [Vec<WideDigest>; LISTS]) {
         let first = i128::from(b) - (CBQ_SLOTS as i128 - 1);
         let stale = core::array::from_fn(|i| {
-            u64::try_from(first + i as i128).map_or([0; 48], |j| self.nodes[CBQ_SLOTS + slot_of(j)])
+            u64::try_from(first + i as i128).map_or([0; 52], |j| self.nodes[CBQ_SLOTS + slot_of(j)])
         });
         let lists = core::array::from_fn(|i| {
             u64::try_from(first + (STALE + i) as i128)
@@ -167,7 +167,7 @@ impl CoinbaseQueue {
 
     /// The path from slot `s` to the root when it holds `q` (leaf first).
     fn path_with(&self, c: &impl ConsensusCrypto, s: usize, q: &ProofDigest) -> [ProofDigest; 7] {
-        let mut path = [[0u8; 48]; DEPTH + 1];
+        let mut path = [[0u8; 52]; DEPTH + 1];
         let mut i = CBQ_SLOTS + s;
         let mut cur = *q;
         path[0] = cur;
@@ -280,10 +280,10 @@ mod tests {
     fn genesis_and_updates_match_definition() {
         let c = PoseidonCrypto;
         let mut q = CoinbaseQueue::genesis(&c);
-        let mut slots = vec![[0u8; 48]; CBQ_SLOTS];
+        let mut slots = vec![[0u8; 52]; CBQ_SLOTS];
         slots[0] = queue_digest(&c, 0, &[]);
         assert_eq!(q.root(), naive_root(&c, &slots));
-        let cm = |x: u8| [x; 40];
+        let cm = |x: u8| [x; 52];
         let mut undos = Vec::new();
         let mut states = Vec::new();
         for h in 1..=130u64 {
@@ -313,7 +313,7 @@ mod tests {
             );
             if h < 63 {
                 let mut bad = stale;
-                bad[0] = [1; 48];
+                bad[0] = [1; 52];
                 assert!(CoinbaseQueue::from_snapshot(&c, h, &bad, &lists).is_none());
             }
             let mut other = lists.clone();
@@ -337,11 +337,11 @@ mod tests {
     #[test]
     fn queue_digest_definition() {
         let c = PoseidonCrypto;
-        let cm = [7u8; 40];
+        let cm = [7u8; 52];
         let q0 = c.s12(DS_CBQ, &[5, 0, 0, 0, 1]);
         let mut x: Vec<u32> = elements(&q0).collect();
         x.extend(elements(&cm));
-        assert_eq!(x.len(), 22);
+        assert_eq!(x.len(), 26);
         assert_eq!(queue_digest(&c, 5, &[cm]), c.s12(DS_CBQSTEP, &x));
         assert_ne!(queue_digest(&c, 5, &[]), queue_digest(&c, 6, &[]));
     }

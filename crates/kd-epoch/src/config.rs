@@ -1,10 +1,11 @@
 //! Proof-system configuration of the aggregation layer (spec 04 §4.1, §4.5; D45, D47).
 //!
 //! Node proofs are non-ZK batch-STARKs (the epoch circuit's witness is public, 04 §4.1) over
-//! KoalaBear with the quintic challenge field, on the same width-24 geometry as the transaction
-//! proofs: Merkle leaves `PaddingFreeSponge<π, 24, 12, 12>`, nodes
-//! `TruncatedPermutation<π, 2, 12, 24>`, a rate-12 duplex challenger. The patched
-//! Plonky3-recursion D=1 width-24 table verifies exactly this geometry in-circuit.
+//! KoalaBear with the degree-16 challenge field `X^16 − 3`, on the Q128 geometry of the
+//! transaction proofs (`kd_circuit::q128`) without salts: Merkle leaves
+//! `RateSqueezeSponge<π, 24, 11, 13>`, nodes `CompressionFunctionFromHasher<_, 2, 13>`, a rate-11
+//! duplex challenger. The patched Plonky3-recursion D=1 width-24 table verifies this geometry
+//! in-circuit (vendored patches 0013–0017, `docs/design/pq128-epoch.md`).
 //!
 //! `π` is the protocol permutation of spec 01 §1.2 (Poseidon1, the Poseidon authors' reference
 //! instance for KoalaBear, D191) everywhere: the native statement hashes, the native replay of
@@ -18,19 +19,25 @@ use p3_field::Field;
 use p3_fri::{FriParameters, TwoAdicFriPcs};
 use p3_merkle_tree::MerkleTreeMmcs;
 use p3_recursion::pcs::fri::FriVerifierParams;
+use p3_recursion::pcs::rate_squeeze::MmcsHashGeometry;
 use p3_uni_stark::StarkConfig;
 
-pub use kd_circuit::config::{
-    Challenge, DIGEST, MerkleCompress, MerkleHash, Perm, RATE as SPONGE_RATE,
-};
+pub use kd_circuit::q128::{Challenge, EXT_DEGREE, Perm, RATE as SPONGE_RATE};
+
+/// Elements of a statement-level digest (node statements, `H` outputs of 13 elements: the
+/// proof digest of D370). Equal to, but not the same notion as, the Merkle digest of node
+/// proofs ([`NODE_DIGEST`]).
+pub const DIGEST: usize = kd_crypto::poseidon::PROOF_DIGEST_LEN;
+/// Elements of a Merkle digest of node proofs (Q128 rate-squeeze, 13).
+pub const NODE_DIGEST: usize = kd_circuit::q128::DIGEST;
 pub use kd_circuit::poseidon::{F, WIDTH};
 
 use crate::geometry::PERM_CONFIG;
 
-/// Merkle leaf hash of node proofs (the transaction proofs' [`MerkleHash`]).
-pub type NodeMerkleHash = MerkleHash;
-/// Merkle node compression of node proofs (the transaction proofs' [`MerkleCompress`]).
-pub type NodeMerkleCompress = MerkleCompress;
+/// Merkle leaf hash of node proofs (the Q128 transaction proofs' `RateSqueezeSponge`).
+pub type NodeMerkleHash = kd_circuit::q128::MerkleHash;
+/// Merkle node compression of node proofs (the Q128 transaction proofs' compression).
+pub type NodeMerkleCompress = kd_circuit::q128::MerkleCompress;
 /// Fiat–Shamir challenger of node proofs.
 pub type NodeChallenger = DuplexChallenger<F, Perm, WIDTH, SPONGE_RATE>;
 
@@ -41,16 +48,22 @@ pub type NodeMmcs = MerkleTreeMmcs<
     NodeMerkleHash,
     NodeMerkleCompress,
     2,
-    DIGEST,
+    NODE_DIGEST,
 >;
 /// Commitment to extension-field matrices (FRI layers).
 pub type NodeChallengeMmcs = ExtensionMmcs<F, Challenge, NodeMmcs>;
 /// Polynomial commitment scheme of node proofs.
 pub type NodePcs = TwoAdicFriPcs<F, Radix2DitParallel<F>, NodeMmcs, NodeChallengeMmcs>;
 /// STARK configuration of node proofs. The vendored recursion names this exact type
-/// (`artifact::custom::KoalaBearD5W24Config<π>`, patch 0003) for its key and proof codecs.
+/// (`artifact::custom_q128::KoalaBearD16W24Q128Config`, patch 0016) for its key and proof codecs.
 pub type NodeConfig = StarkConfig<NodePcs, Challenge, NodeChallenger>;
-const _: fn(NodeConfig) -> p3_recursion::artifact::custom::KoalaBearD5W24Config<Perm> = |c| c;
+const _: fn(
+    NodeConfig,
+) -> p3_recursion::artifact::custom_q128::KoalaBearD16W24Q128Config<
+    Perm,
+    NodeMerkleHash,
+    NodeMerkleCompress,
+> = |c| c;
 
 /// The protocol permutation `π` (spec 01 §1.2; Poseidon1, D191).
 #[must_use]
@@ -87,14 +100,16 @@ pub struct NodeParams {
 }
 
 impl NodeParams {
-    /// Consensus parameters of the v1 epoch circuit (set A2 of
-    /// `docs/benchmarks/epoch-aggregation.md`; soundness in `docs/benchmarks/epoch-params.md`):
-    /// rate 1/4, 165 queries (D58 as amended), 20 bits of query grinding, 8 bits before the
-    /// batching challenge, 4 bits per fold, folding arity 8, constant final polynomial, 4 bits
-    /// before the LogUp challenges (D192).
+    /// Consensus parameters of the epoch circuit, system 1 = Q128 (`docs/design/pq128-epoch.md`
+    /// §1, D386): rate 1/8, 162 queries in the Johnson regime with `m = 20` (BCIKS20; quantum
+    /// work-normalised ≥ 128.6 bits by `refimpl/soundness/fri_soundness.py --regime johnson
+    /// --m 20 --objective quantum` on every node shape 2^17–2^22; 161 queries give 127.9; at
+    /// `m = 3` 185 queries would be needed, which overflow the 2^20 ALU table of `I03…I24`, `C`),
+    /// 20 bits of query grinding, 8 bits before the batching challenge, 4 bits per fold, folding
+    /// arity 8, constant final polynomial, 4 bits before the LogUp challenges (D192).
     pub const V1: Self = Self {
-        log_blowup: 2,
-        num_queries: 165,
+        log_blowup: 3,
+        num_queries: 162,
         query_pow_bits: 20,
         batch_pow_bits: 8,
         commit_pow_bits: 4,
@@ -119,11 +134,8 @@ impl NodeParams {
     /// Node-proof Merkle commitment.
     #[must_use]
     pub fn mmcs() -> NodeMmcs {
-        NodeMmcs::new(
-            NodeMerkleHash::new(perm()),
-            NodeMerkleCompress::new(perm()),
-            0,
-        )
+        let hash = NodeMerkleHash::new(perm());
+        NodeMmcs::new(hash.clone(), NodeMerkleCompress::new(hash), 0)
     }
 
     /// FRI parameters.
@@ -166,5 +178,6 @@ impl NodeParams {
             PERM_CONFIG,
         )
         .with_batch_pow_bits(self.batch_pow_bits)
+        .with_mmcs_hash_geometry(MmcsHashGeometry::RateSqueeze)
     }
 }

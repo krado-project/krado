@@ -247,7 +247,7 @@ async fn daemon_mines_on_devnet_and_shuts_down_on_sigterm() {
             "--mine",
             "--mining-light",
             "--miner-pd",
-            &"00".repeat(32),
+            &"00".repeat(52),
             "--p2p-bind",
             "127.0.0.1:0",
             "--rpc-bind",

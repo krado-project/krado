@@ -1,5 +1,5 @@
 //! Field-level hashing of protocol objects (spec 01 §1.2, 04 §4.5): conversions between the
-//! byte forms of `types` and field elements, `H2` on byte digests, the transaction statement
+//! byte forms of `types` and field elements, the MD2 tree node (`h2`, D371) on byte digests, the transaction statement
 //! hash, the statement tree and the epoch statement root (proof digests of the protocol sponge
 //! `H`, D46, D64).
 //!
@@ -37,8 +37,8 @@ pub enum CryptoError {
     /// The operating system's CSPRNG failed.
     #[error("system randomness unavailable")]
     Randomness,
-    /// A full viewing key with an owner type this version does not support (02 §2.3, D172:
-    /// 0 and 1; 2 is reserved for m-of-n).
+    /// A full viewing key with an owner type other than 0 (02 §2.3, D172; types 1 and 2 are
+    /// reserved, D390).
     #[error("unsupported owner type {0} in a full viewing key")]
     OwnerType(u8),
 }
@@ -101,20 +101,29 @@ pub fn limbs(v: u64) -> [Fe; 4] {
     kd_crypto::encoding::u64_to_limbs(v).map(Fe::reduce_u32) // every limb < 2^16 < p
 }
 
-/// `H2` on byte-form wide digests.
+/// The MD2 tree node `node(a, b)` (spec 01 §1.2, D371; `[RISK]`, see
+/// [`kd_crypto::poseidon::node`]) on byte-form wide digests.
 pub fn h2(a: &WideDigest, b: &WideDigest) -> Result<WideDigest> {
-    Ok(wide_bytes(&poseidon::h2(&wide_fe(a)?, &wide_fe(b)?)))
+    Ok(wide_bytes(&poseidon::node(&wide_fe(a)?, &wide_fe(b)?)))
+}
+
+/// The nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (05 §5.3, D371) on byte-form digests.
+pub fn nf_leaf(v: &Digest, u: &Digest) -> Result<WideDigest> {
+    Ok(wide_bytes(&poseidon::nf_leaf(
+        &digest_fe(v)?,
+        &digest_fe(u)?,
+    )))
 }
 
 /// The transaction statement hash (04 §4.5, D46, D64): `s = H(DS_STMT, statement)`
-/// `= Sponge12([DS_STMT, len] ‖ statement)`, where `statement` is the field-element sequence
+/// `= Sponge11_13([DS_STMT, len] ‖ statement)`, where `statement` is the field-element sequence
 /// of 04 §4.2 ([`TxStatement::to_elements`]) and `len` its number of elements.
 pub fn statement_hash(s: &TxStatement) -> Result<ProofDigestFe> {
     let e = poseidon::elements_from_u32s(&s.to_elements())?;
     Ok(poseidon::sponge_proof(DS_STMT, &e)?)
 }
 
-/// The protocol sponge with a 12-element output on raw element values,
+/// The protocol sponge with a 13-element (proof-digest) output on raw element values,
 /// `S12(ds, x) = H(ds, x)` (05 §5.3 notation, D64); every value must be `< p`.
 pub fn s12(ds: u32, x: &[u32]) -> Result<ProofDigest> {
     let e = poseidon::elements_from_u32s(x)?;
@@ -140,7 +149,7 @@ pub fn statement_merkle_root(hashes: &[ProofDigest]) -> Result<ProofDigestFe> {
     Ok(level[0])
 }
 
-/// A statement-tree node: `H(DS_STMTNODE, left ‖ right)` (24 elements, three permutations).
+/// A statement-tree node: `H(DS_STMTNODE, left ‖ right)` (26 elements, four permutations).
 #[must_use]
 pub fn statement_node(left: &ProofDigestFe, right: &ProofDigestFe) -> ProofDigestFe {
     let mut input = [Fe::ZERO; 2 * PROOF_DIGEST_LEN];
@@ -166,11 +175,22 @@ mod tests {
         proof_digest_bytes(&[Fe::reduce_u32(x); PROOF_DIGEST_LEN])
     }
 
-    /// `Sponge12([ds, len] ‖ parts…)`, written out from the definition of `H`.
+    /// `H(ds, parts…)` with a 13-element output, written out from the definition (rate 11,
+    /// overwrite absorption, one squeeze permutation; D368).
     fn sponge_cat(ds: u32, parts: &[&[Fe]]) -> ProofDigestFe {
         let x = parts.concat();
         let len = Fe::reduce_u32(u32::try_from(x.len()).expect("small"));
-        poseidon::sponge12(&[&[Fe::reduce_u32(ds), len][..], &x].concat())
+        let e = [&[Fe::reduce_u32(ds), len][..], &x].concat();
+        let mut st = [Fe::ZERO; poseidon::WIDTH];
+        for c in e.chunks(11) {
+            st[..c.len()].copy_from_slice(c);
+            poseidon::permute(&mut st);
+        }
+        let mut out = [Fe::ZERO; PROOF_DIGEST_LEN];
+        out[..11].copy_from_slice(&st[..11]);
+        poseidon::permute(&mut st);
+        out[11..].copy_from_slice(&st[..2]);
+        out
     }
 
     #[test]
@@ -214,23 +234,23 @@ mod tests {
         bad[..4].copy_from_slice(&poseidon::P.to_le_bytes());
         assert!(statement_root(&[bad]).is_err());
         assert!(proof_digest_fe(&bad).is_err());
-        let mut bad_w = [0u8; 40];
+        let mut bad_w = [0u8; 52];
         bad_w[..4].copy_from_slice(&poseidon::P.to_le_bytes());
-        assert!(h2(&bad_w, &[0; 40]).is_err());
+        assert!(h2(&bad_w, &[0; 52]).is_err());
     }
 
     #[test]
     fn statement_hash_definition() {
         let st = TxStatement {
             pool_id: 1,
-            root: [3; 40],
-            nullifiers: vec![[1; 32], [2; 32]],
-            cm_out: [[4; 40], [5; 40]],
+            root: [3; 52],
+            nullifiers: vec![[1; 36], [2; 36]],
+            cm_out: [[4; 52], [5; 52]],
             fee: 77,
-            txid: [9; 32],
+            txid: [9; 48],
         };
         let e = poseidon::elements_from_u32s(&st.to_elements()).expect("canonical");
-        assert_eq!(e.len(), 62);
+        assert_eq!(e.len(), 78);
         assert_eq!(statement_hash(&st), Ok(sponge_cat(DS_STMT, &[&e])));
         let mut other = st.clone();
         other.fee = 78;

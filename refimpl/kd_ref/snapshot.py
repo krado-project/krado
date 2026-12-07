@@ -1,7 +1,9 @@
 """State-snapshot checks of 06 §6.9 over the state of 05 §5.3.
 
-Field elements are ints; digests are lists of elements (wide = 10, proof digest = 12).
-Hashes: H2 and the protocol sponge S12(ds, x) = Sponge12([ds, len(x)] || x)[:12] of 01 §1.2
+Field elements are ints; digests are lists of elements (digest = 9, wide = 13, proof digest = 13;
+D337, D369, D370).
+Hashes: the MD2 node, the nullifier leaf f and the protocol sponge S12(ds, x) = H(ds, x) with a
+13-element output of 01 §1.2 (rate 11, D368)
 (kd_ref.poseidon1_fast, checked against kd_ref.poseidon1 by its self_check).
 
 Standard library only. Written from the specification.
@@ -20,16 +22,18 @@ NOTE_TREE_DEPTH = 32
 NF_TREE_DEPTH = 40
 CHUNK_HEIGHT = 16
 CBQ_SLOTS = 64
-SIGMA_ELEMS = 40   # 05 §5.3 (D132: the registry fields of D105 and the registry part of snapshots removed)
+SIGMA_ELEMS = 47   # 05 §5.3: 13 + 4 + 13 + 4 + 13 (D132, D337, D369, D370)
+DIGEST = 9
+WIDE = 13
 
 _E = None
 
 
 def E(k):
-    """Empty subtree roots: E_0 = 0^10, E_{k+1} = H2(E_k, E_k)."""
+    """Empty subtree roots: E_0 = 0^13, E_{k+1} = node(E_k, E_k)."""
     global _E
     if _E is None:
-        e = [[0] * 10]
+        e = [[0] * WIDE]
         for _ in range(NF_TREE_DEPTH):
             e.append(p2.h2(e[-1], e[-1]))
         _E = e
@@ -37,7 +41,7 @@ def E(k):
 
 
 def S12(ds, xs):
-    return p2.sponge(ds, xs, 12)
+    return p2.sponge(ds, xs, 13)
 
 
 def felts(b, n=None):
@@ -74,21 +78,21 @@ def subtree_root(items, height, base=0):
 # ------------------------------------------------------------------ state vector, state root
 
 def state_root(h, sigma):
-    """R_h = S12(DS_STATE, limbs16_u64(h) || sigma_h), sigma_h the 40 elements (D132)."""
+    """R_h = S12(DS_STATE, limbs16_u64(h) || sigma_h), sigma_h the 47 elements (D132, D337, D369)."""
     if len(sigma) != SIGMA_ELEMS:
-        raise ValueError("sigma has 40 elements")
+        raise ValueError("sigma has 47 elements")
     return S12(DS_STATE, limbs16_u64(h) + list(sigma))
 
 
 # ------------------------------------------------------------------ nullifier tree
 
 def nf_leaf(v, u):
-    """nf_leaf(v, u) = H2(v || [DS_NFLEAF, 0], u || [0, 0])."""
-    return p2.h2(list(v) + [DS_NFLEAF, 0], list(u) + [0, 0])
+    """nf_leaf(v, u) = f(v || [DS_NFLEAF] || u || 0^5) (D371)."""
+    return p2.nf_leaf(v, u)
 
 
 def chunk_root(leaves):
-    """Chunk root: height-16 subtree, nf_leaf per leaf in insertion order, 0^10 for empty."""
+    """Chunk root: height-16 subtree, nf_leaf per leaf in insertion order, 0^13 for empty."""
     if len(leaves) > 1 << CHUNK_HEIGHT:
         raise ValueError("chunk with more than 2^16 leaves")
     return subtree_root([nf_leaf(v, u) for v, u in leaves], CHUNK_HEIGHT, 0)
@@ -105,13 +109,13 @@ def nf_root_from_leaves(leaves):
 
 
 def digest_key(d):
-    """05 §5.3 order: lexicographic with element 7 most significant."""
+    """05 §5.3 order: lexicographic with element 8 (the last) most significant."""
     return list(reversed(list(d)))
 
 
 def sorted_list_ok(leaves):
     """06 §6.9 step 3: the leaves form a single list sorted by value (every next is the next
-    larger value present, the largest has next = 0^8)."""
+    larger value present, the largest has next = 0^9)."""
     if not leaves:
         return False
     order = sorted(leaves, key=lambda l: digest_key(l[0]))
@@ -120,7 +124,7 @@ def sorted_list_ok(leaves):
             return False
         if list(a[1]) != list(b[0]):
             return False
-    return list(order[-1][1]) == [0] * 8
+    return list(order[-1][1]) == [0] * DIGEST
 
 
 # ------------------------------------------------------------------ note frontier
@@ -167,7 +171,7 @@ def queue_root(b, stale, lists):
     each in slot j mod 64; depth-6 tree with nodes S12(DS_CBQNODE, left || right)."""
     if len(stale) != 4 or len(lists) != 60 or b < 63:
         raise ValueError("bad queue")
-    slots = [[0] * 12 for _ in range(CBQ_SLOTS)]
+    slots = [[0] * 13 for _ in range(CBQ_SLOTS)]
     for i, q in enumerate(stale):
         slots[(b - 63 + i) % CBQ_SLOTS] = list(q)
     for i, cms in enumerate(lists):

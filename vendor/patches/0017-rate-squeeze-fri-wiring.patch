@@ -1,0 +1,704 @@
+krado patch 0017 (PQ128, docs/design/pq128-epoch.md section 2.3): the rate-squeeze MMCS gadget
+of patch 0015 wired into the in-circuit FRI verifier, so the openings of both Q128 PCSs verify in
+a degree-16 circuit: the hiding transaction PCS (`kd_circuit::q128::Pcs`, 9 salts, 16 random
+codewords) and the non-hiding node PCS (`TwoAdicFriPcs` over `MerkleTreeMmcs<_, _, 2, 13>`).
+`FriVerifierParams::with_mmcs_hash_geometry` / `mmcs_hash_geometry` (default `TableMerkle`, the
+upstream path); `verify_fri_circuit_with_geometry` (`verify_fri_circuit` = `TableMerkle`): under
+`RateSqueeze` every input batch and commit-phase round goes through
+`verify_batch_rate_squeeze_*`, caps are rows of 13 lifted base elements, and no Merkle-mode
+private data is returned. Siblings are witness targets: `FriProofTargets.rate_squeeze_siblings`
+(`FriMmcsSiblingTargets::alloc`, shape from domain heights, log_blowup and cap size), values by
+`rate_squeeze_fri_private_values(&paths)` in the fixed order query, input batches, commit-phase
+rounds, levels leaf first, 13 elements, appended AFTER the FRI proof's own private values.
+`validate_merkle_cap_context_with_geometry`, `validate_fri_cap_with_geometry`; `FriQueryLayout`
+also carries `alpha` and `betas`. The circuit does not check proof-of-work grinding on this path
+(callers must). V1 (TableMerkle) takes the same code as before: rows, keys and proofs identical.
+Tests: `crates/kd-epoch/tests/q128_fri.rs`, `q128_mmcs.rs` (`proves_at_degree_16`).
+
+diff --git a/recursion/src/pcs/fri/context.rs b/recursion/src/pcs/fri/context.rs
+index 3d7753e..e46c32f 100644
+--- a/recursion/src/pcs/fri/context.rs
++++ b/recursion/src/pcs/fri/context.rs
+@@ -16,6 +16,7 @@ use crate::input_contract::FriOpeningLayout;
+ use crate::input_contract::stark_layout::NativeStarkLayout;
+ use crate::ops::PermConfig;
+ use crate::pcs::fri::targets::{FriPrivateAdvice, InputProofTargets, MerkleCapTargets};
++use crate::pcs::rate_squeeze::MmcsHashGeometry;
+ use crate::traits::{CheckedRecursive, RecursiveExtensionMmcs, RecursiveMmcs};
+ use crate::verifier::{InputResourceUsage, VerificationError, VerifierLimits};
+ 
+@@ -118,6 +119,28 @@ pub trait CheckedFriCommitment<EF: p3_field::Field>: CheckedRecursive<EF> {
+     ) -> Result<usize, VerificationError>
+     where
+         I: Iterator<Item = usize> + Clone;
++
++    /// [`Self::validate_fri_cap`] under an MMCS hash geometry (krado patch, pq128 §2.3). Only
++    /// the built-in Merkle cap supports [`MmcsHashGeometry::RateSqueeze`].
++    fn validate_fri_cap_with_geometry<I>(
++        input: &Self::Input,
++        permutation: PermConfig,
++        geometry: MmcsHashGeometry,
++        index_bit_len: usize,
++        heights: I,
++    ) -> Result<usize, VerificationError>
++    where
++        I: Iterator<Item = usize> + Clone,
++    {
++        match geometry {
++            MmcsHashGeometry::TableMerkle => {
++                Self::validate_fri_cap(input, permutation, index_bit_len, heights)
++            }
++            MmcsHashGeometry::RateSqueeze => Err(VerificationError::InvalidProofShape(
++                "commitment does not support the rate-squeeze MMCS geometry".into(),
++            )),
++        }
++    }
+ }
+ 
+ pub(crate) fn checked_cap_public_values_len<EF: p3_field::Field>(
+@@ -195,6 +218,27 @@ where
+         <Self as CheckedFriCommitment<EF>>::checked_fri_public_values_len(input)?;
+         Ok(input.num_roots())
+     }
++
++    fn validate_fri_cap_with_geometry<I>(
++        input: &Self::Input,
++        permutation: PermConfig,
++        geometry: MmcsHashGeometry,
++        index_bit_len: usize,
++        heights: I,
++    ) -> Result<usize, VerificationError>
++    where
++        I: Iterator<Item = usize> + Clone,
++    {
++        super::targets::validate_merkle_cap_context_with_geometry::<F, EF, DIGEST_ELEMS, I>(
++            input,
++            permutation,
++            geometry,
++            index_bit_len,
++            heights,
++        )?;
++        <Self as CheckedFriCommitment<EF>>::checked_fri_public_values_len(input)?;
++        Ok(input.num_roots())
++    }
+ }
+ 
+ #[allow(clippy::type_complexity)]
+@@ -986,8 +1030,13 @@ where
+                 .unwrap_or(0);
+             checked_pow2(log_height, "input cap height").unwrap_or(0)
+         });
+-        input_roots[ordinal] =
+-            RI::Commitment::validate_fri_cap(cap, permutation, index_bit_len, heights)?;
++        input_roots[ordinal] = RI::Commitment::validate_fri_cap_with_geometry(
++            cap,
++            permutation,
++            recursive.mmcs_hash_geometry(),
++            index_bit_len,
++            heights,
++        )?;
+     }
+ 
+     let mut phase_roots = [0usize; usize::BITS as usize];
+@@ -999,9 +1048,10 @@ where
+             .checked_sub(arity)
+             .ok_or_else(|| invalid("FRI phase schedule underflows"))?;
+         let height = checked_pow2(current, "phase cap height")?;
+-        phase_roots[round] = RF::Commitment::validate_fri_cap(
++        phase_roots[round] = RF::Commitment::validate_fri_cap_with_geometry(
+             cap,
+             permutation,
++            recursive.mmcs_hash_geometry(),
+             index_bit_len,
+             [height].into_iter(),
+         )?;
+diff --git a/recursion/src/pcs/fri/mod.rs b/recursion/src/pcs/fri/mod.rs
+index 56021fe..ce606e6 100644
+--- a/recursion/src/pcs/fri/mod.rs
++++ b/recursion/src/pcs/fri/mod.rs
+@@ -20,7 +20,7 @@ pub use targets::{
+     fri_proof_num_queries,
+ };
+ pub(crate) use verifier::commitment_cap_rows_from_lifted;
+-pub use verifier::verify_fri_circuit;
++pub use verifier::{verify_fri_circuit, verify_fri_circuit_with_geometry};
+ 
+ /// The log arity of one native commit-phase round, read off its sibling rows.
+ ///
+diff --git a/recursion/src/pcs/fri/params.rs b/recursion/src/pcs/fri/params.rs
+index 8c870a2..b99ddc9 100644
+--- a/recursion/src/pcs/fri/params.rs
++++ b/recursion/src/pcs/fri/params.rs
+@@ -3,6 +3,8 @@ use p3_field::{PrimeField64, TwoAdicField};
+ use p3_fri::FriParameters;
+ use thiserror::Error;
+ 
++use crate::pcs::rate_squeeze::MmcsHashGeometry;
++
+ /// Errors found while copying native FRI scalar configuration into the
+ /// recursive verifier's declaration.
+ #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+@@ -272,6 +274,9 @@ pub struct FriVerifierParams {
+     permutation_config: PermConfig,
+     /// Proof-of-work bits before the FRI batching challenge (krado patch; 0 upstream).
+     batch_pow_bits: usize,
++    /// Hash geometry of every MMCS the FRI verifier opens (krado patch, pq128 §2.3; default:
++    /// the table's own Merkle mode, as upstream).
++    mmcs_hash_geometry: MmcsHashGeometry,
+ }
+ 
+ impl FriVerifierParams {
+@@ -321,6 +326,7 @@ impl FriVerifierParams {
+             num_queries,
+             permutation_config: permutation_config.into(),
+             batch_pow_bits: 0,
++            mmcs_hash_geometry: MmcsHashGeometry::TableMerkle,
+         })
+     }
+ 
+@@ -337,6 +343,21 @@ impl FriVerifierParams {
+         self.batch_pow_bits
+     }
+ 
++    /// Verify every MMCS opening (input batches and commit-phase rounds) under `geometry`
++    /// (krado patch, pq128 §2.3). [`MmcsHashGeometry::RateSqueeze`] needs the compact D=1
++    /// width-24 Poseidon1 table and takes the Merkle siblings as circuit private inputs
++    /// ([`crate::pcs::rate_squeeze::FriMmcsSiblingTargets`]).
++    #[must_use]
++    pub const fn with_mmcs_hash_geometry(mut self, geometry: MmcsHashGeometry) -> Self {
++        self.mmcs_hash_geometry = geometry;
++        self
++    }
++
++    /// Hash geometry of the MMCS openings.
++    pub const fn mmcs_hash_geometry(&self) -> MmcsHashGeometry {
++        self.mmcs_hash_geometry
++    }
++
+     /// Compatibility constructor for existing callers. New fallible callers
+     /// should prefer [`Self::try_with_mmcs`].
+     pub fn with_mmcs(
+diff --git a/recursion/src/pcs/fri/targets.rs b/recursion/src/pcs/fri/targets.rs
+index 89791b2..8bb4cb3 100644
+--- a/recursion/src/pcs/fri/targets.rs
++++ b/recursion/src/pcs/fri/targets.rs
+@@ -26,7 +26,7 @@ use super::context::{
+     CheckedFriCommitment, CheckedFriOpening, ValidatedFriContext, validate_counted_fri_raw,
+     validate_fri_context_with_caps, validate_fri_replacement_with_caps,
+ };
+-use super::{FriVerifierParams, NativeFriParams, verify_fri_circuit};
++use super::{FriVerifierParams, NativeFriParams, verify_fri_circuit_with_geometry};
+ use crate::Target;
+ use crate::challenger::CircuitChallenger;
+ use crate::input_contract::FriOpeningLayout;
+@@ -34,6 +34,7 @@ use crate::input_contract::fri::{
+     FriCommitStepShape, FriInputBatchShape, FriShape, HidingFriShape, HidingOpeningAdviceShape,
+     MerkleCapShape,
+ };
++use crate::pcs::rate_squeeze::FriMmcsSiblingTargets;
+ use crate::prepared::ConstrainConstantCommitment;
+ use crate::traits::{
+     CheckedRecursive, ComsWithOpeningsTargets, PreparedRecursive, Recursive, RecursiveChallenger,
+@@ -314,6 +315,11 @@ pub struct FriProofTargets<
+     pub log_arities: Vec<usize>,
+     /// Batch-phase proof-of-work witness (krado patch).
+     pub batch_pow_witness: Witness,
++    /// Merkle siblings under [`crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze`] (krado patch, pq128 §2.3):
++    /// `None` from [`Recursive::new`]; the caller allocates them with
++    /// [`FriMmcsSiblingTargets::alloc`] before verifying (their shape depends on the blowup and
++    /// cap height, which the proof does not carry). Unused under the table's Merkle mode.
++    pub rate_squeeze_siblings: Option<FriMmcsSiblingTargets>,
+ }
+ 
+ impl<
+@@ -393,6 +399,7 @@ where
+             pow_witness: Witness::new(circuit, &input.query_pow_witness),
+             log_arities,
+             batch_pow_witness: Witness::new(circuit, &input.batch_pow_witness),
++            rate_squeeze_siblings: None,
+         }
+     }
+ 
+@@ -966,6 +973,33 @@ where
+     EF: ExtensionField<F>,
+     I: Iterator<Item = usize> + Clone,
+ {
++    validate_merkle_cap_context_with_geometry::<F, EF, DIGEST_ELEMS, I>(
++        cap,
++        permutation_config,
++        crate::pcs::rate_squeeze::MmcsHashGeometry::TableMerkle,
++        index_bit_len,
++        heights,
++    )
++}
++
++/// [`validate_merkle_cap_context`] under an explicit MMCS hash geometry (krado patch): the
++/// rate-squeeze digest is 13 lifted base elements on the D=1 width-24 table.
++pub(crate) fn validate_merkle_cap_context_with_geometry<F, EF, const DIGEST_ELEMS: usize, I>(
++    cap: &ValMmcsCommitment<F, DIGEST_ELEMS>,
++    permutation_config: PermConfig,
++    geometry: crate::pcs::rate_squeeze::MmcsHashGeometry,
++    index_bit_len: usize,
++    heights: I,
++) -> Result<(), VerificationError>
++where
++    F: Field,
++    EF: ExtensionField<F>,
++    I: Iterator<Item = usize> + Clone,
++{
++    if geometry == crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze {
++        crate::pcs::rate_squeeze::check_rate_squeeze_config(permutation_config)
++            .map_err(|e| VerificationError::InvalidProofShape(format!("{e:?}")))?;
++    }
+     let roots = cap.num_roots();
+     let mut max_height = 0usize;
+     let mut has_height = false;
+@@ -1009,6 +1043,9 @@ where
+     }
+     let chunk_ext = if permutation_config.is_arity4_shape() {
+         permutation_config.capacity_ext()
++    } else if geometry == crate::pcs::rate_squeeze::MmcsHashGeometry::RateSqueeze {
++        // 13 lifted base elements per cap entry on the D=1 table (krado).
++        crate::pcs::rate_squeeze::RATE_SQUEEZE_DIGEST
+     } else {
+         permutation_config.rate_ext()
+     };
+@@ -2227,7 +2264,7 @@ where
+             .map(|_| challenger.sample_bits(circuit, log_max_height))
+             .collect::<Result<Vec<_>, _>>()?;
+ 
+-        verify_fri_circuit(
++        verify_fri_circuit_with_geometry(
+             circuit,
+             opening_proof,
+             alpha,
+@@ -2236,6 +2273,7 @@ where
+             commitments_with_opening_points,
+             log_blowup,
+             permutation_config,
++            params.mmcs_hash_geometry(),
+         )
+     }
+ 
+@@ -2737,7 +2775,7 @@ where
+             &opening_proof.random_opened_values.rounds,
+         )?;
+ 
+-        verify_fri_circuit(
++        verify_fri_circuit_with_geometry(
+             circuit,
+             fri_proof,
+             alpha,
+@@ -2746,6 +2784,7 @@ where
+             &merged_commitments,
+             log_blowup,
+             permutation_config,
++            params.mmcs_hash_geometry(),
+         )
+     }
+ 
+diff --git a/recursion/src/pcs/fri/verifier.rs b/recursion/src/pcs/fri/verifier.rs
+index 213c338..1416365 100644
+--- a/recursion/src/pcs/fri/verifier.rs
++++ b/recursion/src/pcs/fri/verifier.rs
+@@ -17,6 +17,10 @@ use p3_util::zip_eq::zip_eq;
+ 
+ use super::{FriProofTargets, InputProofTargets};
+ use crate::Target;
++use crate::pcs::rate_squeeze::{
++    FriMmcsSiblingTargets, MmcsHashGeometry, RATE_SQUEEZE_DIGEST, check_rate_squeeze_config,
++    verify_batch_rate_squeeze_circuit, verify_batch_rate_squeeze_from_extension_opened,
++};
+ use crate::pcs::{
+     MmcsProofTargets, verify_batch_circuit, verify_batch_circuit_arity4,
+     verify_batch_circuit_from_extension_opened, verify_batch_circuit_from_extension_opened_arity4,
+@@ -878,6 +882,7 @@ fn open_input<F, EF, Comm>(
+     batch_salts: &[Vec<Vec<Target>>],         // Per batch -> per matrix -> salt (hiding MMCS)
+     permutation_config: PermConfig,
+     pre_packed_input_caps: &[Vec<Vec<Target>>],
++    rate_squeeze_siblings: Option<&[Vec<Vec<Target>>]>, // Per batch -> per level (krado)
+ ) -> Result<(Vec<(usize, Target)>, Vec<NonPrimitiveOpId>), VerificationError>
+ where
+     F: Field + TwoAdicField + PrimeField64,
+@@ -973,7 +978,34 @@ where
+                 _ => None,
+             };
+ 
+-            let op_ids = if permutation_config.is_arity4_shape() {
++            let op_ids = if let Some(siblings) = rate_squeeze_siblings {
++                // krado (pq128 §2.3): rate-squeeze hasher, siblings are private inputs. The leaf
++                // groups by height only, but the widths size the per-matrix row slices.
++                let dimensions: Vec<Dimensions> = dimensions
++                    .iter()
++                    .zip(batch_openings)
++                    .map(|(d, row)| Dimensions {
++                        height: d.height,
++                        width: row.len(),
++                    })
++                    .collect();
++                let siblings = siblings.get(batch_idx).ok_or_else(|| {
++                    VerificationError::InvalidProofShape(format!(
++                        "rate-squeeze siblings missing for batch {batch_idx}"
++                    ))
++                })?;
++                verify_batch_rate_squeeze_circuit(
++                    builder,
++                    permutation_config,
++                    &commitment_cap,
++                    &dimensions,
++                    batch_index_bits,
++                    batch_openings,
++                    salts_for_batch,
++                    siblings,
++                )
++                .map(|()| Vec::new())
++            } else if permutation_config.is_arity4_shape() {
+                 verify_batch_circuit_arity4::<F, EF>(
+                     builder,
+                     permutation_config,
+@@ -1207,6 +1239,7 @@ fn verify_fri_circuit_engine<F, EF, RecMmcs, Inner, Witness, Comm>(
+     commitments_with_opening_points: &ComsWithOpeningsTargets<Comm, TwoAdicMultiplicativeCoset<F>>,
+     log_blowup: usize,
+     permutation_config: PermConfig,
++    geometry: MmcsHashGeometry,
+ ) -> Result<Vec<NonPrimitiveOpId>, VerificationError>
+ where
+     F: Field + TwoAdicField + PrimeField64,
+@@ -1219,6 +1252,14 @@ where
+     Witness: Recursive<EF>,
+     Comm: ObservableCommitment,
+ {
++    // krado (pq128 §2.3): under the rate-squeeze geometry every MMCS path takes its siblings from
++    // private inputs: `fri_proof_targets.rate_squeeze_siblings` when the caller allocated them,
++    // else allocated here (see `allocated_siblings` below).
++    let is_rate_squeeze = geometry == MmcsHashGeometry::RateSqueeze;
++    if is_rate_squeeze {
++        check_rate_squeeze_config(permutation_config)
++            .map_err(|e| VerificationError::InvalidProofShape(format!("{e:?}")))?;
++    }
+     let num_phases = betas.len();
+     let num_queries = fri_proof_targets.query_proofs.len();
+     let log_arities = &fri_proof_targets.log_arities;
+@@ -1412,23 +1453,76 @@ where
+     // Pre-pack commitment caps once so they can be reused across all queries.
+     // Each input batch commitment and each commit-phase commitment is packed from
+     // lifted representation to extension representation a single time.
++    // Rate-squeeze caps are rows of 13 lifted base targets (krado).
++    let cap_rows = |builder: &mut CircuitBuilder<EF>, lifted: Vec<Target>| {
++        if is_rate_squeeze {
++            lifted
++                .chunks(RATE_SQUEEZE_DIGEST)
++                .map(<[Target]>::to_vec)
++                .collect()
++        } else {
++            commitment_cap_rows_from_lifted::<F, EF>(builder, permutation_config, &lifted)
++        }
++    };
+     let pre_packed_input_caps: Vec<Vec<Vec<Target>>> = commitments_with_opening_points
+         .iter()
+-        .map(|(commit, _)| {
+-            let lifted = commit.to_observation_targets();
+-            commitment_cap_rows_from_lifted::<F, EF>(builder, permutation_config, &lifted)
+-        })
++        .map(|(commit, _)| cap_rows(builder, commit.to_observation_targets()))
+         .collect();
+ 
+     let pre_packed_commit_caps: Vec<Vec<Vec<Target>>> = fri_proof_targets
+         .commit_phase_commits
+         .iter()
+-        .map(|commit| {
+-            let lifted = commit.to_observation_targets();
+-            commitment_cap_rows_from_lifted::<F, EF>(builder, permutation_config, &lifted)
+-        })
++        .map(|commit| cap_rows(builder, commit.to_observation_targets()))
+         .collect();
+ 
++    // Rate-squeeze sibling depths: tree height − cap height, per input batch and per round.
++    let log2_cap = |cap: &Vec<Vec<Target>>| cap.len().max(1).trailing_zeros() as usize;
++    let depth = |log_h: usize, cap: &Vec<Vec<Target>>, what: &str| {
++        log_h.checked_sub(log2_cap(cap)).ok_or_else(|| {
++            VerificationError::InvalidProofShape(format!("{what}: cap taller than the tree"))
++        })
++    };
++    let allocated_siblings;
++    let rate_squeeze: Option<&FriMmcsSiblingTargets> = if is_rate_squeeze {
++        let mut input_depths = Vec::with_capacity(commitments_with_opening_points.len());
++        for (b, (_, mats)) in commitments_with_opening_points.iter().enumerate() {
++            let log_h = mats
++                .iter()
++                .map(|(domain, _)| domain.log_size() + log_blowup)
++                .max()
++                .unwrap_or(0);
++            input_depths.push(depth(log_h, &pre_packed_input_caps[b], "input batch")?);
++        }
++        let mut phase_depths = Vec::with_capacity(num_phases);
++        let mut log_h = log_max_height;
++        for (r, &log_arity) in log_arities.iter().enumerate() {
++            log_h = log_h.checked_sub(log_arity).ok_or_else(|| {
++                VerificationError::InvalidProofShape("FRI arities exceed the height".to_string())
++            })?;
++            phase_depths.push(depth(log_h, &pre_packed_commit_caps[r], "commit phase")?);
++        }
++        let siblings = match &fri_proof_targets.rate_squeeze_siblings {
++            Some(given) => given,
++            None => {
++                allocated_siblings = FriMmcsSiblingTargets::alloc(
++                    builder,
++                    num_queries,
++                    &input_depths,
++                    &phase_depths,
++                );
++                &allocated_siblings
++            }
++        };
++        if !siblings.has_shape(num_queries, &input_depths, &phase_depths) {
++            return Err(VerificationError::InvalidProofShape(
++                "rate-squeeze sibling targets do not match the FRI shape".to_string(),
++            ));
++        }
++        Some(siblings)
++    } else {
++        None
++    };
++
+     // Collect all MMCS operation IDs for private data setting
+     let mut all_mmcs_op_ids = Vec::new();
+ 
+@@ -1462,6 +1556,7 @@ where
+             &batch_salts,
+             permutation_config,
+             &pre_packed_input_caps,
++            rate_squeeze.map(|s| s.input[q].as_slice()),
+         )?;
+         all_mmcs_op_ids.extend(input_mmcs_ops);
+ 
+@@ -1587,7 +1682,24 @@ where
+                     Some(phase_salts)
+                 };
+ 
+-                let commit_phase_ops = if permutation_config.is_arity4_shape() {
++                let commit_phase_ops = if let Some(rs) = rate_squeeze {
++                    let siblings = rs.commit_phase[q].get(phase_idx).ok_or_else(|| {
++                        VerificationError::InvalidProofShape(format!(
++                            "rate-squeeze siblings missing for query {q}, phase {phase_idx}"
++                        ))
++                    })?;
++                    verify_batch_rate_squeeze_from_extension_opened::<F, EF>(
++                        builder,
++                        permutation_config,
++                        &commitment_cap,
++                        &dimensions,
++                        &parent_index_bits,
++                        core::slice::from_ref(&evals),
++                        salts_for_phase,
++                        siblings,
++                    )
++                    .map(|()| Vec::new())
++                } else if permutation_config.is_arity4_shape() {
+                     verify_batch_circuit_from_extension_opened_arity4::<F, EF>(
+                         builder,
+                         permutation_config,
+@@ -1689,6 +1801,51 @@ where
+         commitments_with_opening_points,
+         log_blowup,
+         permutation_config,
++        MmcsHashGeometry::TableMerkle,
++    )
++}
++
++/// [`verify_fri_circuit`] under an explicit MMCS hash geometry (krado patch, pq128 §2.3).
++///
++/// [`MmcsHashGeometry::TableMerkle`] is exactly [`verify_fri_circuit`]. Under
++/// [`MmcsHashGeometry::RateSqueeze`] (Q128: `RateSqueezeSponge<π, 24, 11, 13>` leaves and nodes on
++/// the compact D=1 width-24 Poseidon1 table) every path's siblings are the private inputs of
++/// `fri_proof_targets.rate_squeeze_siblings` (allocate them with
++/// [`crate::pcs::rate_squeeze::FriMmcsSiblingTargets::alloc`]; values from
++/// [`crate::pcs::rate_squeeze::rate_squeeze_fri_private_values`]); caps are rows of 13 lifted
++/// base targets, and no MMCS op needs private data (the returned op list is empty).
++pub fn verify_fri_circuit_with_geometry<F, EF, RecMmcs, Inner, Witness, Comm>(
++    builder: &mut CircuitBuilder<EF>,
++    fri_proof_targets: &FriProofTargets<F, EF, RecMmcs, InputProofTargets<F, EF, Inner>, Witness>,
++    alpha: Target,
++    betas: &[Target],
++    index_bits_per_query: &[Vec<Target>],
++    commitments_with_opening_points: &ComsWithOpeningsTargets<Comm, TwoAdicMultiplicativeCoset<F>>,
++    log_blowup: usize,
++    permutation_config: PermConfig,
++    geometry: MmcsHashGeometry,
++) -> Result<Vec<NonPrimitiveOpId>, VerificationError>
++where
++    F: Field + TwoAdicField + PrimeField64,
++    EF: ExtensionField<F>,
++    RecMmcs: RecursiveExtensionMmcs<F, EF>,
++    RecMmcs::Commitment: ObservableCommitment,
++    RecMmcs::Proof: MmcsProofTargets,
++    Inner: RecursiveMmcs<F, EF>,
++    Inner::Proof: MmcsProofTargets,
++    Witness: Recursive<EF>,
++    Comm: ObservableCommitment,
++{
++    verify_fri_circuit_engine(
++        builder,
++        fri_proof_targets,
++        alpha,
++        betas,
++        index_bits_per_query,
++        commitments_with_opening_points,
++        log_blowup,
++        permutation_config,
++        geometry,
+     )
+ }
+ 
+@@ -1810,6 +1967,7 @@ mod checked_geometry_tests {
+             &salts,
+             permutation.into(),
+             &cap_targets,
++            None,
+         )
+         .expect("valid unequal-height input geometry");
+ 
+diff --git a/recursion/src/pcs/mmcs.rs b/recursion/src/pcs/mmcs.rs
+index cc869a8..e0edc3f 100644
+--- a/recursion/src/pcs/mmcs.rs
++++ b/recursion/src/pcs/mmcs.rs
+@@ -997,6 +997,10 @@ pub struct FriQueryLayout<Challenge> {
+     pub group_indices_by_round: Vec<Vec<usize>>,
+     /// Per round, per query: the reconstructed evaluation row(s) that round's leaf covers.
+     pub rows_by_round: Vec<Vec<Vec<Vec<Challenge>>>>,
++    /// The FRI batching challenge the replayed transcript sampled (krado patch).
++    pub alpha: Challenge,
++    /// The commit-phase folding challenges, one per round (krado patch).
++    pub betas: Vec<Challenge>,
+ }
+ 
+ /// Replay the FRI verifier's transcript, returning what its queries depend on.
+@@ -1409,6 +1413,8 @@ where
+         log_arities,
+         group_indices_by_round,
+         rows_by_round,
++        alpha,
++        betas,
+     })
+ }
+ 
+diff --git a/recursion/src/pcs/mod.rs b/recursion/src/pcs/mod.rs
+index c6cb5c5..fcc3356 100644
+--- a/recursion/src/pcs/mod.rs
++++ b/recursion/src/pcs/mod.rs
+@@ -15,6 +15,7 @@ pub use fri::{
+     RecExtensionValMmcsArity4, RecValHidingMmcs, RecValMmcs, RecValMmcsArity4,
+     RecursiveFriInputOpenings, RecursiveMultiProofTargets, TwoAdicFriProofTargets,
+     ValidatedFriContext, Witness, fri_proof_num_queries, verify_fri_circuit,
++    verify_fri_circuit_with_geometry,
+ };
+ pub use mmcs::{
+     FriQueryLayout, FriQueryPaths, convert_merkle_proof_to_siblings, replay_fri_query_layout,
+diff --git a/recursion/src/pcs/rate_squeeze.rs b/recursion/src/pcs/rate_squeeze.rs
+index 50a299e..7b227bd 100644
+--- a/recursion/src/pcs/rate_squeeze.rs
++++ b/recursion/src/pcs/rate_squeeze.rs
+@@ -33,7 +33,7 @@ use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeField64};
+ use p3_matrix::Dimensions;
+ 
+ use crate::Target;
+-use crate::pcs::mmcs::{select_cap_entry, validate_commitment_cap};
++use crate::pcs::mmcs::{FriQueryPaths, select_cap_entry, validate_commitment_cap};
+ 
+ /// Sponge rate of the rate-squeeze hasher.
+ pub const RATE_SQUEEZE_RATE: usize = 11;
+@@ -64,6 +64,94 @@ impl MmcsHashGeometry {
+     }
+ }
+ 
++/// Merkle siblings of every FRI MMCS opening under [`MmcsHashGeometry::RateSqueeze`]: circuit
++/// private inputs, [`RATE_SQUEEZE_DIGEST`] lifted base targets per tree level.
++///
++/// Allocation order (= the value order of [`rate_squeeze_fri_private_values`]): query by query;
++/// within a query every input batch in commitment order, then every commit-phase round; within a
++/// path the levels leaf first; within a level the digest elements. Each element is claimed (bus
++/// creator) by its first ALU use, the child ordering of [`verify_batch_rate_squeeze_circuit`].
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct FriMmcsSiblingTargets {
++    /// `[query][batch][level]` digests of the input-batch paths.
++    pub input: Vec<Vec<Vec<Vec<Target>>>>,
++    /// `[query][round][level]` digests of the commit-phase paths.
++    pub commit_phase: Vec<Vec<Vec<Vec<Target>>>>,
++}
++
++fn alloc_path<EF: Field>(circuit: &mut CircuitBuilder<EF>, depth: usize) -> Vec<Vec<Target>> {
++    (0..depth)
++        .map(|_| circuit.alloc_private_inputs(RATE_SQUEEZE_DIGEST, "rate-squeeze MMCS sibling"))
++        .collect()
++}
++
++impl FriMmcsSiblingTargets {
++    /// Allocates the siblings of `num_queries` queries. `input_depths[b]` / `phase_depths[r]`:
++    /// path length (`log2` tree height − cap height) of input batch `b` / commit-phase round `r`:
++    /// `log2(max LDE height of batch b) − cap_height` and
++    /// `log_max_height − (log_arity_0 + … + log_arity_r) − cap_height`.
++    pub fn alloc<EF: Field>(
++        circuit: &mut CircuitBuilder<EF>,
++        num_queries: usize,
++        input_depths: &[usize],
++        phase_depths: &[usize],
++    ) -> Self {
++        let mut out = Self::default();
++        for _ in 0..num_queries {
++            let input = input_depths
++                .iter()
++                .map(|&d| alloc_path(circuit, d))
++                .collect();
++            out.input.push(input);
++            let phases = phase_depths
++                .iter()
++                .map(|&d| alloc_path(circuit, d))
++                .collect();
++            out.commit_phase.push(phases);
++        }
++        out
++    }
++
++    /// Whether these targets have exactly the shape [`Self::alloc`] gives for the arguments.
++    pub fn has_shape(
++        &self,
++        num_queries: usize,
++        input_depths: &[usize],
++        phase_depths: &[usize],
++    ) -> bool {
++        let fits = |paths: &Vec<Vec<Vec<Target>>>, depths: &[usize]| {
++            paths.len() == depths.len()
++                && paths
++                    .iter()
++                    .zip(depths)
++                    .all(|(p, &d)| p.len() == d && p.iter().all(|s| s.len() == RATE_SQUEEZE_DIGEST))
++        };
++        self.input.len() == num_queries
++            && self.commit_phase.len() == num_queries
++            && self.input.iter().all(|q| fits(q, input_depths))
++            && self.commit_phase.iter().all(|q| fits(q, phase_depths))
++    }
++}
++
++/// Private-input values of [`FriMmcsSiblingTargets`] (lifted), from the per-query paths
++/// [`crate::pcs::restore_fri_query_paths`] / [`crate::pcs::restore_hiding_fri_query_paths`]
++/// restore, in the allocation order.
++pub fn rate_squeeze_fri_private_values<F, EF, const DIGEST_ELEMS: usize>(
++    paths: &[FriQueryPaths<F, DIGEST_ELEMS>],
++) -> Vec<EF>
++where
++    F: Field,
++    EF: ExtensionField<F>,
++{
++    paths
++        .iter()
++        .flat_map(|q| q.input.iter().chain(&q.commit_phase))
++        .flatten()
++        .flatten()
++        .map(|&x| EF::from(x))
++        .collect()
++}
++
+ /// Rejects every table but the compact D=1 width-24 Poseidon1 MMCS table.
+ pub fn check_rate_squeeze_config(cfg: PermConfig) -> Result<(), CircuitBuilderError> {
+     let ok = cfg.d() == 1

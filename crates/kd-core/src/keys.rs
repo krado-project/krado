@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! master (64 B)
-//! ├── sk_a  = KDF_F("spend", master, a, 8)
+//! ├── sk_a  = KDF_F("spend", master, a, 9)
 //! │   ├── ak_a = H(DS_AK, sk_a),  nk_a = H(DS_NK, sk_a)
 //! │   └── ok_a = H(DS_OK, [0] ‖ ak_a ‖ nk_a)
 //! ├── view_a = KDF("view", master, a, 32)
@@ -17,6 +17,13 @@
 //!     └── d_int_a = KDF_F("internal-div", out_a, 4)
 //! pd = H(DS_PD, ok ‖ d)
 //! ```
+//!
+//! The KDF labels `auth-nsk`, `auth-sign` and `auth-rho` derived the secrets of owner type 1;
+//! they are retired with it (D390) and never reused.
+//!
+//! `sk`, `ak`, `nk` are digests (9 elements); `ok` and `pd` are wide digests (13 elements), because
+//! a collision of either between two key sets of one owner would let one note open with two
+//! nullifiers (D337, D338).
 //!
 //! Integer KDF inputs (`a`, `i`, `j`) are 4-byte little-endian; byte-string inputs are given
 //! as-is (each prefixed with its length by the KDF).
@@ -37,28 +44,33 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use kd_crypto::address::{self, AddressKind, FullAddress, Network};
 use kd_crypto::kdf::{self, u32_input};
 use kd_crypto::kem::{self, XWingPublicKey, XWingSecretKey};
-use kd_crypto::poseidon::{self, DS_AK, DS_NK, DS_OK, DS_PD, DigestFe, Fe, P};
+use kd_crypto::poseidon::{self, DS_AK, DS_NK, DS_OK, DS_PD, DigestFe, Fe, P, WideFe};
 
 use crate::channel::ChannelKey;
-use crate::crypto::{CryptoError, Result, digest_bytes, digest_fe};
-use crate::types::Digest;
+use crate::crypto::{CryptoError, Result, digest_bytes, digest_fe, wide_bytes, wide_fe};
+use crate::field::{DIGEST_BYTES, WIDE_BYTES};
+use crate::types::{Digest, WideDigest};
 
 /// Master secret length.
 pub const MASTER_BYTES: usize = kd_crypto::seed::MASTER_BYTES;
 /// Owner type of a plain key owner (02 §2.2).
 pub const OWNER_TYPE_KEY: u32 = 0;
-/// Owner type of an authorized account (02 §2.8, D151).
-pub const OWNER_TYPE_AUTHORIZED: u32 = 1;
 /// Elements of a diversifier.
 pub const DIVERSIFIER_LEN: usize = 4;
-/// Incoming viewing key payload length (`view_a ‖ ok_a`).
-pub const IVK_BYTES: usize = 64;
-/// Full viewing key payload length (`view_a ‖ out_a ‖ ak_a ‖ nk_a`).
-pub const FVK_BYTES: usize = 129;
-/// Deposit address payload length (`pd' ‖ dep`).
-pub const DEPOSIT_ADDRESS_BYTES: usize = 64;
-/// Mining key payload length (`ok_a ‖ mine_a`, 02 §2.7).
-pub const MINING_KEY_BYTES: usize = 64;
+/// Incoming viewing key payload length (`view_a (32) ‖ ok_a (52)`).
+pub const IVK_BYTES: usize = 32 + WIDE_BYTES;
+/// Full viewing key payload length (`[t] ‖ view_a (32) ‖ out_a (32) ‖ X_a (36) ‖ nk_a (36)`).
+pub const FVK_BYTES: usize = 1 + 32 + 32 + 2 * DIGEST_BYTES;
+/// Deposit address payload length (`pd' (52) ‖ dep (32)`).
+pub const DEPOSIT_ADDRESS_BYTES: usize = WIDE_BYTES + 32;
+/// Mining key payload length (`ok_a (52) ‖ mine_a (32)`, 02 §2.7).
+pub const MINING_KEY_BYTES: usize = WIDE_BYTES + 32;
+const _: () = assert!(
+    IVK_BYTES == address::INCOMING_VIEWING_KEY_LEN
+        && FVK_BYTES == address::FULL_VIEWING_KEY_LEN
+        && DEPOSIT_ADDRESS_BYTES == address::DEPOSIT_ADDRESS_LEN
+        && MINING_KEY_BYTES == address::MINING_KEY_LEN
+);
 
 /// A diversifier (4 field elements).
 pub type Diversifier = [Fe; DIVERSIFIER_LEN];
@@ -72,43 +84,20 @@ pub(crate) fn kdf_f<const N: usize>(label: &str, inputs: &[&[u8]]) -> Result<[Fe
     Ok(out)
 }
 
-/// `ok = H(DS_OK, [0] ‖ ak ‖ nk)`.
-pub fn owner_key(ak: &DigestFe, nk: &DigestFe) -> Result<DigestFe> {
-    let mut input = Vec::with_capacity(17);
+/// `ok = H(DS_OK, [0] ‖ ak ‖ nk)` (a wide digest, D338).
+pub fn owner_key(ak: &DigestFe, nk: &DigestFe) -> Result<WideFe> {
+    let mut input = Vec::with_capacity(19);
     input.push(Fe::reduce_u32(OWNER_TYPE_KEY));
     input.extend_from_slice(ak);
     input.extend_from_slice(nk);
-    Ok(poseidon::sponge_digest(DS_OK, &input)?)
+    Ok(poseidon::sponge_wide(DS_OK, &input)?)
 }
 
-/// The owner key of an authorized account (owner type 1, spec 02 §2.8, D151):
-/// `ok = H(DS_OK, [1] ‖ A ‖ nk)` with the auth root `A` of its signing key.
-pub fn authorized_owner_key(auth_root: &DigestFe, nk: &DigestFe) -> Result<DigestFe> {
-    let mut input = Vec::with_capacity(17);
-    input.push(Fe::reduce_u32(OWNER_TYPE_AUTHORIZED));
-    input.extend_from_slice(auth_root);
-    input.extend_from_slice(nk);
-    Ok(poseidon::sponge_digest(DS_OK, &input)?)
-}
-
-/// The secrets of authorized account `a` (owner type 1, spec 02 §2.8): the prover's
-/// `nsk = KDF_F("auth-nsk", master, a, 8)` and the signer's secret seed
-/// `ss = KDF_F("auth-sign", master, a, 8)`. Returned zeroising.
-pub fn authorized_secrets(
-    master: &[u8; MASTER_BYTES],
-    account: u32,
-) -> Result<(Zeroizing<DigestFe>, Zeroizing<DigestFe>)> {
-    let a = u32_input(account);
-    let nsk = Zeroizing::new(kdf_f("auth-nsk", &[master, &a])?);
-    let ss = Zeroizing::new(kdf_f("auth-sign", &[master, &a])?);
-    Ok((nsk, ss))
-}
-
-/// `pd = H(DS_PD, ok ‖ d)`.
-pub fn payment_destination(ok: &DigestFe, d: &Diversifier) -> Result<DigestFe> {
+/// `pd = H(DS_PD, ok ‖ d)` (a wide digest, D338).
+pub fn payment_destination(ok: &WideFe, d: &Diversifier) -> Result<WideFe> {
     let mut input = ok.to_vec();
     input.extend_from_slice(d);
-    Ok(poseidon::sponge_digest(DS_PD, &input)?)
+    Ok(poseidon::sponge_wide(DS_PD, &input)?)
 }
 
 /// Spending key of account `a` (02 §2.2): `sk_a` plus its full viewing key.
@@ -170,7 +159,7 @@ impl SpendingKey {
     /// `ak_a`.
     #[must_use]
     pub const fn ak(&self) -> &DigestFe {
-        &self.fvk.x
+        &self.fvk.ak
     }
 
     /// `nk_a`.
@@ -181,7 +170,7 @@ impl SpendingKey {
 
     /// `ok_a`.
     #[must_use]
-    pub const fn ok(&self) -> &DigestFe {
+    pub const fn ok(&self) -> &WideFe {
         &self.fvk.ivk.ok
     }
 
@@ -203,7 +192,7 @@ impl SpendingKey {
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Ivk {
     view: [u8; 32],
-    ok: DigestFe,
+    ok: WideFe,
 }
 
 impl ConstantTimeEq for Ivk {
@@ -229,7 +218,7 @@ impl fmt::Debug for Ivk {
 impl Ivk {
     /// From its components.
     #[must_use]
-    pub const fn from_parts(view: [u8; 32], ok: DigestFe) -> Self {
+    pub const fn from_parts(view: [u8; 32], ok: WideFe) -> Self {
         Self { view, ok }
     }
 
@@ -241,23 +230,25 @@ impl Ivk {
 
     /// `ok_a`.
     #[must_use]
-    pub const fn ok(&self) -> &DigestFe {
+    pub const fn ok(&self) -> &WideFe {
         &self.ok
     }
 
-    /// Payload `view_a ‖ ok_a` (64 bytes).
+    /// Payload `view_a ‖ ok_a` (76 bytes).
     #[must_use]
     pub fn to_bytes(&self) -> [u8; IVK_BYTES] {
         let mut out = [0u8; IVK_BYTES];
         out[..32].copy_from_slice(&self.view);
-        out[32..].copy_from_slice(&digest_bytes(&self.ok));
+        out[32..].copy_from_slice(&wide_bytes(&self.ok));
         out
     }
 
-    /// Parses a 64-byte payload (`ok_a` must be canonical).
+    /// Parses a 76-byte payload (`ok_a` must be canonical).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let b: &[u8; IVK_BYTES] = bytes.try_into().map_err(|_| wrong_len(IVK_BYTES, bytes))?;
-        let (view, ok) = split32(b)?;
+        let mut view = [0u8; 32];
+        view.copy_from_slice(&b[..32]);
+        let ok = wide_at(b, 32)?;
         Ok(Self { view, ok })
     }
 
@@ -305,7 +296,7 @@ impl Ivk {
     }
 
     /// `pd_{a,i} = H(DS_PD, ok ‖ d_{a,i})`.
-    pub fn subaddress_pd(&self, i: u32) -> Result<DigestFe> {
+    pub fn subaddress_pd(&self, i: u32) -> Result<WideFe> {
         payment_destination(&self.ok, &self.diversifier(i)?)
     }
 
@@ -313,7 +304,7 @@ impl Ivk {
     pub fn full_address(&self, i: u32) -> Result<FullAddress> {
         let (_, kem_pk) = self.kem_keypair(i)?;
         Ok(FullAddress {
-            pd: digest_bytes(&self.subaddress_pd(i)?),
+            pd: wide_bytes(&self.subaddress_pd(i)?),
             kem_pk,
         })
     }
@@ -332,7 +323,7 @@ impl Ivk {
     }
 
     /// `pd'_{a,j} = H(DS_PD, ok ‖ ddiv_{a,j})`.
-    pub fn deposit_pd(&self, j: u32) -> Result<DigestFe> {
+    pub fn deposit_pd(&self, j: u32) -> Result<WideFe> {
         payment_destination(&self.ok, &self.deposit_diversifier(j)?)
     }
 
@@ -354,23 +345,21 @@ impl Ivk {
     }
 }
 
-/// Full viewing key (02 §2.3, D172): IVK + the owner type `t`, `out_a`, `X_a` (`ak_a` for
-/// `t = 0`, the auth root `A_a` for `t = 1`), `nk_a`; `ok_a` is recomputed.
+/// Full viewing key (02 §2.3, D172): IVK + `out_a`, `ak_a`, `nk_a`; `ok_a` is recomputed. The
+/// encoding keeps the owner-type byte `t`, always 0 (types 1 and 2 are reserved, D390).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Fvk {
     ivk: Ivk,
-    owner_type: u8,
     out: [u8; 32],
-    x: DigestFe,
+    ak: DigestFe,
     nk: DigestFe,
 }
 
 impl ConstantTimeEq for Fvk {
     fn ct_eq(&self, other: &Self) -> Choice {
         self.ivk.ct_eq(&other.ivk)
-            & self.owner_type.ct_eq(&other.owner_type)
             & self.out.ct_eq(&other.out)
-            & self.x.ct_eq(&other.x)
+            & self.ak.ct_eq(&other.ak)
             & self.nk.ct_eq(&other.nk)
     }
 }
@@ -390,60 +379,21 @@ impl fmt::Debug for Fvk {
 }
 
 impl Fvk {
-    /// From `view_a`, `out_a`, `ak_a`, `nk_a` of a type-0 account (computes `ok_a`).
+    /// From `view_a`, `out_a`, `ak_a`, `nk_a` (computes `ok_a`).
     pub fn from_parts(view: [u8; 32], out: [u8; 32], ak: DigestFe, nk: DigestFe) -> Result<Self> {
         let ok = owner_key(&ak, &nk)?;
         Ok(Self {
             ivk: Ivk { view, ok },
-            owner_type: 0,
             out,
-            x: ak,
+            ak,
             nk,
         })
     }
 
-    /// From `view_a`, `out_a`, the auth root `A_a` and `nk_a` of an authorized account
-    /// (owner type 1, 02 §2.8; computes `ok_a = H(DS_OK, [1] ‖ A_a ‖ nk_a)`).
-    pub fn from_parts_authorized(
-        view: [u8; 32],
-        out: [u8; 32],
-        auth_root: DigestFe,
-        nk: DigestFe,
-    ) -> Result<Self> {
-        let ok = authorized_owner_key(&auth_root, &nk)?;
-        Ok(Self {
-            ivk: Ivk { view, ok },
-            owner_type: 1,
-            out,
-            x: auth_root,
-            nk,
-        })
-    }
-
-    /// The owner type: 0 (key) or 1 (authorized).
+    /// `ak_a`.
     #[must_use]
-    pub const fn owner_type(&self) -> u8 {
-        self.owner_type
-    }
-
-    /// `ak_a` of a type-0 account.
-    #[must_use]
-    pub const fn ak(&self) -> Option<&DigestFe> {
-        if self.owner_type == 0 {
-            Some(&self.x)
-        } else {
-            None
-        }
-    }
-
-    /// The auth root `A_a` of an authorized (type-1) account.
-    #[must_use]
-    pub const fn auth_root(&self) -> Option<&DigestFe> {
-        if self.owner_type == 1 {
-            Some(&self.x)
-        } else {
-            None
-        }
+    pub const fn ak(&self) -> &DigestFe {
+        &self.ak
     }
 
     /// The incoming viewing key.
@@ -466,37 +416,35 @@ impl Fvk {
 
     /// `ok_a`.
     #[must_use]
-    pub const fn ok(&self) -> &DigestFe {
+    pub const fn ok(&self) -> &WideFe {
         &self.ivk.ok
     }
 
-    /// Payload `[t] ‖ view_a ‖ out_a ‖ X_a ‖ nk_a` (129 bytes, D172).
+    /// Payload `[t] ‖ view_a ‖ out_a ‖ ak_a ‖ nk_a` (137 bytes, D172) with `t = 0`.
     #[must_use]
     pub fn to_bytes(&self) -> [u8; FVK_BYTES] {
         let mut out = [0u8; FVK_BYTES];
-        out[0] = self.owner_type;
         out[1..33].copy_from_slice(&self.ivk.view);
         out[33..65].copy_from_slice(&self.out);
-        out[65..97].copy_from_slice(&digest_bytes(&self.x));
-        out[97..].copy_from_slice(&digest_bytes(&self.nk));
+        out[65..65 + DIGEST_BYTES].copy_from_slice(&digest_bytes(&self.ak));
+        out[65 + DIGEST_BYTES..].copy_from_slice(&digest_bytes(&self.nk));
         out
     }
 
-    /// Parses a 129-byte payload: owner type 0 or 1 (2 is reserved for m-of-n and, like every
-    /// other value, rejected); `X_a` and `nk_a` must be canonical.
+    /// Parses a 137-byte payload: owner type 0 only (1 and 2 are reserved and, like every
+    /// other value, rejected, D390); `ak_a` and `nk_a` must be canonical.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let b: &[u8; FVK_BYTES] = bytes.try_into().map_err(|_| wrong_len(FVK_BYTES, bytes))?;
+        if b[0] != 0 {
+            return Err(CryptoError::OwnerType(b[0]));
+        }
         let mut view = [0u8; 32];
         view.copy_from_slice(&b[1..33]);
         let mut out = [0u8; 32];
         out.copy_from_slice(&b[33..65]);
-        let x = digest_at(b, 65)?;
-        let nk = digest_at(b, 97)?;
-        match b[0] {
-            0 => Self::from_parts(view, out, x, nk),
-            1 => Self::from_parts_authorized(view, out, x, nk),
-            t => Err(CryptoError::OwnerType(t)),
-        }
+        let ak = digest_at(b, 65)?;
+        let nk = digest_at(b, 65 + DIGEST_BYTES)?;
+        Self::from_parts(view, out, ak, nk)
     }
 
     /// `bech32m("kdx"/"kdxt", F4Jumble(payload))`.
@@ -533,7 +481,7 @@ impl Fvk {
     }
 
     /// `pd_int = H(DS_PD, ok ‖ d_int_a)` (change destination, never shown as an address).
-    pub fn internal_pd(&self) -> Result<DigestFe> {
+    pub fn internal_pd(&self) -> Result<WideFe> {
         payment_destination(&self.ivk.ok, &self.internal_diversifier()?)
     }
 
@@ -548,7 +496,7 @@ impl Fvk {
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct DepositAddress {
     /// `pd'_{a,j}`.
-    pub pd: DigestFe,
+    pub pd: WideFe,
     /// `dep_{a,j}` (the channel secret `K`).
     pub secret: [u8; 32],
 }
@@ -582,23 +530,23 @@ impl fmt::Debug for DepositAddress {
 }
 
 impl DepositAddress {
-    /// Payload (64 bytes).
+    /// Payload (76 bytes).
     #[must_use]
     pub fn to_bytes(&self) -> [u8; DEPOSIT_ADDRESS_BYTES] {
         let mut out = [0u8; DEPOSIT_ADDRESS_BYTES];
-        out[..32].copy_from_slice(&digest_bytes(&self.pd));
-        out[32..].copy_from_slice(&self.secret);
+        out[..WIDE_BYTES].copy_from_slice(&wide_bytes(&self.pd));
+        out[WIDE_BYTES..].copy_from_slice(&self.secret);
         out
     }
 
-    /// Parses a 64-byte payload (`pd'` must be canonical).
+    /// Parses a 76-byte payload (`pd'` must be canonical).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let b: &[u8; DEPOSIT_ADDRESS_BYTES] = bytes
             .try_into()
             .map_err(|_| wrong_len(DEPOSIT_ADDRESS_BYTES, bytes))?;
-        let pd = digest_at(b, 0)?;
+        let pd = wide_at(b, 0)?;
         let mut secret = [0u8; 32];
-        secret.copy_from_slice(&b[32..]);
+        secret.copy_from_slice(&b[WIDE_BYTES..]);
         Ok(Self { pd, secret })
     }
 
@@ -622,7 +570,7 @@ impl DepositAddress {
 /// `pd_{a,j}` and nothing else (no other address, no incoming payment, no spend).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MiningKey {
-    ok: DigestFe,
+    ok: WideFe,
     mine: [u8; 32],
 }
 
@@ -649,13 +597,13 @@ impl fmt::Debug for MiningKey {
 impl MiningKey {
     /// From its components.
     #[must_use]
-    pub const fn from_parts(ok: DigestFe, mine: [u8; 32]) -> Self {
+    pub const fn from_parts(ok: WideFe, mine: [u8; 32]) -> Self {
         Self { ok, mine }
     }
 
     /// `ok_a`.
     #[must_use]
-    pub const fn ok(&self) -> &DigestFe {
+    pub const fn ok(&self) -> &WideFe {
         &self.ok
     }
 
@@ -665,23 +613,23 @@ impl MiningKey {
         &self.mine
     }
 
-    /// Payload `ok_a ‖ mine_a` (64 bytes).
+    /// Payload `ok_a ‖ mine_a` (76 bytes).
     #[must_use]
     pub fn to_bytes(&self) -> [u8; MINING_KEY_BYTES] {
         let mut out = [0u8; MINING_KEY_BYTES];
-        out[..32].copy_from_slice(&digest_bytes(&self.ok));
-        out[32..].copy_from_slice(&self.mine);
+        out[..WIDE_BYTES].copy_from_slice(&wide_bytes(&self.ok));
+        out[WIDE_BYTES..].copy_from_slice(&self.mine);
         out
     }
 
-    /// Parses a 64-byte payload (`ok_a` must be canonical).
+    /// Parses a 76-byte payload (`ok_a` must be canonical).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let b: &[u8; MINING_KEY_BYTES] = bytes
             .try_into()
             .map_err(|_| wrong_len(MINING_KEY_BYTES, bytes))?;
-        let ok = digest_at(b, 0)?;
+        let ok = wide_at(b, 0)?;
         let mut mine = [0u8; 32];
-        mine.copy_from_slice(&b[32..]);
+        mine.copy_from_slice(&b[WIDE_BYTES..]);
         Ok(Self { ok, mine })
     }
 
@@ -706,13 +654,13 @@ impl MiningKey {
     }
 
     /// `pd_{a,j} = H(DS_PD, ok_a ‖ mdiv_{a,j})`.
-    pub fn pd(&self, j: u32) -> Result<DigestFe> {
+    pub fn pd(&self, j: u32) -> Result<WideFe> {
         payment_destination(&self.ok, &self.diversifier(j)?)
     }
 
     /// `pd_{a,j}` as bytes.
-    pub fn pd_bytes(&self, j: u32) -> Result<Digest> {
-        Ok(digest_bytes(&self.pd(j)?))
+    pub fn pd_bytes(&self, j: u32) -> Result<WideDigest> {
+        Ok(wide_bytes(&self.pd(j)?))
     }
 }
 
@@ -724,15 +672,15 @@ fn wrong_len(expected: usize, bytes: &[u8]) -> CryptoError {
 }
 
 fn digest_at(b: &[u8], start: usize) -> Result<DigestFe> {
-    let mut d: Digest = [0u8; 32];
-    d.copy_from_slice(&b[start..start + 32]);
+    let mut d: Digest = [0u8; DIGEST_BYTES];
+    d.copy_from_slice(&b[start..start + DIGEST_BYTES]);
     digest_fe(&d)
 }
 
-fn split32(b: &[u8; 64]) -> Result<([u8; 32], DigestFe)> {
-    let mut first = [0u8; 32];
-    first.copy_from_slice(&b[..32]);
-    Ok((first, digest_at(b, 32)?))
+fn wide_at(b: &[u8], start: usize) -> Result<WideFe> {
+    let mut d: WideDigest = [0u8; WIDE_BYTES];
+    d.copy_from_slice(&b[start..start + WIDE_BYTES]);
+    wide_fe(&d)
 }
 
 #[cfg(test)]
@@ -800,7 +748,7 @@ mod tests {
             } else {
                 "kdmt1"
             }));
-            assert_eq!(s.len(), if net == Network::Mainnet { 126 } else { 127 });
+            assert_eq!(s.len(), if net == Network::Mainnet { 158 } else { 159 });
             assert_eq!(MiningKey::decode(net, &s).as_ref(), Ok(&mk));
         }
         let other = Network::Testnet;
@@ -821,7 +769,7 @@ mod tests {
         assert_ne!(sk.fvk(), other.fvk());
         let mut z = sk.clone();
         z.zeroize();
-        assert_eq!(z.sk(), &[Fe::ZERO; 8]);
+        assert_eq!(z.sk(), &[Fe::ZERO; 9]);
         assert_eq!(z.fvk().to_bytes(), [0u8; FVK_BYTES]);
         assert_eq!(z.ivk().view(), &[0u8; 32]);
         let mut dep = sk.ivk().deposit_address(0).expect("dep");
@@ -843,48 +791,34 @@ mod tests {
         let mut b = sk.fvk().to_bytes();
         b[65..69].copy_from_slice(&P.to_le_bytes());
         assert!(Fvk::from_bytes(&b).is_err());
-        assert!(Fvk::from_bytes(&b[..128]).is_err());
-        // Owner types other than 0 and 1 (2 is reserved for m-of-n, D172).
-        for t in [2u8, 3, 255] {
+        assert!(Fvk::from_bytes(&b[..136]).is_err());
+        // Owner types other than 0 (1 and 2 are reserved, D172, D390).
+        for t in [1u8, 2, 3, 255] {
             let mut b = sk.fvk().to_bytes();
             b[0] = t;
             assert!(matches!(Fvk::from_bytes(&b), Err(CryptoError::OwnerType(x)) if x == t));
         }
         let mut b = sk.ivk().to_bytes();
-        b[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
+        b[72..76].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(Ivk::from_bytes(&b).is_err());
-        assert!(DepositAddress::from_bytes(&[0u8; 65]).is_err());
+        assert!(DepositAddress::from_bytes(&[0u8; 77]).is_err());
         let fvk_s = sk.fvk().encode(Network::Mainnet).expect("encode");
         assert!(Ivk::decode(Network::Mainnet, &fvk_s).is_err());
         assert!(Fvk::decode(Network::Testnet, &fvk_s).is_err());
     }
 
-    /// D172: an authorized account's FVK carries `t = 1` and `A`; it round-trips, gives
-    /// `ok = H(DS_OK, [1] ‖ A ‖ nk)`, and differs from a type-0 FVK with the same 32 bytes.
+    /// D172, D390: the FVK keeps the owner-type byte, always 0; its encoding lengths stay.
     #[test]
-    fn authorized_fvk_roundtrip() {
+    fn fvk_owner_type_byte() {
         let sk = SpendingKey::from_master(&master(3), 0).expect("derive");
-        let a: DigestFe =
-            core::array::from_fn(|k| Fe::reduce_u32(77 + u32::try_from(k).unwrap_or(0)));
-        let view = *sk.fvk().ivk().view();
-        let out = *sk.fvk().out();
-        let f = Fvk::from_parts_authorized(view, out, a, *sk.nk()).expect("fvk");
-        assert_eq!(f.owner_type(), 1);
-        assert_eq!(f.auth_root(), Some(&a));
-        assert!(f.ak().is_none());
-        assert_eq!(*f.ok(), authorized_owner_key(&a, sk.nk()).expect("ok"));
-        let b = f.to_bytes();
-        assert_eq!(b[0], 1);
-        assert_eq!(Fvk::from_bytes(&b).expect("decode"), f);
-        let s = f.encode(Network::Testnet).expect("encode");
-        assert_eq!(s.len(), 231);
-        assert_eq!(Fvk::decode(Network::Testnet, &s).expect("decode"), f);
-        let t0 = Fvk::from_parts(view, out, a, *sk.nk()).expect("t0");
-        assert_ne!(t0.ok(), f.ok());
         assert_eq!(sk.fvk().to_bytes()[0], 0);
         assert_eq!(
             sk.fvk().encode(Network::Mainnet).expect("encode").len(),
-            230
+            242
+        );
+        assert_eq!(
+            sk.fvk().encode(Network::Testnet).expect("encode").len(),
+            243
         );
     }
 }

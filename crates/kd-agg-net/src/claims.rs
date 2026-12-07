@@ -353,17 +353,6 @@ impl ClaimTable {
         self.since.get(&pos).copied()
     }
 
-    /// A new claim on `pos` arrived at `now_ms`: if the position was already claimed for
-    /// `stale_ms` or longer, its age restarts (the new claim is a takeover in progress; without
-    /// this every idle participant would duplicate the same stale task).
-    pub fn restart_age_if_stale(&mut self, pos: Pos, now_ms: u64, stale_ms: u64) {
-        if let Some(t) = self.since.get_mut(&pos)
-            && now_ms.saturating_sub(*t) >= stale_ms
-        {
-            *t = now_ms;
-        }
-    }
-
     /// Live claims on `pos`.
     pub fn at(&self, pos: Pos) -> &[Claim] {
         self.by_pos.get(&pos).map_or(&[], Vec::as_slice)

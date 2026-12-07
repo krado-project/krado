@@ -1,22 +1,38 @@
 //! Incremental note-commitment tree (spec 05 §5.3): append-only, depth 32, wide-digest nodes,
-//! empty leaf = zero wide digest, `E_{k+1} = H2(E_k, E_k)`. The compression `H2` is injected so
-//! that this module does not depend on the field choice.
+//! empty leaf = zero wide digest, `E_{k+1} = node(E_k, E_k)`. The compression (the MD2 `node` of
+//! spec 01 §1.2, D371) is injected so that this module does not depend on the field choice.
 
-use crate::types::WideDigest;
+use crate::field::{DIGEST_BYTES, WIDE_BYTES};
+use crate::types::{Digest, WideDigest};
 use crate::wire::{DecodeError, Reader, Result, Writer};
 
 /// Tree depth.
 pub const DEPTH: usize = 32;
 
-/// 2-to-1 compression on wide digests (`H2`, spec 01 §1.2).
+/// 2-to-1 compression on wide digests (the MD2 `node`, spec 01 §1.2, D371).
 pub trait Compress {
-    /// `H2(left, right)`.
+    /// `node(left, right)` (MD2, two permutations; D371).
     fn h2(&self, left: &WideDigest, right: &WideDigest) -> WideDigest;
+
+    /// The nullifier-tree leaf `f(v ‖ [DS_NFLEAF] ‖ u ‖ 0^5)` (05 §5.3, D371).
+    ///
+    /// The default is **not** the protocol hash: it feeds `v ‖ [DS_NFLEAF] ‖ 0^3` and `u ‖ 0^4`
+    /// to [`Compress::h2`], which keeps non-cryptographic test compressions usable. The real
+    /// implementation (`kd_consensus::crypto::PoseidonCrypto`) overrides it.
+    fn nf_leaf(&self, v: &Digest, u: &Digest) -> WideDigest {
+        let mut a = [0u8; WIDE_BYTES];
+        a[..DIGEST_BYTES].copy_from_slice(v);
+        a[DIGEST_BYTES..DIGEST_BYTES + 4]
+            .copy_from_slice(&kd_crypto::poseidon::DS_NFLEAF.to_le_bytes());
+        let mut b = [0u8; WIDE_BYTES];
+        b[..DIGEST_BYTES].copy_from_slice(u);
+        self.h2(&a, &b)
+    }
 }
 
 /// Roots of empty subtrees `E_0 … E_DEPTH`.
 pub fn empty_roots(c: &impl Compress) -> [WideDigest; DEPTH + 1] {
-    let mut e = [[0u8; 40]; DEPTH + 1];
+    let mut e = [[0u8; WIDE_BYTES]; DEPTH + 1];
     for k in 0..DEPTH {
         e[k + 1] = c.h2(&e[k], &e[k]);
     }
@@ -100,7 +116,7 @@ impl Frontier {
                 stored = true;
                 break;
             }
-            let l = self.left[level].take().unwrap_or([0; 40]);
+            let l = self.left[level].take().unwrap_or([0; WIDE_BYTES]);
             node = c.h2(&l, &node);
             idx >>= 1;
         }
@@ -168,11 +184,11 @@ impl Frontier {
         let mut left = vec![None; DEPTH];
         for (i, slot) in left.iter_mut().enumerate() {
             if mask & (1 << i) != 0 {
-                *slot = Some(r.canonical::<40>()?);
+                *slot = Some(r.canonical::<WIDE_BYTES>()?);
             }
         }
         let full_root = if size == 1u64 << DEPTH {
-            Some(r.canonical::<40>()?)
+            Some(r.canonical::<WIDE_BYTES>()?)
         } else {
             None
         };
@@ -238,9 +254,9 @@ pub(crate) mod tests {
         fn h2(&self, a: &WideDigest, b: &WideDigest) -> WideDigest {
             let h1 = kd_crypto::kdf::sha3_labeled_parts(kd_crypto::kdf::Sha3Label::Node, &[a, b]);
             let h2 = kd_crypto::kdf::sha3_labeled_parts(kd_crypto::kdf::Sha3Label::Leaf, &[a, b]);
-            let mut out = [0u8; 40];
-            out[..32].copy_from_slice(&h1);
-            out[32..].copy_from_slice(&h2[..8]);
+            let mut out = [0u8; WIDE_BYTES];
+            out[..48].copy_from_slice(&h1[..48]);
+            out[48..].copy_from_slice(&h2[..4]);
             for ch in out.chunks_exact_mut(4) {
                 ch[3] &= 0x3f; // < 2^30 < p
             }
@@ -264,7 +280,7 @@ pub(crate) mod tests {
         let mut leaves = Vec::new();
         assert_eq!(f.root(&c, &empty), empty[DEPTH]);
         for i in 0u8..37 {
-            let leaf = [i + 1; 40].map(|b| b & 0x3f);
+            let leaf = [i + 1; WIDE_BYTES].map(|b| b & 0x3f);
             assert_eq!(f.append(&c, leaf), Ok(u64::from(i)));
             leaves.push(leaf);
             let root = f.root(&c, &empty);
@@ -328,7 +344,7 @@ impl SubtreeBuilder {
                 self.left[level] = Some(node);
                 return None;
             }
-            let l = self.left[level].take().unwrap_or([0; 40]);
+            let l = self.left[level].take().unwrap_or([0; WIDE_BYTES]);
             node = c.h2(&l, &node);
             idx >>= 1;
         }
@@ -471,7 +487,7 @@ impl NotePath {
             let mut out = vec![None; n];
             for (i, slot) in out.iter_mut().enumerate() {
                 if mask & (1 << i) != 0 {
-                    *slot = Some(r.canonical::<40>()?);
+                    *slot = Some(r.canonical::<WIDE_BYTES>()?);
                 }
             }
             Ok(out)
@@ -481,7 +497,7 @@ impl NotePath {
         if pos >= 1u64 << DEPTH {
             return Err(DecodeError::Invalid("note path position"));
         }
-        let leaf = r.canonical::<40>()?;
+        let leaf = r.canonical::<WIDE_BYTES>()?;
         let siblings = opt_list(&mut r, DEPTH)?;
         let cursor = match r.u8()? {
             0 => None,
@@ -522,7 +538,7 @@ mod note_path_tests {
         let mut leaves = Vec::new();
         let mut tracked: Vec<NotePath> = Vec::new();
         for i in 0u32..70 {
-            let mut leaf = [0u8; 40];
+            let mut leaf = [0u8; WIDE_BYTES];
             leaf[..4].copy_from_slice(&(i + 1).to_le_bytes());
             for t in &mut tracked {
                 t.append(&c, leaf);

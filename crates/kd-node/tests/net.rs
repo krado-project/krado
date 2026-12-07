@@ -82,7 +82,7 @@ async fn start(peers: Vec<SocketAddr>) -> TestNode {
 }
 
 impl TestNode {
-    fn tip(&self) -> [u8; 32] {
+    fn tip(&self) -> [u8; 48] {
         self.node.lock().expect("lock").state().tip().id
     }
 
@@ -91,12 +91,12 @@ impl TestNode {
     }
 
     /// Mine one block on this node with the mock PoW and announce it.
-    fn mine(&self, miner: u8) -> ([u8; 32], BlockBody) {
+    fn mine(&self, miner: u8) -> ([u8; 48], BlockBody) {
         let (id, body) = {
             let mut n = self.node.lock().expect("lock");
             let t = n.state().tip().timestamp + 120;
             let (h, b, w) = n
-                .block_template([miner; 32], t, vec![miner])
+                .block_template([miner; 52], t, vec![miner])
                 .expect("template");
             let h = solve_with(n.next_seed_id(), n.next_target(), h);
             n.submit_block(h.clone(), b.clone(), w).expect("submit");
@@ -215,7 +215,7 @@ async fn three_nodes_converge_after_mining() {
     let (_, body) = a.mine(1);
     assert_eq!(body.txs.len(), 3);
     wait_same_tip(&[&a, &b, &c], "a block with unknown transactions").await;
-    assert!(c.node.lock().expect("lock").state().is_spent(&[104; 32]));
+    assert!(c.node.lock().expect("lock").state().is_spent(&[104; 36]));
     for n in [a, b, c] {
         n.net.shutdown().await;
     }
@@ -294,7 +294,7 @@ async fn transaction_from_a_is_mined_by_b_and_seen_by_c() {
         .tx_location(&txid)
         .expect("index");
     assert!(loc.is_some(), "C has the transaction in its chain");
-    assert!(c.node.lock().expect("lock").state().is_spent(&[50; 32]));
+    assert!(c.node.lock().expect("lock").state().is_spent(&[50; 36]));
     wait_until("A's mempool to drop the mined transaction", || {
         a.node.lock().expect("lock").mempool().is_empty()
     })
@@ -432,7 +432,7 @@ async fn misbehaving_peers_are_banned_while_honest_peers_continue() {
     let cb = {
         let n = a.node.lock().expect("lock");
         let t = n.state().tip().timestamp + 120;
-        let (mut h, mut body, w) = n.block_template([9; 32], t, vec![9]).expect("template");
+        let (mut h, mut body, w) = n.block_template([9; 52], t, vec![9]).expect("template");
         body.coinbase.outputs[0].value += 1;
         h.tx_root = ids::tx_root(&body);
         h.witness_root = ids::witness_root(&body, &w);
@@ -657,8 +657,12 @@ async fn own_transactions_only_over_tor_with_tx_proxy_only() {
     let b = start(vec![]).await;
     // Reserve a port for the proxy, which is started only later: bound but not listening, so
     // that connections to it are refused until then and nothing else takes the port (T10).
+    // B's onion address: the stand-in Tor proxy below sends every tunnel to B (D380: own
+    // transactions go to Tor-zone relays only, a configured clearnet peer is not dialled
+    // through Tor any more).
     let (proxy_socket, proxy_addr) = reserved_port();
     let mut cfg = config(vec![b.addr]);
+    cfg.onion_peers = vec![onion_addr('b')];
     cfg.tor_proxy = Some(proxy_addr);
     cfg.tx_proxy_only = true;
     cfg.max_tor_outbound = 1;
@@ -678,14 +682,12 @@ async fn own_transactions_only_over_tor_with_tx_proxy_only() {
         b.node.lock().expect("lock").mempool().get(&txid).is_none(),
         "own transaction leaked over clearnet"
     );
-    let tunnels = Arc::new(AtomicUsize::new(0));
     let listener = proxy_socket.listen(64).expect("proxy listen");
-    let proxy = tokio::spawn(socks5_proxy(listener, Arc::clone(&tunnels)));
+    let proxy = tokio::spawn(socks5_redirect(listener, b.addr));
     wait_until("the transaction to reach B over Tor", || {
         b.node.lock().expect("lock").mempool().get(&txid).is_some()
     })
     .await;
-    assert!(tunnels.load(Ordering::SeqCst) >= 1);
     let tor_peers = a
         .handle
         .peers()
@@ -835,7 +837,9 @@ fn without_pow(n: &Node, mut h: kd_core::types::Header) -> kd_core::types::Heade
     let seed = n.next_seed_id();
     let target = n.next_target();
     while kd_consensus::asert::meets_target(
-        &MockPow.pow_hash(&seed, &h.encode()).expect("mock"),
+        &MockPow
+            .pow_hash(&kd_pow::rx_key(&seed), &h.encode())
+            .expect("mock"),
         target,
     ) {
         h.nonce += 1;
@@ -847,7 +851,7 @@ fn without_pow(n: &Node, mut h: kd_core::types::Header) -> kd_core::types::Heade
 fn compact_on_tip(a: &TestNode, extra: u8, short_ids: Vec<[u8; 6]>, pow: bool) -> CompactBlock {
     let n = a.node.lock().expect("lock");
     let t = n.state().tip().timestamp + 120;
-    let (h, body, _) = n.block_template([9; 32], t, vec![extra]).expect("template");
+    let (h, body, _) = n.block_template([9; 52], t, vec![extra]).expect("template");
     let h = if pow {
         solve_with(n.next_seed_id(), n.next_target(), h)
     } else {
@@ -932,7 +936,7 @@ async fn headers_without_proof_of_work_get_the_peer_banned() {
     let mut hs = Vec::new();
     for _ in 0..3 {
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([3; 32], t, vec![3]).expect("template");
+        let (h, b, w) = x.block_template([3; 52], t, vec![3]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h.clone(), b, w).expect("x block");
         hs.push(h);
@@ -973,7 +977,7 @@ async fn headers_contradicting_a_checkpoint_get_the_peer_banned() {
     let mut hs = Vec::new();
     for _ in 0..4 {
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([3; 32], t, vec![3]).expect("template");
+        let (h, b, w) = x.block_template([3; 52], t, vec![3]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h.clone(), b, w).expect("x block");
         hs.push(h);
@@ -1024,7 +1028,7 @@ async fn low_work_branches_are_not_downloaded() {
     let mut hs = Vec::new();
     for _ in 0..5 {
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([4; 32], t, vec![4]).expect("template");
+        let (h, b, w) = x.block_template([4; 52], t, vec![4]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h.clone(), b, w).expect("x block");
         hs.push(h);
@@ -1085,7 +1089,7 @@ async fn oversized_witnesses_are_refused() {
             x.submit_tx(tx, w, 0).expect("x tx");
         }
         let t = x.state().tip().timestamp + 120;
-        let (h, b, w) = x.block_template([5; 32], t, vec![5]).expect("template");
+        let (h, b, w) = x.block_template([5; 52], t, vec![5]).expect("template");
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         x.submit_block(h.clone(), b.clone(), w.clone())
             .expect("x block");
@@ -1578,7 +1582,7 @@ async fn stem_transactions_stay_hidden_until_fluffed() {
         assert!(n.mempool().get(&txid).is_none());
         assert!(n.stem_pool().get(&txid).is_some());
         let t = n.state().tip().timestamp + 120;
-        let (_, body, _) = n.block_template([1; 32], t, vec![]).expect("template");
+        let (_, body, _) = n.block_template([1; 52], t, vec![]).expect("template");
         assert!(body.txs.is_empty(), "stem transaction in a block template");
     }
     // Another peer asks for it: nothing (as for an unknown transaction).
@@ -1600,7 +1604,7 @@ async fn stem_transactions_stay_hidden_until_fluffed() {
         x.submit_block(h, b, ws).expect("copy");
         x.submit_tx(tx.clone(), w.clone(), 0).expect("x has the tx");
         let t = x.state().tip().timestamp + 120;
-        let (h, body, _) = x.block_template([6; 32], t, vec![6]).expect("template");
+        let (h, body, _) = x.block_template([6; 52], t, vec![6]).expect("template");
         assert_eq!(body.txs.len(), 1);
         let h = solve_with(x.next_seed_id(), x.next_target(), h);
         CompactBlock {
@@ -1689,8 +1693,9 @@ async fn socks5_redirect(listener: TcpListener, target: SocketAddr) {
     }
 }
 
-/// Item 5: with `tx_proxy_only`, an own transaction whose embargo expires is fluffed over Tor
-/// only, never announced to clearnet peers.
+/// Item 5, D380: with `tx_proxy_only`, an own transaction goes on the stem to the Tor-zone
+/// relay only; when its embargo expires it is not fluffed (the Tor zone carries no fluff) but
+/// sent on the stem over Tor again, and never reaches a clearnet peer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn own_transactions_never_fluff_over_clearnet_with_tx_proxy_only() {
     let (mut tl, t_addr) = raw_listener().await;
@@ -1699,6 +1704,7 @@ async fn own_transactions_never_fluff_over_clearnet_with_tx_proxy_only() {
     let proxy_addr = proxy.local_addr().expect("addr");
     let proxy_task = tokio::spawn(socks5_redirect(proxy, t_addr));
     let mut cfg = config(vec![c_addr]);
+    cfg.onion_peers = vec![onion_addr('t')];
     cfg.tor_proxy = Some(proxy_addr);
     cfg.tx_proxy_only = true;
     cfg.max_tor_outbound = 1;
@@ -1721,14 +1727,18 @@ async fn own_transactions_never_fluff_over_clearnet_with_tx_proxy_only() {
         .submit_own_tx(&a.node, tx, w)
         .await
         .expect("own tx");
-    read_until(&mut t, |m| matches!(m, Message::StemTx(_)))
+    let is_ours = |m: &Message| matches!(m, Message::StemTx(t) if ids::txid(&t.tx) == txid);
+    read_until(&mut t, is_ours)
         .await
         .expect("the stem goes over Tor");
-    // T swallows it; the embargo (1-2 s in tests) expires and A fluffs the transaction.
-    wait_until("the embargo to expire", || {
-        a.node.lock().expect("lock").mempool().get(&txid).is_some()
-    })
-    .await;
+    // T swallows it; the embargo (1-2 s in tests) expires and A sends it over Tor again.
+    read_until(&mut t, is_ours)
+        .await
+        .expect("re-sent on the stem over Tor after the embargo");
+    assert!(
+        a.node.lock().expect("lock").mempool().get(&txid).is_none(),
+        "not fluffed by its author"
+    );
     for (name, peer) in [("outbound clearnet", &mut c), ("inbound clearnet", &mut s)] {
         let got = collect(peer, Duration::from_secs(2)).await;
         assert!(
@@ -2080,7 +2090,7 @@ async fn stem_transactions_complete_blocks_announced_by_peers_that_know_them() {
     wait_same_tip(&[&a, &b, &c], "the block with the stem transaction").await;
     for n in [&b, &c] {
         let g = n.node.lock().expect("lock");
-        assert!(g.state().is_spent(&[110; 32]));
+        assert!(g.state().is_spent(&[110; 36]));
         assert!(
             g.stem_pool().is_empty(),
             "the mined transaction left the stem pool"
@@ -2161,13 +2171,13 @@ async fn full_block_download_takes_witnesses_from_the_mempool() {
     let tx_len = |i: usize| (body.txs[i].encode().len() + wit(i).encode().len()) as u64;
     let b0 = msgs(&bs[0], T::BlockTxs);
     assert_eq!(msgs(&bs[0], T::GetBlockTxs).out_count, 1);
-    assert_eq!((b0.in_count, b0.in_bytes), (1, 4 + 1 + 32 + 1 + tx_len(1)));
+    assert_eq!((b0.in_count, b0.in_bytes), (1, 4 + 1 + 48 + 1 + tx_len(1)));
     assert_eq!(msgs(&bs[0], T::Witness).in_count, 0);
     // B1: one page with witness 2 only.
     let b1 = msgs(&bs[1], T::Witness);
     assert_eq!(
         (b1.in_count, b1.in_bytes),
-        (1, 4 + 1 + 32 + 1 + 1 + wit(2).encode().len() as u64)
+        (1, 4 + 1 + 48 + 1 + 1 + wit(2).encode().len() as u64)
     );
     assert_eq!(msgs(&bs[1], T::BlockTxs).in_count, 0);
     // B2: nothing.
@@ -2254,7 +2264,7 @@ async fn reorg_takes_witnesses_from_the_replaced_blocks() {
     e.mine(1);
     b.handle.add_peer(e.addr);
     wait_same_tip(&[&e, &b], "B to reorganise to E's branch").await;
-    assert!(b.node.lock().expect("lock").state().is_spent(&[124; 32]));
+    assert!(b.node.lock().expect("lock").state().is_spent(&[124; 36]));
     assert_eq!(
         msgs(&b, T::BlockData).in_count,
         2,
@@ -2288,7 +2298,7 @@ fn compact_with(
         x.submit_tx(tx.clone(), w.clone(), 0).expect("x has the tx");
     }
     let t = x.state().tip().timestamp + 120;
-    let (h, body, _) = x.block_template([6; 32], t, vec![extra]).expect("template");
+    let (h, body, _) = x.block_template([6; 52], t, vec![extra]).expect("template");
     assert_eq!(body.txs.len(), txs.len());
     let h = solve_with(x.next_seed_id(), x.next_target(), h);
     let short_ids = body
@@ -2454,7 +2464,7 @@ async fn compact_block_of_a_competing_branch_reuses_own_block_transactions() {
     let mut p = raw_peer_at(b.addr, 3).await.expect("connect");
     send(&mut p, Message::CompactBlock(Box::new(cb))).await;
     wait_until("B to reorganise to E's branch", || b.tip() == id).await;
-    assert!(b.node.lock().expect("lock").state().is_spent(&[40; 32]));
+    assert!(b.node.lock().expect("lock").state().is_spent(&[40; 36]));
     let got = collect(&mut p, Duration::from_secs(1)).await;
     assert!(
         !got.iter()
@@ -3020,7 +3030,7 @@ async fn a_transaction_refused_before_a_tip_change_is_requested_again() {
         x.submit_block(h, b, ws).expect("copy");
     }
     let t = x.state().tip().timestamp + 120;
-    let (h, b, ws) = x.block_template([2; 32], t, vec![2]).expect("template");
+    let (h, b, ws) = x.block_template([2; 52], t, vec![2]).expect("template");
     let h = solve_with(x.next_seed_id(), x.next_target(), h);
     x.submit_block(h.clone(), b.clone(), ws.clone())
         .expect("block 2");
@@ -3100,11 +3110,11 @@ async fn old_unknown_parents_are_ignored_but_young_unknown_parents_are_scored() 
     }
     let mut header = {
         let node = a.node.lock().expect("lock");
-        node.block_template([3; 32], node.state().tip().timestamp + 120, vec![3])
+        node.block_template([3; 52], node.state().tip().timestamp + 120, vec![3])
             .expect("template")
             .0
     };
-    header.prev_id = [0xea; 32]; // never known or collected: the owner-approved old age class
+    header.prev_id = [0xea; 48]; // never known or collected: the owner-approved old age class
     let young = header.clone();
     header.height = 2;
     let old_id = ids::block_id(&header);
@@ -3133,4 +3143,172 @@ async fn old_unknown_parents_are_ignored_but_young_unknown_parents_are_scored() 
     .await;
     assert_eq!(a.height(), height, "neither unchecked header was accepted");
     a.net.shutdown().await;
+}
+
+// ----- D380 / D381: the Tor zone carries stem transactions only; the plain proxy ----------
+
+/// D380: a Tor-zone peer gets no block, header or fluff announcement, and its block, header
+/// and witness requests are not served (dropped without penalty); the node's `Hello` there
+/// claims no snapshot service. The node syncs from its clearnet peer meanwhile, although the
+/// Tor-zone peer claims a far higher chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_tor_zone_carries_no_blocks() {
+    let (proxy, services, _) = fake_tor_onions().await;
+    let b = start(vec![]).await;
+    b.mine(1);
+    b.mine(2);
+    let a = start_onion_node('a', (proxy, &services), |c| c.peers = vec![b.addr]).await;
+    let t = Transport::new().expect("transport");
+    let stream = t
+        .connect_via_socks5(proxy, (&onion_name('a'), 28480))
+        .await
+        .expect("over Tor");
+    let mut tor = Framed::new(stream, FramingConfig::default());
+    let hello = kd_p2p::handshake(&mut tor, &hello_at(1000), ConnKind::Tor, &opts())
+        .await
+        .expect("handshake")
+        .peer;
+    assert!(hello.services.contains(Services::ONION));
+    assert!(
+        !hello.services.contains(Services::SNAPSHOT),
+        "{:?}",
+        hello.services
+    );
+    wait_same_tip(&[&a, &b], "A to sync from its clearnet peer").await;
+    b.mine(3);
+    wait_same_tip(&[&a, &b], "the next block over clearnet").await;
+    // A's own transaction: stemmed to B (A's clearnet outbound peer), fluffed back.
+    let (tx, w) = a.tx([96, 97]);
+    let txid = a.handle.submit_own_tx(&a.node, tx, w).await.expect("tx");
+    wait_until("the transaction to reach A's mempool", || {
+        a.node.lock().expect("lock").mempool().get(&txid).is_some()
+    })
+    .await;
+    let tip = a.tip();
+    send(
+        &mut tor,
+        Message::GetHeaders {
+            locator: vec![tip],
+            stop: [0; 48],
+        },
+    )
+    .await;
+    send(&mut tor, Message::GetBlockData(vec![tip])).await;
+    send(
+        &mut tor,
+        Message::GetWitness {
+            block_id: tip,
+            start: 0,
+        },
+    )
+    .await;
+    send(&mut tor, Message::GetTx(vec![txid])).await;
+    let got = collect(&mut tor, Duration::from_secs(3)).await;
+    let leaked: Vec<_> = got
+        .iter()
+        .filter(|m| !matches!(m, Message::Ping(_) | Message::Pong(_) | Message::Peers(_)))
+        .filter(|m| !matches!(m, Message::GetPeers | Message::RpcEndpoint(..)))
+        .map(Message::message_type)
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "sent on a Tor-zone connection: {leaked:?}"
+    );
+    assert!(
+        !closed(&mut tor).await,
+        "no penalty for a request of the other zone"
+    );
+    assert_eq!(max_score(&a).await, 0);
+    for n in [a, b] {
+        n.net.shutdown().await;
+    }
+}
+
+/// D380: a stem transaction received over Tor continues Dandelion++ on clearnet: relayed
+/// onward to the clearnet stem relay and fluffed to clearnet peers, never announced back
+/// into the Tor zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stem_transaction_from_the_tor_zone_is_fluffed_on_clearnet() {
+    let (proxy, services, _) = fake_tor_onions().await;
+    let (mut cl, c_addr) = raw_listener().await;
+    let a = start_onion_node('a', (proxy, &services), |c| c.peers = vec![c_addr]).await;
+    let mut c = raw_accept(&mut cl).await.expect("A dials C");
+    let mut s = raw_peer_at(a.addr, 0).await.expect("inbound clearnet peer");
+    a.mine(1);
+    let (mut tor, _) = raw_onion_peer(proxy, 'a').await.expect("over Tor");
+    wait_until_async("the Tor peer to be ready", || async {
+        a.handle
+            .peers()
+            .await
+            .iter()
+            .any(|p| p.ready && p.kind == ConnKind::Tor)
+    })
+    .await;
+    let (tx, witness) = a.tx([98, 99]);
+    let txid = ids::txid(&tx);
+    let stem = kd_p2p::message::TxWithWitness { tx, witness };
+    send(&mut tor, Message::StemTx(Box::new(stem))).await;
+    let ours = |m: &Message| match m {
+        Message::InvTx(v) => v.iter().any(|i| i.txid == txid),
+        Message::Tx(t) | Message::StemTx(t) => ids::txid(&t.tx) == txid,
+        _ => false,
+    };
+    read_until(&mut c, ours)
+        .await
+        .expect("relayed onward to the clearnet stem relay");
+    read_until(&mut s, |m| matches!(m, Message::InvTx(_)) && ours(m))
+        .await
+        .expect("fluffed on clearnet");
+    let back = collect(&mut tor, Duration::from_secs(2)).await;
+    assert!(!back.iter().any(ours), "announced into the Tor zone");
+    a.net.shutdown().await;
+}
+
+/// D381: with `proxy`, outbound clearnet connections go through the plain SOCKS5 proxy and
+/// stay in the clearnet zone (blocks flow); contradictory combinations are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clearnet_connections_go_through_the_plain_proxy() {
+    let b = start(vec![]).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("proxy");
+    let proxy_addr = listener.local_addr().expect("addr");
+    let tunnels = Arc::new(AtomicUsize::new(0));
+    let proxy = tokio::spawn(socks5_proxy(listener, Arc::clone(&tunnels)));
+    let mut cfg = config(vec![b.addr]);
+    cfg.proxy = Some(proxy_addr);
+    let a = start_with(cfg).await;
+    wait_peers(&a, 1).await;
+    assert!(
+        tunnels.load(Ordering::SeqCst) >= 1,
+        "dialled through the proxy"
+    );
+    let peers = a.handle.peers().await;
+    assert!(
+        peers.iter().all(|p| p.kind == ConnKind::Clearnet),
+        "{peers:?}"
+    );
+    b.mine(1);
+    wait_same_tip(&[&a, &b], "a block over the proxied connection").await;
+    a.mine(2);
+    wait_same_tip(&[&a, &b], "a block the other way").await;
+    let node = || Arc::new(Mutex::new(node_with(Store::in_memory().expect("store"))));
+    let mut bad = config(vec![]);
+    bad.proxy = Some(proxy_addr);
+    bad.tor_proxy = Some(proxy_addr);
+    assert!(
+        NetService::start(bad, node()).await.is_err(),
+        "proxy = tor_proxy"
+    );
+    let mut bad = config(vec![]);
+    bad.listen = None;
+    bad.proxy = Some(proxy_addr);
+    bad.tor_proxy = Some(SocketAddr::from(([127, 0, 0, 1], 9)));
+    bad.tor_only = true;
+    bad.tx_proxy_only = true;
+    assert!(
+        NetService::start(bad, node()).await.is_err(),
+        "proxy with tor_only"
+    );
+    proxy.abort();
+    a.net.shutdown().await;
+    b.net.shutdown().await;
 }

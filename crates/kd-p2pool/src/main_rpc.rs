@@ -12,6 +12,7 @@ use ruint::aliases::U256;
 use serde_json::{Value, json};
 
 use crate::chain::MainCheck;
+use crate::share::Id;
 
 /// Largest template or block (the daemon reports its own limit; 128 MiB covers every block).
 const DATA_LIMIT: u32 = 128 * 1024 * 1024;
@@ -20,7 +21,7 @@ const DATA_LIMIT: u32 = 128 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MainInfo {
     /// Tip block id.
-    pub tip: [u8; 32],
+    pub tip: Id,
     /// Tip height.
     pub height: u64,
     /// Target of the next block.
@@ -40,10 +41,10 @@ pub struct MainTemplate {
     pub witnesses_hex: String,
     /// Network target.
     pub target: U256,
-    /// RandomX seed id.
+    /// RandomX key (the first 32 bytes of the seed block id, 05 §5.2).
     pub seed: [u8; 32],
     /// Transaction ids in block order.
-    pub txids: Vec<[u8; 32]>,
+    pub txids: Vec<Id>,
 }
 
 /// The template request.
@@ -90,7 +91,7 @@ pub enum BodyVerdict {
     /// A rule fails.
     Invalid(String),
     /// Transactions the daemon lacks (`txid`s; or epoch proofs, then empty).
-    Missing(Vec<[u8; 32]>),
+    Missing(Vec<Id>),
     /// Not judged: the parent is not the daemon's tip (or it moved), unknown, or its state is
     /// not kept.
     NotJudged(String),
@@ -103,13 +104,21 @@ pub struct MainRpc {
     data: HttpClient,
 }
 
-fn hex32(v: &Value, name: &str) -> Result<[u8; 32], String> {
+fn hex_n<const N: usize>(v: &Value, name: &str) -> Result<[u8; N], String> {
     let s = v
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("missing `{name}`"))?;
     let b = hex::decode(s).map_err(|_| format!("`{name}` not hex"))?;
-    <[u8; 32]>::try_from(b.as_slice()).map_err(|_| format!("`{name}` not 32 bytes"))
+    <[u8; N]>::try_from(b.as_slice()).map_err(|_| format!("`{name}` not {N} bytes"))
+}
+
+fn hex32(v: &Value, name: &str) -> Result<[u8; 32], String> {
+    hex_n::<32>(v, name)
+}
+
+fn hex_id(v: &Value, name: &str) -> Result<Id, String> {
+    hex_n::<{ kd_core::field::ID_BYTES }>(v, name)
 }
 
 fn target(v: &Value, name: &str) -> Result<U256, String> {
@@ -145,7 +154,7 @@ impl MainRpc {
             .await
             .map_err(|e| format!("get_info: {e}"))?;
         Ok(MainInfo {
-            tip: hex32(&v, "tip")?,
+            tip: hex_id(&v, "tip")?,
             height: v
                 .get("height")
                 .and_then(Value::as_u64)
@@ -155,7 +164,7 @@ impl MainRpc {
     }
 
     /// The genesis block id (`get_blocks` from 0).
-    pub async fn genesis_id(&self) -> Result<[u8; 32], String> {
+    pub async fn genesis_id(&self) -> Result<Id, String> {
         let v: Value = self
             .data
             .request(
@@ -170,7 +179,7 @@ impl MainRpc {
             .and_then(|a| a.first())
             .or_else(|| v.as_array().and_then(|a| a.first()))
             .ok_or("get_blocks: no genesis")?;
-        hex32(first, "id")
+        hex_id(first, "id")
     }
 
     /// `get_block_template` with the P2Pool options.
@@ -315,7 +324,7 @@ impl MainRpc {
                     .map(|m| {
                         m.as_str()
                             .and_then(|s| hex::decode(s).ok())
-                            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                            .and_then(|b| Id::try_from(b.as_slice()).ok())
                             .ok_or("validate_block_template: bad txid")
                     })
                     .collect::<Result<Vec<_>, _>>()?;
